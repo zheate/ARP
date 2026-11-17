@@ -36,7 +36,6 @@ MANUAL_CONTROL_METHODS = frozenset(
         "spectrometer.saveCsv",
     }
 )
-MIN_SPECTRUM_PEAK_INTENSITY = 500.0
 AGING_TEST_SCRIPT_ID = "aging"
 AGING_START_CURRENT_A = 2.0
 AGING_TARGET_CURRENT_A = 20.0
@@ -112,7 +111,7 @@ DEFAULT_CONFIGURATION: dict[str, Any] = {
     "powerMeterProfileVersion": 0,
     "powerMeterProfileNotes": "",
     "powerMeterProfileWavelengthPending": False,
-    "powerMeterIntervalMs": 100,
+    "powerMeterIntervalMs": 50,
     "powerSmoothing": True,
     "spectrometerResource": "",
     "spectrometerDeviceId": None,

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from combined_test.automation import AutomaticTestState, ORDINARY_AUTO_POST_STABLE_DELAY_S
+from combined_test.devices import AUTO_INTEGRATION_LOW_FRACTION, AUTO_INTEGRATION_HIGH_FRACTION
 from combined_test.runtime_logging import runtime_log_path
 from combined_test.spectrum import SPECTRUM_CENTER_LOCK_HALF_RANGE_NM
 
@@ -184,6 +185,30 @@ class SnapshotBuilder:
             "wavelengthRequired": bool(active_st.automatic.settings and active_st.automatic.settings.use_spectrometer),
             "wavelengthStable": bool(active_st.latest_wavelength_stable and spectrum_freshness["quality"] == "live"),
         }
+
+        automatic_integration = None
+        if active_st.configuration["autoIntegration"] and (
+            active_st.automatic.settings is None or active_st.automatic.settings.use_spectrometer
+        ):
+            exposure = active_st._automatic_integration_progress or {}
+            peak = finite(exposure.get("peakCounts"))
+            full_scale = finite(exposure.get("fullScaleCounts"))
+            fraction = peak / full_scale if peak is not None and full_scale is not None and full_scale > 0 else None
+            stage = exposure.get("stage", "waiting" if auto_state == AutomaticTestState.IDLE else "waiting_power")
+            if auto_state == AutomaticTestState.PAUSED and stage != "failed":
+                stage = "paused"
+            elif auto_state == AutomaticTestState.COMPLETED:
+                stage = "completed" if stage == "locked" else "stopped"
+            automatic_integration = {
+                "stage": stage,
+                "integrationTimeUs": exposure.get("integrationTimeUs", int(active_st.configuration["integrationTimeUs"])),
+                "peakCounts": peak,
+                "peakPercent": finite(fraction * 100.0) if fraction is not None else None,
+                "inRange": AUTO_INTEGRATION_LOW_FRACTION <= fraction <= AUTO_INTEGRATION_HIGH_FRACTION if fraction is not None else None,
+                "targetLowPercent": AUTO_INTEGRATION_LOW_FRACTION * 100.0,
+                "targetHighPercent": AUTO_INTEGRATION_HIGH_FRACTION * 100.0,
+                "adjustmentCount": int(exposure.get("adjustmentCount", 0)),
+            }
 
         raw_since = params.get("since")
         since_revisions = raw_since if isinstance(raw_since, dict) else None
@@ -367,6 +392,8 @@ class SnapshotBuilder:
                     **power_freshness,
                     "resources": [item.label() for item in power_meter_options],
                     "powerBackground": active_st.power_stability.snapshot(),
+                    "relativeZero": active_st.power_meter_zero.snapshot(),
+                    "rawPowerW": finite(getattr(active_st.latest_power, "raw_power_w", None)) if active_st.latest_power else None,
                     "coefficientLibrary": backend.power_meter_profiles.library(),
                     "resourceProfiles": [
                         {
@@ -427,6 +454,7 @@ class SnapshotBuilder:
                 "elapsedS": run_elapsed,
                 "runContext": dict(active_st.automatic_run_context) if active_st.automatic_run_context else None,
                 "stability": automatic_stability,
+                "integration": automatic_integration,
                 "progress": progress,
                 "pauseReason": active_st.automatic.pause_reason,
                 "pauseKind": active_st.automatic_pause_kind,

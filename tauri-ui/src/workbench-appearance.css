@@ -43,7 +43,7 @@
 .app-titlebar:is([data-automatic-controls="true"], [data-manual-controls="true"]) :is(.app-titlebar__actions, .automatic-titlebar-controls, .manual-titlebar-controls) { align-self: flex-end; }
 
 .app-titlebar[data-manual-controls="true"] { display: grid; grid-template-columns: calc(var(--workbench-sidebar-width) - 1.5rem) minmax(0, 1fr) auto; column-gap: var(--workbench-padding); flex-basis: auto; min-height: max(var(--workbench-toolbar-height), calc(var(--control-height) + 2.5rem)); padding-block: 0.625rem; }
-.manual-titlebar-controls { display: grid; min-width: 0; grid-template-columns: minmax(8rem, 11rem) minmax(5rem, 7rem) minmax(8rem, 1fr) auto; justify-content: start; align-items: end; gap: 0.625rem; -webkit-app-region: no-drag; }
+.manual-titlebar-controls { display: grid; min-width: 0; grid-template-columns: minmax(8rem, 11rem) minmax(5rem, 7rem) minmax(7rem, 9rem) minmax(8rem, 1fr) auto; justify-content: start; align-items: end; gap: 0.625rem; -webkit-app-region: no-drag; }
 .manual-titlebar-controls__field { display: grid; min-width: 0; gap: 0.25rem; }
 .manual-titlebar-controls__field label { display: flex; align-items: center; gap: 0.25rem; color: var(--muted-foreground); font-size: 0.8125rem; line-height: 1.125rem; white-space: nowrap; }
 .manual-titlebar-controls__field label > svg { width: 0.875rem; height: 0.875rem; }
@@ -95,15 +95,15 @@
   .automatic-titlebar-controls .sample-nameplate > .sample-nameplate__output { grid-column: 1 / -1; }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 1100px) {
   .app-titlebar[data-manual-controls="true"] { grid-template-columns: calc(9rem - 1.5rem) minmax(0, 1fr) auto; row-gap: 0.375rem; padding-block: 0.375rem; }
   .app-titlebar[data-manual-controls="true"] .app-titlebar__actions { grid-column: 3; grid-row: 1; }
   .app-titlebar[data-manual-controls="true"] .manual-titlebar-controls { grid-column: 2 / -1; grid-row: 2; }
 }
-@media (max-width: 620px) {
-  .manual-titlebar-controls { grid-template-columns: minmax(0, 11rem) minmax(0, 7rem) auto; }
+@media (max-width: 740px) {
+  .manual-titlebar-controls { grid-template-columns: minmax(0, 1.5fr) repeat(2, minmax(0, 1fr)) auto; }
   .manual-titlebar-controls__output { grid-column: 1 / -1; }
-  .manual-titlebar-controls__save { grid-column: 3; grid-row: 1; }
+  .manual-titlebar-controls__save { grid-column: 4; grid-row: 1; }
 }
 
 .automatic-phase-track { display: flex; align-items: center; justify-content: center; gap: 1.25rem; min-width: 0; flex: 1; }
@@ -568,6 +568,18 @@ fieldset.appearance-section .appearance-help { clear: both; }
 .spectrum-readouts-heading { color: var(--foreground); font-size: 1rem; line-height: 1.25; font-weight: 600; }
 .chart-panel__plot { display: flex; min-width: 0; min-height: 0; flex-direction: column; }
 .chart-panel__plot .chart-panel-heading { color: var(--muted-foreground); }
+.automatic-test-workspace .chart-panel-with-sidebar.chart-panel-with-readout .chart-panel__plot > [data-slot="card-header"] { flex-wrap: wrap; align-items: center; padding-block: 0.5rem; border-bottom: 1px solid var(--border); }
+.automatic-test-workspace .chart-panel-with-sidebar.chart-panel-with-readout .chart-panel-heading { display: none; }
+.integration-status { display: flex; width: 100%; min-width: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem 1.25rem; font-size: 0.75rem; line-height: 1.25rem; color: var(--muted-foreground); }
+.integration-status__phase, .integration-status__reading, .integration-status__verdict { display: flex; flex-shrink: 0; align-items: baseline; gap: 0.5rem; white-space: nowrap; }
+.integration-status__phase { color: var(--foreground); }
+.integration-status__phase > span { color: var(--app-text-secondary); }
+.integration-status__reading strong { display: inline-flex; min-width: 6.5rem; align-items: baseline; gap: 0.25rem; color: var(--foreground); font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 0.9375rem; font-weight: 500; }
+.integration-status__reading small, .integration-status__verdict small { color: var(--muted-foreground); font-family: inherit; font-size: 0.75rem; font-weight: 400; }
+.integration-status__verdict { color: var(--app-text-secondary); }
+.integration-status[data-tone="success"] .integration-status__verdict { color: var(--app-success); }
+.integration-status[data-tone="warning"] .integration-status__verdict { color: var(--app-warning); }
+.integration-status[data-tone="danger"] .integration-status__verdict { color: var(--app-danger); }
 .spectrum-metric-list { display: grid; min-width: 0; min-height: 0; grid-template-rows: repeat(3, minmax(0, 1fr)); gap: clamp(0.25rem, 2cqh, 0.75rem); }
 .spectrum-metric-list .automatic-metric-card { position: relative; min-width: 0; min-height: 0; align-items: stretch; justify-content: center; gap: clamp(0.15rem, 1.5cqh, 0.375rem); border: 0; border-radius: 0.25rem; padding: 0.125rem 0; background: transparent; box-shadow: none; }
 .spectrum-metric-list .automatic-metric-card--clickable:hover { background: color-mix(in srgb, var(--foreground) 4%, transparent); box-shadow: none; transform: none; }
@@ -582,8 +594,8 @@ fieldset.appearance-section .appearance-help { clear: both; }
 :root[data-density="distant"] .spectrum-metric-list .automatic-metric-card__value { font-size: clamp(1.5rem, 12cqh, 2.65rem); }
 :root[data-density="distant"] .spectrum-metric-list .automatic-metric-card__title { font-size: clamp(0.75rem, 5cqh, 1rem); }
 
-/* Keep the manual device controls intact; scroll short windows rather than
-   compressing either plot or the three spectrum readouts. */
-.manual-page .manual-chart-grid { min-height: calc(24rem + var(--workbench-gap)); grid-template-rows: repeat(2, minmax(12rem, 1fr)); }
+/* Give the compact device row's released space to power monitoring first.
+   Short windows still scroll instead of compressing the spectrum readouts. */
+.manual-page .manual-chart-grid { min-height: calc(28rem + var(--workbench-gap)); grid-template-rows: minmax(16rem, 1.4fr) minmax(12rem, 1fr); }
 .manual-page .manual-chart-grid > .automatic-chart-grid__power-row { grid-row: 1; }
 .manual-page .manual-chart-grid > .chart-panel-with-sidebar { grid-row: 2; }

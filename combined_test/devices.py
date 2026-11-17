@@ -51,8 +51,8 @@ VISA_SYSTEM_ERROR_CODE = -1073807360
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_ROOT = REPO_ROOT / "tools"
 POWER_METER_PROBE_TIMEOUT_MS = 250
-AUTO_INTEGRATION_LOW_FRACTION = 0.5
-AUTO_INTEGRATION_HIGH_FRACTION = 0.899
+AUTO_INTEGRATION_LOW_FRACTION = 0.8
+AUTO_INTEGRATION_HIGH_FRACTION = 0.9
 AUTO_INTEGRATION_MAX_COUNTS = 64_000.0
 AUTO_INTEGRATION_MIN_US = 3_800
 AUTO_INTEGRATION_MAX_US = 300_000
@@ -119,12 +119,16 @@ class AutoIntegrationSearch:
     """Binary-search integration time using the established test thresholds."""
 
     def __init__(self, minimum_us: int, maximum_us: int, full_scale_counts: float) -> None:
-        self.minimum_us = max(AUTO_INTEGRATION_MIN_US, int(minimum_us))
+        device_minimum_us = max(1, int(minimum_us))
+        device_maximum_us = max(device_minimum_us, int(maximum_us))
+        self.minimum_us = min(device_maximum_us, max(AUTO_INTEGRATION_MIN_US, device_minimum_us))
         self.maximum_us = max(
             self.minimum_us,
-            min(AUTO_INTEGRATION_MAX_US, int(maximum_us)),
+            min(AUTO_INTEGRATION_MAX_US, device_maximum_us),
         )
-        self.full_scale_counts = max(1.0, min(AUTO_INTEGRATION_MAX_COUNTS, float(full_scale_counts)))
+        self.full_scale_counts = float(full_scale_counts)
+        if not math.isfinite(self.full_scale_counts) or self.full_scale_counts <= 0.0:
+            self.full_scale_counts = AUTO_INTEGRATION_MAX_COUNTS
         self.reset()
 
     def reset(self) -> None:
@@ -647,7 +651,12 @@ class PowerMeterReaderThread(WorkerThread):
                 transaction_started = time.monotonic()
                 elapsed = transaction_started - start
                 try:
-                    power_w = meter.read_power_w() * self.settings.software_gain
+                    raw_power_w = meter.read_power_w()
+                    zero_offset_w = (
+                        self.settings.relative_zero_offset_w
+                        if self.settings.driver_kind == "laserpoint" else 0.0
+                    )
+                    power_w = (raw_power_w - zero_offset_w) * self.settings.software_gain
                 except Exception as exc:
                     if not is_reconnectable_visa_error(exc):
                         raise
@@ -722,13 +731,17 @@ class PowerMeterReaderThread(WorkerThread):
                         connection_generation=connection_generation,
                         transaction_started_monotonic_s=transaction_started,
                         instrument_configuration_token=instrument_token,
+                        raw_power_w=raw_power_w,
+                        relative_zero_offset_w=zero_offset_w,
                     )
                 )
                 next_poll_at += poll_interval_s
                 delay_s = next_poll_at - time.monotonic()
                 if delay_s > 0.0:
                     self._stop_requested.wait(delay_s)
-                else:
+                elif delay_s <= -poll_interval_s:
+                    # Preserve the cadence after a small timer/read overrun.
+                    # Discard a full missed period instead of building backlog.
                     next_poll_at = time.monotonic()
         except Exception as exc:
             _LOGGER.exception("功率计采集线程失败")
@@ -826,6 +839,7 @@ class SpectrometerReaderThread(WorkerThread):
     integration_time_changed = Signal(int)
     full_scale_changed = Signal(float)
     auto_integration_failed = Signal(object)
+    integration_progress_changed = Signal(object)
 
     def __init__(
         self,
@@ -847,6 +861,11 @@ class SpectrometerReaderThread(WorkerThread):
         self._fixed_integration_lock = threading.Lock()
         self._fixed_integration_time_us: int | None = None
         self._fixed_integration_pending = threading.Event()
+        self._point_integration_pending = threading.Event()
+        self._requested_point_generation = 0
+        self._point_generation = 0
+        self._point_integration_ready = True
+        self._active_integration_time_us: int | None = None
         self._spectrum_averager = SpectrumFrameAverager(settings.average_frames)
         self._calculate_stats: Any = None
         self._auto_integration_center_nm: float | None = None
@@ -866,9 +885,30 @@ class SpectrometerReaderThread(WorkerThread):
     def use_fixed_integration_time(self, integration_time_us: int) -> None:
         """Disable auto integration and apply a fixed time on the reader thread."""
         with self._fixed_integration_lock:
+            self._point_integration_pending.clear()
             self._fixed_integration_time_us = int(integration_time_us)
             self._fixed_integration_pending.set()
         self._resume_auto_integration_requested.clear()
+
+    def begin_point_auto_integration(self) -> int:
+        """Select exposure once, then publish a fresh fixed-exposure average.
+
+        The returned generation excludes in-flight frames and averages from
+        previous setpoints, including retries at the same current.
+        """
+        with self._fixed_integration_lock:
+            self._fixed_integration_pending.clear()
+            self._fixed_integration_time_us = None
+            self._requested_point_generation += 1
+            self._point_integration_pending.set()
+            return self._requested_point_generation
+
+    def _take_point_integration_request(self) -> int | None:
+        with self._fixed_integration_lock:
+            if not self._point_integration_pending.is_set():
+                return None
+            self._point_integration_pending.clear()
+            return self._requested_point_generation
 
     def _take_fixed_integration_time(self) -> int | None:
         if not self._fixed_integration_pending.is_set():
@@ -919,6 +959,21 @@ class SpectrometerReaderThread(WorkerThread):
     def resume_auto_integration(self) -> None:
         self._resume_auto_integration_requested.set()
 
+    def _report_point_integration(
+        self, stage: str, integration_us: int, peak_counts: float, adjustment_count: int,
+    ) -> None:
+        """Publish paired raw-frame facts even when the search discards a frame."""
+        if not self._point_generation:
+            return
+        self.integration_progress_changed.emit({
+            "acquisitionGeneration": self._point_generation,
+            "stage": stage,
+            "integrationTimeUs": int(integration_us),
+            "peakCounts": peak_counts if math.isfinite(peak_counts) else None,
+            "fullScaleCounts": self.full_scale_counts,
+            "adjustmentCount": int(adjustment_count),
+        })
+
     def take_latest_spectrum(self) -> SpectrumFrame | None:
         """Return the newest frame and discard any older, superseded frame."""
         with self._latest_spectrum_lock:
@@ -945,6 +1000,9 @@ class SpectrometerReaderThread(WorkerThread):
                 saturation=frame.saturation,
                 peak_annotations=frame.peak_annotations,
                 peak_intensity=frame.peak_intensity,
+                integration_time_us=frame.integration_time_us,
+                acquisition_generation=frame.acquisition_generation,
+                integration_ready=frame.integration_ready,
             )
 
     def _publish_averaged_spectrum(
@@ -1026,6 +1084,9 @@ class SpectrometerReaderThread(WorkerThread):
                 saturation=saturation,
                 peak_annotations=tuple(annotations),
                 peak_intensity=float(peak_intensity),
+                integration_time_us=self._active_integration_time_us,
+                acquisition_generation=self._point_generation,
+                integration_ready=self._point_integration_ready,
             )
         )
         self.reading.emit(
@@ -1113,6 +1174,7 @@ class SpectrometerReaderThread(WorkerThread):
                         )
                     )
                     spectrometer.set_integration_time(current_integration_us)
+                    self._active_integration_time_us = current_integration_us
                     self.full_scale_changed.emit(self.full_scale_counts)
                     break
                 except Exception as exc:
@@ -1160,6 +1222,10 @@ class SpectrometerReaderThread(WorkerThread):
                     self._spectrum_averager.reset()
                     self._auto_integration_enabled.clear()
                     self._reset_auto_integration_center_lock()
+                    self._point_generation = 0
+                    self._point_integration_ready = True
+                    with self._latest_spectrum_lock:
+                        self._latest_spectrum = None
                     fixed_integration_us = max(
                         minimum_integration_us,
                         min(requested_fixed_integration_us, device_maximum_integration_us),
@@ -1167,17 +1233,39 @@ class SpectrometerReaderThread(WorkerThread):
                     if fixed_integration_us != current_integration_us:
                         spectrometer.set_integration_time(fixed_integration_us)
                         current_integration_us = fixed_integration_us
+                        self._active_integration_time_us = current_integration_us
                         self.integration_time_changed.emit(current_integration_us)
                         self.status.emit(
                             f"光谱仪固定积分时间：{current_integration_us} us"
                         )
                     auto_integration_waiting_for_operator = False
+                point_generation = self._take_point_integration_request()
+                if point_generation is not None:
+                    self._point_generation = point_generation
+                    self._point_integration_ready = False
+                    self._spectrum_averager.reset()
+                    with self._latest_spectrum_lock:
+                        self._latest_spectrum = None
+                    self._reset_auto_integration_center_lock()
+                    self._resume_auto_integration_requested.clear()
+                    self._auto_integration_enabled.set()
+                    integration_search.reset()
+                    auto_integration_waiting_for_operator = False
+                    point_integration_us = max(
+                        integration_search.minimum_us,
+                        min(current_integration_us, integration_search.maximum_us),
+                    )
+                    if point_integration_us != current_integration_us:
+                        spectrometer.set_integration_time(point_integration_us)
+                        current_integration_us = point_integration_us
+                        self._active_integration_time_us = current_integration_us
+                        self.integration_time_changed.emit(current_integration_us)
                 wavelength, intensity = spectrometer.read_spectrum()
                 if self._stop_requested.is_set():
                     break
                 # A fixed-time request may arrive while the native read is in
                 # progress. Do not publish that now-stale frame.
-                if self._fixed_integration_pending.is_set():
+                if self._fixed_integration_pending.is_set() or self._point_integration_pending.is_set():
                     continue
                 if self._auto_integration_enabled.is_set():
                     if self._resume_auto_integration_requested.is_set():
@@ -1185,26 +1273,38 @@ class SpectrometerReaderThread(WorkerThread):
                         self._spectrum_averager.reset()
                         integration_search.reset()
                         self._reset_auto_integration_center_lock()
+                        self._point_generation = 0
+                        self._point_integration_ready = True
                         auto_integration_waiting_for_operator = False
                     if auto_integration_waiting_for_operator:
                         self._publish_averaged_spectrum(wavelength, intensity)
                         self._stop_requested.wait(self.settings.interval_ms / 1000.0)
                         continue
-                    stats = self._calculate_stats(wavelength, intensity)
-                    if not self._has_stable_auto_integration_center(stats):
-                        self._publish_analyzed_spectrum(wavelength, intensity, stats)
-                        self._stop_requested.wait(self.settings.interval_ms / 1000.0)
-                        continue
                     try:
-                        peak_counts = max(float(value) for value in intensity)
+                        peak_counts = max(value for raw in intensity if math.isfinite(value := float(raw)))
                     except (TypeError, ValueError):
                         peak_counts = 0.0
+                    # A clipped/overexposed spectrum cannot supply a reliable
+                    # center. Shorten exposure before asking it to stabilize.
+                    if peak_counts <= integration_search.upper_peak_counts:
+                        stats = self._calculate_stats(wavelength, intensity)
+                        if not self._has_stable_auto_integration_center(stats):
+                            self._report_point_integration(
+                                "waiting_center", current_integration_us, peak_counts,
+                                integration_search.adjustment_count,
+                            )
+                            self._publish_analyzed_spectrum(wavelength, intensity, stats)
+                            self._stop_requested.wait(self.settings.interval_ms / 1000.0)
+                            continue
                     (
                         adjusted_integration_us,
                         intensity_in_range,
                         adjustment_failed,
                     ) = integration_search.evaluate(current_integration_us, peak_counts)
                     if adjustment_failed:
+                        self._report_point_integration(
+                            "failed", current_integration_us, peak_counts, integration_search.adjustment_count,
+                        )
                         auto_integration_waiting_for_operator = True
                         self._publish_averaged_spectrum(wavelength, intensity)
                         self.auto_integration_failed.emit(
@@ -1213,16 +1313,21 @@ class SpectrometerReaderThread(WorkerThread):
                                 "full_scale_counts": integration_search.full_scale_counts,
                                 "integration_time_us": current_integration_us,
                                 "adjustment_count": integration_search.adjustment_count,
+                                "acquisition_generation": self._point_generation,
                             }
                         )
                         self._stop_requested.wait(self.settings.interval_ms / 1000.0)
                         continue
                     if not intensity_in_range:
+                        self._report_point_integration(
+                            "adjusting", current_integration_us, peak_counts, integration_search.adjustment_count,
+                        )
                         if adjusted_integration_us != current_integration_us:
                             self._spectrum_averager.reset()
                             with self._latest_spectrum_lock:
                                 self._latest_spectrum = None
                             current_integration_us = adjusted_integration_us
+                            self._active_integration_time_us = current_integration_us
                             spectrometer.set_integration_time(current_integration_us)
                             self.integration_time_changed.emit(current_integration_us)
                             self.status.emit(f"光谱仪自动积分时间：{current_integration_us} us")
@@ -1237,6 +1342,26 @@ class SpectrometerReaderThread(WorkerThread):
                             self._publish_averaged_spectrum(wavelength, intensity)
                         self._stop_requested.wait(self.settings.interval_ms / 1000.0)
                         continue
+                    if self._point_generation:
+                        self._report_point_integration(
+                            "locked", current_integration_us, peak_counts, integration_search.adjustment_count,
+                        )
+                        # Freeze this point's exposure. None of the center-lock
+                        # or search frames may contribute to its final average.
+                        self._auto_integration_enabled.clear()
+                        self._point_integration_ready = True
+                        self._spectrum_averager.reset()
+                        with self._latest_spectrum_lock:
+                            self._latest_spectrum = None
+                        self.status.emit(f"当前测试点积分时间已固定：{current_integration_us} us")
+                        self._stop_requested.wait(self.settings.interval_ms / 1000.0)
+                        continue
+                elif self._point_generation and self._point_integration_ready:
+                    try:
+                        peak_counts = max(value for raw in intensity if math.isfinite(value := float(raw)))
+                    except (TypeError, ValueError):
+                        peak_counts = math.nan
+                    self._report_point_integration("locked", current_integration_us, peak_counts, 0)
                 self._publish_averaged_spectrum(wavelength, intensity)
                 self._stop_requested.wait(self.settings.interval_ms / 1000.0)
         except Exception as exc:

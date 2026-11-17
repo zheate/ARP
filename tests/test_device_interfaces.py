@@ -344,7 +344,7 @@ class DeviceInterfaceTests(unittest.TestCase):
             def read_spectrum(self) -> tuple[list[float], list[float]]:
                 nonlocal read_count
                 read_count += 1
-                peak = 10_000.0 if read_count <= 5 else 40_000.0
+                peak = 10_000.0 if read_count <= 5 else 56_000.0
                 return [975.0, 976.0], [0.0, peak]
 
             def close(self) -> None:

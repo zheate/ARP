@@ -79,6 +79,7 @@ export function automaticRunProgress(auto: Automatic | undefined, shutdown?: Saf
   }
   let stage = stages[state] ?? "等待状态"
   if (state === "waiting_stable" && auto?.stability?.powerStable && auto.stability.wavelengthRequired && !auto.stability.wavelengthStable) stage = "等待波长稳定"
+  if (state === "waiting_stable" && ["adjusting", "waiting_center"].includes(auto?.integration?.stage ?? "")) stage = "自动积分中"
   if (state === "waiting_voltage" && phase.dwell !== null) stage = "停留中"
   if (state === "waiting_voltage" && auto?.runContext?.selectedScriptId === "aging") stage = "老化中"
   if (state === "completed") stage = phase.labels[phase.activeIndex]
@@ -143,6 +144,9 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
   }
   if (!usable) return result("等待采样", "warning", time, detail)
   if (stability.powerStable) {
+    if (["adjusting", "waiting_center"].includes(auto?.integration?.stage ?? "")) {
+      return result("自动积分中", "warning", time, `${detail}正在调整积分时间，达标后固定采集光谱。`)
+    }
     return stability.wavelengthRequired && !stability.wavelengthStable
       ? result("等待波长稳定", "warning", time, `${detail}功率已稳定，等待波长满足条件。`)
       : result(required === 0 ? "已稳定" : elapsed < required ? "保持中" : "保持完成", "success", time, detail)

@@ -73,6 +73,7 @@ class PowerMeterSettings:
     serial_number: str = ""
     absolute_floor_w: float = 0.0
     noise_jump_w: float = 0.0
+    relative_zero_offset_w: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,8 @@ class PowerMeterReading:
     connection_generation: int = 0
     transaction_started_monotonic_s: float = 0.0
     instrument_configuration_token: str = ""
+    raw_power_w: float = math.nan
+    relative_zero_offset_w: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -128,6 +131,11 @@ class SpectrumFrame:
     saturation: SpectrumSaturationResult | None = None
     peak_annotations: tuple[SpectrumPeakAnnotation, ...] = ()
     peak_intensity: float = 0.0
+    # Acquisition facts travel with the data, not the mutable UI configuration.
+    # An unready generation is preview-only and cannot commit an automatic point.
+    integration_time_us: int | None = None
+    acquisition_generation: int = 0
+    integration_ready: bool = True
 
     @staticmethod
     def _values_equal(left: Any, right: Any) -> bool:
@@ -168,6 +176,9 @@ class SpectrumFrame:
             and self.saturation == other.saturation
             and self.peak_annotations == other.peak_annotations
             and self._numbers_equal(self.peak_intensity, other.peak_intensity)
+            and self.integration_time_us == other.integration_time_us
+            and self.acquisition_generation == other.acquisition_generation
+            and self.integration_ready == other.integration_ready
         )
 
 

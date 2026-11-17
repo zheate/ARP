@@ -302,6 +302,7 @@ def _create_xlsxwriter_formats(
 ) -> dict[str, XlsxWriterFormat]:
     return {
         "bold": workbook.add_format({"bold": True}),
+        "test_temperature": workbook.add_format({"bold": True, "font_color": "#FF0000"}),
         "result_header": workbook.add_format({"bold": True, "align": "center"}),
         "data_header": workbook.add_format(
             {
@@ -369,7 +370,7 @@ def _write_xlsx_test_data_sheet(
         sheet.set_column(2, 2, 16)
     if test_temperature:
         sheet.write(0, 3, "测试温度", formats["bold"])
-        sheet.write(0, 4, test_temperature)
+        sheet.write(0, 4, test_temperature, formats["test_temperature"])
     sheet.write_row(1, 0, RESULT_HEADERS, formats["result_header"])
 
     record_items = sorted(records_by_current.items())
@@ -479,7 +480,8 @@ def _write_xlsx_session_information(
     row = 0
     for label, value in rows:
         sheet.write(row, 0, label, formats["bold"])
-        sheet.write(row, 1, str(value))
+        cell_format = formats["test_temperature"] if label == "测试温度" else None
+        sheet.write(row, 1, str(value), cell_format)
         row += 1
     row += 1
     sheet.write(row, 0, "测试参数", formats["bold"])

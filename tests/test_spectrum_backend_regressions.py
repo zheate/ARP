@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from combined_test.automation import AutomaticTestSettings, AutomaticTestState
 from combined_test.devices import SpectrometerReaderThread
-from combined_test.models import SpectrometerSettings
+from combined_test.models import SpectrumFrame, SpectrumSaturationResult, SpectrometerSettings
 from combined_test.record_store import AttemptValidity
 from tauri_bridge.headless_backend import HeadlessBackend
 from tauri_bridge.settings import JsonSettings
@@ -25,6 +25,42 @@ class SpectrumBackendRegressions(unittest.TestCase):
     def tearDown(self) -> None:
         self.backend.export_worker.graceful_stop()
         self.directory.cleanup()
+
+    def test_automatic_spectrum_has_no_minimum_peak_intensity(self) -> None:
+        self.station._validate_automatic_spectrum(None)
+        for peak in (-10.0, 0.0, 100.0, 499.9, 500.0, 600.0):
+            with self.subTest(peak=peak):
+                frame = SpectrumFrame(
+                    wavelength=[975.0, 976.0, 977.0],
+                    intensity=[peak / 2, peak, peak / 2],
+                    stats=None,
+                    peak_intensity=peak,
+                )
+                self.station._validate_automatic_spectrum(frame)
+
+    def test_automatic_spectrum_still_rejects_non_finite_peaks(self) -> None:
+        for peak in (math.nan, math.inf, -math.inf):
+            with self.subTest(peak=peak):
+                frame = SpectrumFrame([], [], None, peak_intensity=peak)
+                with self.assertRaises(AutomaticPointQualityError) as error:
+                    self.station._validate_automatic_spectrum(frame)
+                self.assertEqual(error.exception.validity, AttemptValidity.WEAK_SIGNAL)
+                self.assertFalse(error.exception.hold_current)
+
+    def test_automatic_spectrum_still_rejects_saturation_at_any_peak(self) -> None:
+        for peak in (300.0, 64_000.0):
+            with self.subTest(peak=peak):
+                frame = SpectrumFrame(
+                    wavelength=[975.0, 976.0, 977.0],
+                    intensity=[peak, peak, peak],
+                    stats=None,
+                    saturation=SpectrumSaturationResult(True, peak, 3),
+                    peak_intensity=peak,
+                )
+                with self.assertRaises(AutomaticPointQualityError) as error:
+                    self.station._validate_automatic_spectrum(frame)
+                self.assertEqual(error.exception.validity, AttemptValidity.SATURATED)
+                self.assertTrue(error.exception.hold_current)
 
     def test_visible_spectrum_reader_publishes_peak_markers_in_snapshot(self) -> None:
         reader = SpectrometerReaderThread(SpectrometerSettings(10_000, 100, average_frames=1))

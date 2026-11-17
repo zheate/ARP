@@ -2,12 +2,17 @@
 .manual-power-actions {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: end;
   gap: 0.5rem;
 }
 
-.manual-power-parameters[data-serial="false"] {
+.manual-power-actions[data-serial="false"] {
   grid-template-columns: minmax(0, 1fr);
 }
+
+.manual-power-parameters[data-serial="false"] { grid-template-columns: minmax(0, 1fr); }
+.manual-power-setpoint { display: grid; min-width: 0; gap: 0.25rem; }
+.manual-power-setpoint > [data-slot="button"] { margin-top: 0.25rem; }
 
 .manual-power-parameters [data-slot="input"] {
   font-size: 1.25rem;
@@ -23,12 +28,30 @@
 
 .manual-device-grid .manual-device-card__content {
   justify-content: flex-start;
+  padding-block: 0.5rem;
 }
+
+.manual-device-grid .manual-device-card__header { gap: 0.75rem; }
+
+.manual-device-card__header-summary {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  color: var(--muted-foreground);
+}
+
+.manual-device-card__header-summary > span { font-size: 0.875rem; line-height: 1.25rem; }
+.manual-device-card__header-summary .manual-device-card__identity { text-align: right; }
 
 .manual-device-card--power .manual-device-card__body {
   flex: 1;
-  justify-content: space-between;
+  justify-content: flex-start;
 }
+
+.manual-device-card--power .manual-power-readouts { margin-top: 0.75rem; }
 
 .manual-device-grid .manual-device-card .manual-device-card__footer {
   margin-top: auto;
@@ -69,11 +92,6 @@
   padding: 0;
 }
 
-.manual-power-status {
-  min-height: 1rem;
-  overflow-wrap: anywhere;
-}
-
 .manual-power-readouts {
   display: flex;
   flex-wrap: wrap;
@@ -106,3 +124,128 @@
   text-box-trim: trim-both;
   text-box-edge: cap alphabetic;
 }
+
+/* Acquisition cards follow the approved read-only parameter layout. */
+.manual-device-card--acquisition .manual-device-card__header [data-slot="card-title"] {
+  font-size: 1rem;
+  line-height: 1.25rem;
+  font-weight: 600;
+}
+
+.manual-acquisition-profile {
+  display: grid;
+  min-width: 0;
+  gap: 0.25rem;
+}
+
+/* Share spare height around the meter parameters instead of above the footer. */
+.manual-device-grid .manual-device-card--power-meter .manual-device-card__body {
+  flex: 1;
+  gap: 0;
+}
+
+.manual-device-card--power-meter .manual-acquisition-profile {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 0.5rem;
+}
+
+.manual-device-card--power-meter .manual-acquisition-metrics {
+  flex: 1;
+  align-content: center;
+  padding-block: 0.5rem;
+}
+
+.manual-acquisition-profile > span,
+.manual-acquisition-metrics dt {
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  line-height: 1.125rem;
+}
+
+.manual-acquisition-profile > strong {
+  overflow: hidden;
+  color: var(--foreground);
+  font-size: 1.125rem;
+  line-height: 1.375rem;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manual-acquisition-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem 1rem;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.manual-acquisition-metrics > div {
+  display: grid;
+  min-width: 0;
+  align-content: start;
+  gap: 0.25rem;
+}
+
+.manual-acquisition-metrics > div:nth-child(even) {
+  border-left: 1px solid var(--border);
+  padding-left: 1rem;
+}
+
+.manual-acquisition-metrics dd {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.375rem;
+  margin: 0;
+  color: var(--foreground);
+  font-size: 1.25rem;
+  line-height: 1.5rem;
+  font-weight: 600;
+}
+
+.manual-acquisition-metrics dd > span {
+  color: var(--app-text-secondary);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-weight: 400;
+}
+
+.manual-acquisition-metrics .manual-acquisition-metrics__text { font-size: 1.125rem; }
+
+.manual-acquisition-status {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  border-block: 1px solid var(--border);
+  padding-block: 0.25rem;
+  color: var(--muted-foreground);
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.manual-acquisition-status > strong {
+  color: var(--foreground);
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+.manual-acquisition-status__detail { flex-basis: 100%; overflow-wrap: anywhere; }
+
+.manual-device-card--acquisition .manual-device-card__footer { justify-content: flex-end; }
+
+.manual-device-card--acquisition .manual-device-card__footer [data-slot="button"] {
+  /* Fill the transparent border too, so filled and outlined edges align. */
+  background-clip: border-box;
+  width: 100%;
+  max-width: 100%;
+  height: 2.25rem;
+  font-size: 0.875rem;
+}
+
+.manual-device-card--acquisition .manual-device-card__footer svg { width: 1rem; height: 1rem; }

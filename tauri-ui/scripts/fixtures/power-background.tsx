@@ -2,6 +2,7 @@
 import { useState } from "react"
 import { createRoot } from "react-dom/client"
 import { DeviceSettingsDialog, type DeviceSettingsKind } from "../../src/features/devices/settings"
+import { ManualPage } from "../../src/features/manual/page"
 import { emptyConfig } from "../../src/features/configuration/model"
 import { DEMO_SNAPSHOT } from "../../src/lib/demo-snapshot"
 import type { AppConfiguration, BackendSnapshot } from "../../src/lib/backend"
@@ -11,19 +12,32 @@ import "../../src/workbench-appearance.css"
 
 const learned = new URLSearchParams(window.location.search).has("learned")
 const supplyPreview = new URLSearchParams(window.location.search)
+const laserpoint = supplyPreview.has("laserpoint")
 const initialConfig: AppConfiguration = {
   ...emptyConfig, ...DEMO_SNAPSHOT.configuration!, setCurrentA: 0,
   powerSupplyKind: (supplyPreview.get("supply") as AppConfiguration["powerSupplyKind"]) || DEMO_SNAPSHOT.configuration!.powerSupplyKind,
+  ...(laserpoint ? { powerMeterDriverKind: "laserpoint" } : {}),
+}
+const previewMeter = structuredClone(DEMO_SNAPSHOT.devices.powerMeter)
+if (laserpoint) {
+  previewMeter.resources = previewMeter.resources?.map(label => label.replace("Caihuang CHLP-P", "LaserPoint"))
+  if (previewMeter.coefficientLibrary) previewMeter.coefficientLibrary.driverKind = "laserpoint"
+  for (const profile of previewMeter.resourceProfiles ?? []) {
+    if (profile.resource !== initialConfig.powerMeterResource) continue
+    profile.driverKind = "laserpoint"
+    if (profile.coefficientLibrary) profile.coefficientLibrary.driverKind = "laserpoint"
+  }
 }
 
 function Fixture() {
   const [kind, setKind] = useState<DeviceSettingsKind | null>(null)
   const [config, setConfig] = useState<AppConfiguration>(initialConfig)
   const [snapshot, setSnapshot] = useState<BackendSnapshot>({ ...DEMO_SNAPSHOT,
+    safety: { ...DEMO_SNAPSHOT.safety, manualControlsAllowed: true },
     configuration: initialConfig,
     devices: { ...DEMO_SNAPSHOT.devices,
       powerSupply: { ...DEMO_SNAPSHOT.devices.powerSupply, connected: supplyPreview.has("connected"), outputEnabled: supplyPreview.has("output") },
-      powerMeter: { ...DEMO_SNAPSHOT.devices.powerMeter, running: false, powerBackground: {
+      powerMeter: { ...previewMeter, running: false, powerBackground: {
         mode: "shadow", algorithm: "background-dual-window-v1", state: learned ? "SN DEMO-PROBE：已记住反复跳动量" : "尚未学习跳动量", job: null,
         parametersConfirmed: learned, responseParametersConfirmed: learned,
         model: learned ? { model_id: "example-background", quantization_w: 0.001, quantization_source: "observed-grid-v1",
@@ -35,7 +49,12 @@ function Fixture() {
     }, automaticTest: { ...DEMO_SNAPSHOT.automaticTest, state: "idle" },
   })
   const run: RunCommand = async (method, params) => {
-    if (method === "powerSupply.connect" || method === "powerSupply.disconnect") {
+    if (method === "powerMeter.setRelativeZero") {
+      const enabled = Boolean((params as { enabled: boolean }).enabled)
+      setSnapshot(s => ({ ...s, devices: { ...s.devices, powerMeter: { ...s.devices.powerMeter,
+        relativeZero: { mode: "software", enabled, offsetW: enabled ? 0.25 : 0, serialNumber: config.powerMeterSerialNumber, wavelengthNm: config.powerMeterWavelengthNm },
+      } } }))
+    } else if (method === "powerSupply.connect" || method === "powerSupply.disconnect") {
       setSnapshot(s => ({ ...s, devices: { ...s.devices, powerSupply: { ...s.devices.powerSupply,
         connected: method === "powerSupply.connect", outputEnabled: false,
       } } }))
@@ -63,6 +82,9 @@ function Fixture() {
       } } }))
     }
   }
+  if (supplyPreview.has("manual")) return <main style={{ padding: 20 }}>
+    <ManualPage snapshot={snapshot} config={config} update={(key, value) => setConfig(c => ({ ...c, [key]: value }))} active pending={false} run={run} />
+  </main>
   return <main style={{ padding: 24, minHeight: "110vh" }}>
     <p>本地界面验证：示例状态，无真实设备命令。</p>
     <div style={{ display: "flex", gap: 16 }} data-testid="cards">

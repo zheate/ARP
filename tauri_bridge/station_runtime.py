@@ -63,6 +63,7 @@ from .test_script_presets import normalize_script_presets
 from .station_automatic import StationAutomaticMixin
 from .power_meter_profiles import MEASUREMENT_CONFIGURATION_KEYS
 from .power_stability_runtime import PowerStabilityRuntime
+from .power_meter_zero import PowerMeterRelativeZero
 from .station_support import (
     AGING_TEST_SCRIPT_ID,
     DEFAULT_CONFIGURATION,
@@ -136,6 +137,7 @@ class StationRuntime(StationAutomaticMixin):
         self.power_meter_detect_thread: PowerMeterDetectThread | None = None
         self.power_meter_reader: PowerMeterReaderThread | None = None
         self.power_meter_error = ""
+        self.power_meter_zero = PowerMeterRelativeZero(self)
         self.latest_power: PowerMeterReading | None = None
         self.latest_power_received_monotonic_s: float | None = None
         self.latest_power_sampled_at_utc: str | None = None
@@ -187,6 +189,8 @@ class StationRuntime(StationAutomaticMixin):
 
         self.automatic = AutomaticTestOrchestrator()
         self.automatic_stability_generation: int | None = None
+        self._automatic_spectrum_generation: int | None = None
+        self._automatic_integration_progress: dict[str, Any] | None = None
         self.automatic_stability_reading: PowerMeterReading | None = None
         self.automatic_stable_hold_elapsed_s = 0.0
         self.automatic_detail = "准备测试"
@@ -1118,6 +1122,7 @@ class StationRuntime(StationAutomaticMixin):
                 driver_kind=str(self.configuration.get("powerMeterDriverKind", "caihuang")),
                 serial_number=str(self.configuration.get("powerMeterSerialNumber", "")),
                 noise_jump_w=self.power_stability.noise_jump_w(),
+                relative_zero_offset_w=self.power_meter_zero.snapshot()["offsetW"],
             )
             reader = PowerMeterReaderThread(settings)
             if self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}:
@@ -1325,7 +1330,10 @@ class StationRuntime(StationAutomaticMixin):
     def _ensure_manual_recording_session(self) -> None:
         session = self.record_store.current_session
         if session is not None and session.mode == "manual" and session.ended_at_utc is None:
-            if all(session.settings.get(key) == self.configuration.get(key) for key in MEASUREMENT_CONFIGURATION_KEYS):
+            if (
+                all(session.settings.get(key) == self.configuration.get(key) for key in MEASUREMENT_CONFIGURATION_KEYS)
+                and session.settings.get("powerMeterRelativeZero") == self.power_meter_zero.snapshot()
+            ):
                 return
             if self.record_store.unsaved_records():
                 raise ValueError("采集设置与未保存测试点不一致，请先保存已有测试点")
@@ -1337,7 +1345,7 @@ class StationRuntime(StationAutomaticMixin):
             mode="manual",
             product_model=str(self.configuration.get("productModel", "")),
             batch=str(self.configuration.get("batch", "")),
-            settings=dict(self.configuration),
+            settings={**self.configuration, "powerMeterRelativeZero": self.power_meter_zero.snapshot()},
             devices=self._device_snapshots(),
         )
 
@@ -1453,6 +1461,7 @@ class StationRuntime(StationAutomaticMixin):
             settings={
                 **self.configuration,
                 **{key: session.settings[key] for key in MEASUREMENT_CONFIGURATION_KEYS if key in session.settings},
+                "powerMeterRelativeZero": session.settings.get("powerMeterRelativeZero"),
             },
         )
         self.record_store.complete_session(
@@ -1523,6 +1532,10 @@ class StationRuntime(StationAutomaticMixin):
             )
 
     def set_relative_zero(self, params: dict[str, Any]) -> None:
+        with self._lock:
+            self._set_relative_zero_locked(params)
+
+    def _set_relative_zero_locked(self, params: dict[str, Any]) -> None:
         if self.power_meter_reader is not None:
             raise RuntimeError("请先停止功率采集，再切换相对调零")
         resource = str(self.configuration.get("powerMeterResource", "")).strip()
@@ -1535,7 +1548,8 @@ class StationRuntime(StationAutomaticMixin):
         if driver_kind == "ophir":
             raise RuntimeError("Ophir 不支持当前的相对调零指令")
         if driver_kind == "laserpoint":
-            raise RuntimeError("LaserPoint 不支持彩煌的相对调零指令")
+            self.power_meter_zero.set_enabled(enabled)
+            return
         from tools.power_meter_mvp import CaihuangPowerMeter, CoherentPowerMeter
 
         meter_class = CoherentPowerMeter if driver_kind == "coherent" else CaihuangPowerMeter
@@ -1584,6 +1598,7 @@ class StationRuntime(StationAutomaticMixin):
             reader.device_opened.connect(self._on_spectrometer_device_opened)
             reader.integration_time_changed.connect(self._on_integration_changed)
             reader.auto_integration_failed.connect(self._on_auto_integration_failed)
+            reader.integration_progress_changed.connect(self._on_integration_progress)
             reader.finished.connect(self._on_spectrometer_finished)
             reader.start()
 
@@ -1603,12 +1618,31 @@ class StationRuntime(StationAutomaticMixin):
         with self._lock:
             self.latest_spectrometer_reading = reading
             self._update_spectrum_center_lock(reading)
-            wavelength_stability = self.wavelength_stability_detector.add_sample(
-                time.monotonic(),
-                reading.centroid_nm,
+            selecting_point_integration = (
+                bool(self.configuration["autoIntegration"])
+                and self.automatic.settings is not None
+                and self.automatic.settings.use_spectrometer
+                and self.automatic.state not in {
+                    AutomaticTestState.IDLE, AutomaticTestState.COMPLETED,
+                    AutomaticTestState.RAMPING_DOWN,
+                }
+                and (
+                    self._automatic_spectrum_generation is None
+                    or frame is None
+                    or frame.acquisition_generation != self._automatic_spectrum_generation
+                    or not frame.integration_ready
+                )
             )
-            self.latest_wavelength_stable = wavelength_stability.stable
-            self.latest_wavelength_span_nm = wavelength_stability.span_w
+            if selecting_point_integration:
+                self.latest_wavelength_stable = False
+                self.latest_wavelength_span_nm = math.inf
+            else:
+                wavelength_stability = self.wavelength_stability_detector.add_sample(
+                    time.monotonic(),
+                    reading.centroid_nm,
+                )
+                self.latest_wavelength_stable = wavelength_stability.stable
+                self.latest_wavelength_span_nm = wavelength_stability.span_w
             if frame is not None:
                 self.latest_spectrum = frame
                 self.latest_spectrum_received_monotonic_s = time.monotonic()
@@ -1622,6 +1656,7 @@ class StationRuntime(StationAutomaticMixin):
                 saturated = False
         if (
             saturated
+            and not selecting_point_integration
             and self.automatic.settings is not None
             and self.automatic.settings.use_spectrometer
             and self.automatic.state in {
@@ -1797,7 +1832,49 @@ class StationRuntime(StationAutomaticMixin):
     def _on_integration_changed(self, value: int) -> None:
         self.configuration["integrationTimeUs"] = int(value)
 
+    def _on_integration_progress(self, progress: dict[str, Any]) -> None:
+        with self._lock:
+            if (
+                self.automatic.state not in {
+                    AutomaticTestState.WAITING_STABLE, AutomaticTestState.WAITING_VOLTAGE,
+                }
+                or not self.configuration["autoIntegration"]
+                or self._automatic_spectrum_generation is None
+                or progress["acquisitionGeneration"] != self._automatic_spectrum_generation
+            ):
+                return
+            # Preserve the last tested point through ramp-down/completion; a
+            # zero-current live frame must not overwrite its exposure result.
+            self._automatic_integration_progress = dict(progress)
+
     def _on_auto_integration_failed(self, details: dict[str, Any]) -> None:
+        generation = int(details.get("acquisition_generation", 0))
+        if generation:
+            with self._lock:
+                if (
+                    generation != self._automatic_spectrum_generation
+                    or not self.configuration["autoIntegration"]
+                    or self.automatic.state not in {
+                        AutomaticTestState.WAITING_STABLE,
+                        AutomaticTestState.WAITING_VOLTAGE,
+                    }
+                ):
+                    return
+                peak = float(details["peak_counts"])
+                overexposed = peak > float(details["full_scale_counts"]) * 0.9
+                reason = (
+                    f"自动积分尝试调整 {int(details['adjustment_count'])} 次后未达到 80%～90% 目标"
+                    f"（{int(details['integration_time_us'])} μs，峰值 {peak:g} counts）；"
+                    "请检查光路后重试当前点"
+                )
+                self._request_automatic_point_retry(
+                    AttemptValidity.SATURATED if overexposed else AttemptValidity.WEAK_SIGNAL,
+                    reason,
+                    hold_current=overexposed,
+                    pause_kind="spectrum_saturated" if overexposed else "measurement_timeout",
+                )
+            self.notify("warning", "自动积分未达标", reason, code="spectrum_auto_integration_failed")
+            return
         self.notify(
             "warning",
             "自动积分需要处理",

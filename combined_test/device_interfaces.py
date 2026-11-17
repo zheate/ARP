@@ -73,6 +73,7 @@ class SpectrumMeter(Protocol):
     is_ready: bool
     reading: Any
     integration_time_changed: Any
+    integration_progress_changed: Any
     status: Any
     ready: Any
     failed: Any
@@ -85,6 +86,10 @@ class SpectrumMeter(Protocol):
     def wait(self, timeout_ms: int = ...) -> bool: ...
 
     def take_latest_spectrum(self) -> SpectrumFrame | None: ...
+
+    def use_fixed_integration_time(self, integration_time_us: int) -> None: ...
+
+    def begin_point_auto_integration(self) -> int: ...
 
     def stop(self) -> None: ...
 
