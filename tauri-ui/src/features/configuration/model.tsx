@@ -29,7 +29,7 @@ export const emptyConfig: AppConfiguration = {
   powerMeterProfileVersion: 0,
   powerMeterProfileNotes: "",
   powerMeterProfileWavelengthPending: false,
-  powerMeterIntervalMs: 100,
+  powerMeterIntervalMs: 50,
   powerSmoothing: true,
   spectrometerResource: "",
   spectrometerSerialNumber: "",

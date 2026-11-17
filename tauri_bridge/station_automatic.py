@@ -45,7 +45,6 @@ from .station_support import (
     AGING_TEST_SCRIPT_ID,
     AUTOMATIC_PAUSE_ACTIONS,
     BUILTIN_TEST_SCRIPTS,
-    MIN_SPECTRUM_PEAK_INTENSITY,
     AutomaticPointQualityError,
     AutomaticPointRetry,
 )
@@ -113,7 +112,10 @@ class StationAutomaticMixin:
             mode="automatic",
             product_model=str(self.configuration.get("productModel", "")),
             batch=str(self.configuration.get("batch", "")),
-            settings={**self.configuration, "powerStability": self.power_stability.session_metadata()},
+            settings={
+                **self.configuration, "powerStability": self.power_stability.session_metadata(),
+                "powerMeterRelativeZero": self.power_meter_zero.snapshot(),
+            },
             devices=self._device_snapshots(),
         )
         self.record_store.configure_sequence(self.automatic.currents)
@@ -718,6 +720,8 @@ class StationAutomaticMixin:
         self._automatic_retry_requested = False
         self._automatic_retry_reason = ""
         self._automatic_pause_holds_current = False
+        self._automatic_spectrum_generation = None
+        self._automatic_integration_progress = None
         self._clear_automatic_pause()
         self._export_generation += 1
         try:
@@ -749,7 +753,6 @@ class StationAutomaticMixin:
                     float(self.configuration["stabilityLimitPercent"]),
                 )
             if not aging_test and settings.use_spectrometer:
-                self.configuration["autoIntegration"] = False
                 if self.spectrometer_reader is None:
                     self.start_spectrometer()
                 if self.spectrometer_reader is not None:
@@ -861,6 +864,13 @@ class StationAutomaticMixin:
             return None
         if not use_spectrometer:
             return reading, None
+        if self.configuration["autoIntegration"] and (
+            self._automatic_spectrum_generation is None
+            or frame is None
+            or frame.acquisition_generation != self._automatic_spectrum_generation
+            or not frame.integration_ready
+        ):
+            return None
         if (
             frame is None
             or current_spectrum_revision <= spectrum_revision
@@ -895,6 +905,16 @@ class StationAutomaticMixin:
         self.latest_wavelength_stable = False
         self.latest_wavelength_span_nm = math.inf
         stability_generation, spectrum_revision = self._begin_automatic_measurement_window(current_a)
+        auto_integration = settings.use_spectrometer and bool(self.configuration["autoIntegration"])
+        if auto_integration:
+            with self._lock:
+                self._automatic_spectrum_generation = None
+                self._automatic_integration_progress = None
+                # Stop continuous/manual auto-exposure and any previous point
+                # before waiting for this current's power stability.
+                if self.spectrometer_reader is None:
+                    raise RuntimeError("光谱仪采集线程未运行")
+                self.spectrometer_reader.use_fixed_integration_time(int(self.configuration["integrationTimeUs"]))
         self.automatic.set_state(AutomaticTestState.WAITING_STABLE)
         self.automatic_detail = (
             f"{retry_reason}，正在重新判稳" if retry_reason else f"正在等待 {current_a:g} A 稳定"
@@ -907,6 +927,20 @@ class StationAutomaticMixin:
             if paused_duration is None:
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
             point_deadline += paused_duration
+            if auto_integration and self._automatic_spectrum_generation is None:
+                power_measurement = self._fresh_automatic_measurement(
+                    stability_generation=stability_generation,
+                    spectrum_revision=spectrum_revision,
+                    use_spectrometer=False,
+                    require_live=True,
+                )
+                if power_measurement is not None:
+                    with self._lock:
+                        if self.spectrometer_reader is None:
+                            raise RuntimeError("光谱仪采集线程未运行")
+                        self._automatic_spectrum_generation = self.spectrometer_reader.begin_point_auto_integration()
+                        spectrum_revision = self.spectrum_revision
+                        self.automatic_detail = f"{current_a:g} A 功率稳定，正在自动调整积分至 80%～90%"
             measurement = self._fresh_automatic_measurement(
                 stability_generation=stability_generation,
                 spectrum_revision=spectrum_revision,
@@ -1066,11 +1100,10 @@ class StationAutomaticMixin:
         if frame is None:
             return
         peak = float(frame.peak_intensity)
-        if not math.isfinite(peak) or peak < MIN_SPECTRUM_PEAK_INTENSITY:
+        if not math.isfinite(peak):
             raise AutomaticPointQualityError(
                 AttemptValidity.WEAK_SIGNAL,
-                f"光谱信号过弱：峰值 {peak:.0f} counts，必须至少达到 "
-                f"{MIN_SPECTRUM_PEAK_INTENSITY:.0f} counts",
+                f"光谱峰值无效：{peak} counts",
             )
         if bool(frame.saturation and frame.saturation.saturated):
             raise AutomaticPointQualityError(
@@ -1088,6 +1121,7 @@ class StationAutomaticMixin:
     ) -> None:
         self._wait_for_automatic_acquisition()
         self.automatic.set_state(AutomaticTestState.SETTING_CURRENT)
+        self._automatic_integration_progress = None
         self.automatic_detail = f"正在设置 {current_a:g} A"
         if settings.custom_hold_ramp_enabled:
             ramp_currents = build_custom_hold_ramp_currents(
@@ -1174,7 +1208,11 @@ class StationAutomaticMixin:
                     stable_window_s=stable_reading.stable_window_s,
                     stability_percent=stable_reading.stability_percent,
                     stability_limit_percent=float(self.configuration["stabilityLimitPercent"]),
-                    integration_time_us=int(self.configuration["integrationTimeUs"]),
+                    integration_time_us=(
+                        int(frame.integration_time_us)
+                        if frame is not None and getattr(frame, "integration_time_us", None) is not None
+                        else int(self.configuration["integrationTimeUs"])
+                    ),
                 )
                 break
             except SessionJournalError as exc:
@@ -1555,6 +1593,8 @@ class StationAutomaticMixin:
         self.automatic = AutomaticTestOrchestrator()
         self.record_store = self._new_record_store()
         self.automatic_stability_generation = None
+        self._automatic_integration_progress = None
+        self._automatic_spectrum_generation = None
         self.automatic_stability_reading = None
         self.automatic_stable_hold_elapsed_s = 0.0
         if clear_sn:

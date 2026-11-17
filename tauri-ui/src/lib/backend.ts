@@ -50,6 +50,8 @@ export interface Ch341State {
 }
 
 export interface DeviceSnapshot {
+  relativeZero?: { mode: "software"; enabled: boolean; offsetW: number; serialNumber: string; wavelengthNm: number }
+  rawPowerW?: number | null
   powerBackground?: PowerBackgroundSnapshot
   state: DeviceConnectionState
   label: string
@@ -263,6 +265,17 @@ export interface BackendSnapshot {
     /** Backend monotonic duration, frozen when the worker finishes. */
     elapsedS?: number | null
     runContext?: Pick<AppConfiguration, "sn" | "station" | "testTemperatureC" | "selectedScriptId"> | null
+    integration?: {
+      stage: "waiting" | "waiting_power" | "waiting_center" | "adjusting" | "locked" | "failed" | "paused" | "completed" | "stopped"
+      /** Exposure and peak belong to the same raw frame, including discarded search frames. */
+      integrationTimeUs: number
+      peakCounts: number | null
+      peakPercent: number | null
+      inRange: boolean | null
+      targetLowPercent: number
+      targetHighPercent: number
+      adjustmentCount: number
+    } | null
     stability?: {
       background?: PowerBackgroundSnapshot
       powerStable: boolean

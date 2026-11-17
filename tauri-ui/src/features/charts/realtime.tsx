@@ -286,6 +286,7 @@ export const PowerRealtimeChart = memo(function PowerRealtimeChart({ snapshot, s
         subtitle={`最近 60 s${appearance.trailEnabled ? ` · 尾迹 ${appearance.trailSeconds} s` : ""}`}
         compactHeader
         data={powerData}
+        preserveAllPoints
         hideHeader
         empty={empty}
         displayScale={displayScale}
@@ -432,7 +433,7 @@ export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ snapsho
   && previous.snapshot?.automaticTest.reference?.sourcePath === next.snapshot?.automaticTest.reference?.sourcePath
   && sameRows(previous.snapshot?.automaticTest.reference?.points, next.snapshot?.automaticTest.reference?.points, ["currentA", "powerW"]))
 
-export const SpectrumRealtimeChart = memo(function SpectrumRealtimeChart({ snapshot, smoothing = true, stretch = false, heightClassName, metrics }: { snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; heightClassName?: string; metrics?: ReactNode }) {
+export const SpectrumRealtimeChart = memo(function SpectrumRealtimeChart({ snapshot, smoothing = true, stretch = false, heightClassName, metrics, integration }: { snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; heightClassName?: string; metrics?: ReactNode; integration?: ReactNode }) {
   const spectrumSource = snapshot?.measurements?.spectrum
   // Readouts can change between spectrum arrivals. Keep all drawing inputs
   // stable so those updates neither redraw the curve nor advance its Y-axis
@@ -493,7 +494,8 @@ export const SpectrumRealtimeChart = memo(function SpectrumRealtimeChart({ snaps
     <ChartPanel
       title={metrics ? "实时光谱" : "光谱"}
       compactHeader
-      hideHeader
+      hideHeader={!integration}
+      headerTrailing={integration}
       sidebar={metrics ? <><strong className="spectrum-readouts-heading">光谱</strong>{metrics}</> : undefined}
       columns={spectrumData}
       xKey="wavelengthNm"
@@ -516,6 +518,7 @@ export const SpectrumRealtimeChart = memo(function SpectrumRealtimeChart({ snaps
   const nextSpectrum = next.snapshot?.devices.spectrometer
   return previous.stretch === next.stretch
     && previous.metrics === next.metrics
+    && previous.integration === next.integration
     && previous.smoothing === next.smoothing
     && previous.heightClassName === next.heightClassName
     && sameNumberArray(previousMeasurements?.spectrum.wavelengthNm, nextMeasurements?.spectrum.wavelengthNm)

@@ -92,6 +92,8 @@ export function sameDeviceSnapshot(left: DeviceSnapshot | undefined, right: Devi
     && samePowerMeterResourceProfiles(left.resourceProfiles, right.resourceProfiles)
     && JSON.stringify(left.coefficientLibrary ?? null) === JSON.stringify(right.coefficientLibrary ?? null)
     && JSON.stringify(left.powerBackground ?? null) === JSON.stringify(right.powerBackground ?? null)
+    && JSON.stringify(left.relativeZero ?? null) === JSON.stringify(right.relativeZero ?? null)
+    && left.rawPowerW === right.rawPowerW
     && sameCh341State(left.ch341, right.ch341)
     && left.outputEnabled === right.outputEnabled
     && left.maximumCurrentA === right.maximumCurrentA
@@ -169,6 +171,7 @@ export function sameAutomaticTestState(
     && left.detail === right.detail
     && left.elapsedS === right.elapsedS
     && sameAutomaticStability(left.stability, right.stability)
+    && sameAutomaticIntegration(left.integration, right.integration)
     && left.runContext?.sn === right.runContext?.sn
     && left.runContext?.station === right.runContext?.station
     && left.runContext?.testTemperatureC === right.runContext?.testTemperatureC
@@ -199,6 +202,22 @@ export function sameAutomaticTestState(
     && sameStringArray(left.pauseActions, right.pauseActions)
     && left.canEnd === right.canEnd
     && sameNumberArray(left.currents, right.currents)
+}
+
+export function sameAutomaticIntegration(
+  left: BackendSnapshot["automaticTest"]["integration"],
+  right: BackendSnapshot["automaticTest"]["integration"],
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  return left.stage === right.stage
+    && left.integrationTimeUs === right.integrationTimeUs
+    && left.peakCounts === right.peakCounts
+    && left.peakPercent === right.peakPercent
+    && left.inRange === right.inRange
+    && left.targetLowPercent === right.targetLowPercent
+    && left.targetHighPercent === right.targetHighPercent
+    && left.adjustmentCount === right.adjustmentCount
 }
 
 export function samePdSection(

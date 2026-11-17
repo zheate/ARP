@@ -53,7 +53,7 @@ test("manual card titles distinguish temporary commands from unavailable hardwar
     const snapshot = structuredClone(DEMO_SNAPSHOT)
     snapshot.safety.manualControlsAllowed = allowed
     const html = renderToStaticMarkup(createElement(ManualPage, { snapshot, config: snapshot.configuration, active: true, pending: true, run: noop, update: noop }))
-    const headers = [...html.matchAll(/<div\b[^>]*class="[^"]*manual-device-card__header[^>]*>/g)]
+    const headers = [...html.matchAll(/<div\b[^>]*class="[^"]*\bmanual-device-card__header(?:\s[^"]*)?"[^>]*>/g)]
     assert.equal(headers.length, 3)
     for (const [header] of headers) {
       assert.match(header, /aria-disabled="true"/)

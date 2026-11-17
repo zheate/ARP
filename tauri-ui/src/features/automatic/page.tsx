@@ -19,6 +19,7 @@ import { confirm, open as openDialog } from "@tauri-apps/plugin-dialog"
 import { FileText, FolderOpen, Gauge, LoaderCircle, Milestone, Pencil, Plus, Power, QrCode, Radio, Save, Thermometer, Trash2 } from "lucide-react"
 import { memo, useCallback, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
+import { AutomaticIntegrationStatus } from "./integration-status"
 
 type AutomaticSetupProps = {
   config: AppConfiguration
@@ -349,7 +350,7 @@ export const AutomaticPage = memo(function AutomaticPage({
               ? <AgingPowerChart snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />
               : <PowerEfficiencyChart snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />}
           </div>
-          {useSpectrometer && <SpectrumRealtimeChart snapshot={snapshot} smoothing={config.spectrumSmoothing ?? true} stretch metrics={
+          {useSpectrometer && <SpectrumRealtimeChart snapshot={snapshot} smoothing={config.spectrumSmoothing ?? true} stretch integration={auto?.integration ? <AutomaticIntegrationStatus integration={auto.integration} /> : undefined} metrics={
             <RealtimeMetricCards
               spectrumOnly
               config={config}

@@ -1,4 +1,5 @@
 import { busyInteraction } from "@/components/busy-interaction"
+import { PowerMeterZeroStatus } from "./power-meter-zero-status"
 import { ControlRow, ControlGrid, ParameterControl } from "@/components/control-layout"
 import type { CommandName } from "@/lib/command-contract"
 import { DeviceDetectButton } from "@/components/device-detect-button"
@@ -367,6 +368,9 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
               </>}
             </>
           )}
+          {mode === "manual" && !serialSupply && <p className="text-xs text-muted-foreground">
+            回读：输入 {formatNumber(psu?.inputVoltageV, " V", 2)} · 输出 {formatNumber(psu?.outputVoltageV, " V", 2)} · 电流 {formatNumber(psu?.outputCurrentA, " A", 2)} · 温度 {formatNumber(psu?.temperatureC, " °C", 2)}
+          </p>}
         </div>
       </section>
       {mode === "auto" && <TestScriptSettingsForm snapshot={snapshot} config={config} update={update} active={active} pending={pending} onScriptSelect={onScriptSelect} />}
@@ -792,13 +796,14 @@ export function PowerMeterSettingsForm({ snapshot, config, update, active, pendi
       </Field>
       <PowerMeterProfileEditor active={active} config={config} pending={pending} run={run} snapshot={snapshot} />
       <PowerMeterNoiseSettings snapshot={snapshot} active={active} pending={pending} run={run} />
+      <PowerMeterZeroStatus driver={config.powerMeterDriverKind} meter={meter} />
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <label className="device-settings-checkbox"><input checked={config.powerSmoothing ?? true} onChange={(e) => update("powerSmoothing", e.target.checked)} type="checkbox" />功率曲线平滑</label>
         <span className="text-xs text-muted-foreground">仅影响显示，不改变测量数据</span>
       </div>
+      <ControlGrid className="device-settings-action-grid"><Button aria-disabled={meter?.detecting || undefined} disabled={!active || pending || meter?.running || !selectedResourceAvailable} onClick={() => void run("powerMeter.setRelativeZero", { enabled: true }, true)} variant="outline">相对调零</Button><Button aria-disabled={meter?.detecting || undefined} disabled={!active || pending || meter?.running || !selectedResourceAvailable} onClick={() => void run("powerMeter.setRelativeZero", { enabled: false }, true)} variant="outline">取消调零</Button></ControlGrid>
       {mode === "auto" && (
         <>
-          <ControlGrid className="device-settings-action-grid"><Button aria-disabled={meter?.detecting || undefined} disabled={!active || pending || meter?.running || !selectedResourceAvailable} onClick={() => void run("powerMeter.setRelativeZero", { enabled: true }, true)} variant="outline">相对调零</Button><Button aria-disabled={meter?.detecting || undefined} disabled={!active || pending || meter?.running || !selectedResourceAvailable} onClick={() => void run("powerMeter.setRelativeZero", { enabled: false }, true)} variant="outline">取消调零</Button></ControlGrid>
           <Button className={`w-full transition-colors ${meter?.running ? "btn-running-pulse" : ""}`} aria-disabled={meter?.detecting || undefined} disabled={!active || pending || (!meter?.running && !selectedResourceAvailable)} onClick={() => void run(meter?.running ? "powerMeter.stop" : "powerMeter.start", {}, true)} variant={meter?.running ? "destructive" : "default"}>{meter?.running ? <><Square className="size-4" />停止采集</> : <><Play className="size-4" />开始采集</>}</Button>
           <p className="text-xs text-muted-foreground">{measurementSummary}</p>
         </>
@@ -889,7 +894,7 @@ export function DeviceSettingsDialog({ kind, open, onClose, onSave, onScriptSele
 
   if (!open) return null
   const details = {
-    powerSupply: { title: "电源设置", description: mode === "manual" ? "选择电源设备并读取状态；电压和电流设置位于主页面的电源控制卡片" : "配置电源控制器、输出参数并执行安全控制", icon: <Power className="size-5" /> },
+    powerSupply: { title: "电源设置", description: mode === "manual" ? "选择电源设备并读取状态；电压、电流和输出开关位于主页面" : "配置电源控制器、输出参数并执行安全控制", icon: <Power className="size-5" /> },
     powerMeter: { title: "功率计设置", description: "选择功率计资源并管理探头系数方案", icon: <Gauge className="size-5" /> },
     spectrometer: { title: "光谱仪设置", description: "配置光谱仪硬件资源与光谱采集参数", icon: <Radio className="size-5" /> },
   }[kind]

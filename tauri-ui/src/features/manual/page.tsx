@@ -1,14 +1,11 @@
 import { Button } from "@/components/ui/button"
+import { PowerMeterZeroStatus } from "@/features/devices/power-meter-zero-status"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { NumericReadout } from "@/components/numeric-readout"
-import { ControlRow } from "@/components/control-layout"
-import { DeviceDetectButton } from "@/components/device-detect-button"
-import { Field } from "@/components/field"
-import { NativeSelect } from "@/components/native-select"
 import { PowerEfficiencyChart, PowerRealtimeChart, SpectrumRealtimeChart } from "@/features/charts/realtime"
 import { configurationsEqual, UpdateConfig } from "@/features/configuration/model"
-import { currentInputMaximum, DeviceSettingsDialog, DeviceSettingsKind, PowerMeterProfileEditor, selectedPowerMeterRevision, SpectrometerSettingsForm } from "@/features/devices/settings"
+import { currentInputMaximum, DeviceSettingsDialog, DeviceSettingsKind, selectedPowerMeterRevision } from "@/features/devices/settings"
 import { formatFixedNumber, formatNumber, formatTrimmedNumber, NumberInput, RealtimeMetricCards, RealtimePowerReadout, RunCommand, StatusDot } from "@/features/shared/controls"
 import { sameDeviceSnapshot, sameMeasurements } from "@/features/shared/snapshot-equality"
 import { type AppConfiguration, type BackendSnapshot } from "@/lib/backend"
@@ -84,22 +81,6 @@ export const ManualPage = memo(function ManualPage({
   const voltageKey = config.powerSupplyKind === "ru" ? "ruVoltageV" : "tdkVoltageV"
   const canApplyVoltage = Boolean(config.powerSupplyKind !== "ch341" && active && manualControlsAllowed &&
     psu?.connected && !psu.detecting && !applyingVoltage && !closingOutput && !powerStopping && !shutdownUnconfirmed)
-  const currentStatus = (() => {
-    if (closingOutput) return "输出已请求关闭，正在确认电流归零"
-    if (powerStopping) return "正在安全下电，请等待确认"
-    if (currentCommand?.pending && currentCommand.remainingS > 0) {
-      return `等待 ${currentCommand.remainingS.toFixed(1)} 秒后施加 ${formatTrimmedNumber(currentCommand.requestedCurrentA ?? 0, 2)} A`
-    }
-    if (applyingCurrent || currentCommand?.pending) return "正在施加电流"
-    if (snapshot?.safety.shutdown.requested) {
-      return snapshot.safety.shutdown.confirmed ? "已确认安全下电" : `下电未确认：${snapshot.safety.shutdown.reason}`
-    }
-    if (!psu?.connected) return "请先连接电源"
-    if (config.powerSupplyKind !== "ch341" && !psu.outputEnabled) return "请先开启输出，再设置电流"
-    const maxA = currentInputMaximum(config, snapshot)
-    return `${maxA == null ? "" : `上限 ${maxA} A · `}Ctrl+Enter ${config.powerSupplyKind !== "ch341" ? "设置电流" : "施加电流"}`
-  })()
-
   useEffect(() => {
     if (!manualControlsAllowed) {
       setOpenSettings(null)
@@ -125,21 +106,9 @@ export const ManualPage = memo(function ManualPage({
     try {
       await runManualCommand("powerSupply.setCurrent", { currentA }, true)
     } catch (reason) {
-      onNotify?.({ level: "error", title: "电流未施加", message: reason instanceof Error ? reason.message : String(reason) })
+      onNotify?.({ level: "error", title: "电流未设置", message: reason instanceof Error ? reason.message : String(reason) })
     } finally {
       setApplyingCurrent(false)
-    }
-  }
-
-  const applyVoltage = async () => {
-    if (!canApplyVoltage || pending || commandLockRef.current) return
-    setApplyingVoltage(true)
-    try {
-      await runManualCommand("powerSupply.setVoltage", { voltageV: config[voltageKey] }, true)
-    } catch (reason) {
-      onNotify?.({ level: "error", title: "电压未设置", message: reason instanceof Error ? reason.message : String(reason) })
-    } finally {
-      setApplyingVoltage(false)
     }
   }
 
@@ -152,6 +121,18 @@ export const ManualPage = memo(function ManualPage({
       onNotify?.({ level: "error", title: "关闭输出未确认", message: reason instanceof Error ? reason.message : String(reason) })
     } finally {
       setClosingOutput(false)
+    }
+  }
+
+  const applyVoltage = async () => {
+    if (!canApplyVoltage || pending || commandLockRef.current) return
+    setApplyingVoltage(true)
+    try {
+      await runManualCommand("powerSupply.setVoltage", { voltageV: config[voltageKey] }, true)
+    } catch (reason) {
+      onNotify?.({ level: "error", title: "电压未设置", message: reason instanceof Error ? reason.message : String(reason) })
+    } finally {
+      setApplyingVoltage(false)
     }
   }
 
@@ -190,6 +171,7 @@ export const ManualPage = memo(function ManualPage({
       <section className="manual-device-grid shrink-0" aria-label="手动测试设备卡片">
         <Card size="sm" className="manual-device-card manual-device-card--power shadow-none">
           <CardHeader
+            aria-label="电源控制"
             aria-disabled={!active || !manualControlsAllowed || pending}
             data-unavailable={!active || !manualControlsAllowed}
             className="manual-device-card__header flex flex-row items-center justify-between"
@@ -208,22 +190,11 @@ export const ManualPage = memo(function ManualPage({
             tabIndex={active && manualControlsAllowed && !pending ? 0 : -1}
             title="点击进入电源设置"
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex shrink-0 items-center gap-2 min-w-0">
               <CardTitle className="text-sm font-semibold shrink-0">电源控制</CardTitle>
               <Power className={`size-4 transition-colors ${isPsuActive ? "text-primary" : "text-muted-foreground"}`} />
             </div>
-            <ChevronRight className="manual-device-card__chevron size-4" />
-          </CardHeader>
-          <CardContent className="manual-control-content manual-device-card__content">
-            <div
-              className="manual-device-card__summary cursor-pointer select-none hover:text-foreground transition-colors"
-              onClick={() => {
-                if (active && manualControlsAllowed && !pending) {
-                  setOpenSettings("powerSupply")
-                }
-              }}
-              title="点击进入电源设置"
-            >
+            <div className="manual-device-card__header-summary">
               <span className="manual-device-card__identity truncate font-medium text-xs" title={psuIdentitySummary}>
                 {psuIdentitySummary}
               </span>
@@ -232,24 +203,20 @@ export const ManualPage = memo(function ManualPage({
                 {shutdownUnconfirmed ? "输出未确认" : psu?.detecting ? "识别中" : psu?.outputEnabled ? "输出中" : psu?.connected ? "已连接" : "未连接"}
               </span>
             </div>
+            <ChevronRight className="manual-device-card__chevron size-4" />
+          </CardHeader>
+          <CardContent className="manual-control-content manual-device-card__content">
 
             <div className="manual-device-card__body">
-              <div className="manual-power-parameters" data-serial={config.powerSupplyKind !== "ch341"}>
-                {config.powerSupplyKind !== "ch341" && <div className="space-y-1 min-w-0">
+              <div className="manual-tdk-actions manual-power-parameters" data-serial={config.powerSupplyKind !== "ch341"}>
+                {config.powerSupplyKind !== "ch341" && <div className="manual-power-setpoint">
                   <Label className="text-xs font-normal text-muted-foreground" htmlFor="manual-psu-voltage">设置电压 (V)</Label>
-                  <NumberInput
-                    className="h-9"
-                    disabled={!canApplyVoltage}
-                    id="manual-psu-voltage"
-                    min={0}
-                    onChange={(value) => update(voltageKey, value)}
-                    step="0.1"
-                    value={config[voltageKey]}
-                  />
+                  <NumberInput className="h-9" disabled={!canApplyVoltage} id="manual-psu-voltage" min={0} onChange={(value) => update(voltageKey, value)} step="0.1" value={config[voltageKey]} />
+                  <Button aria-busy={applyingVoltage} aria-disabled={pending || !canApplyVoltage} className="manual-action-button manual-action-button--voltage h-9 text-sm font-medium" disabled={!canApplyVoltage} onClick={() => void applyVoltage()} variant="outline"><span className="manual-device-button__label">设置电压</span></Button>
                 </div>}
-                <div className="space-y-1 min-w-0">
+                <div className="manual-power-setpoint">
                   <Label className="text-xs font-normal text-muted-foreground" htmlFor="manual-psu-current">
-                    {config.powerSupplyKind !== "ch341" ? "设置电流 (A)" : "目标电流 (A)"}
+                    设置电流 (A)
                   </Label>
                   {/* Keep the caret after Ctrl+Enter; applyCurrent locks duplicate commands. */}
                   <NumberInput
@@ -264,11 +231,12 @@ export const ManualPage = memo(function ManualPage({
                     horizontalStep="0.1"
                     value={targetCurrentA}
                   />
+                  <Button aria-busy={applyingCurrent} aria-disabled={pending || !canApplyCurrent} className="manual-action-button manual-action-button--current h-9 text-sm font-medium" disabled={!canApplyCurrent} onClick={() => void applyCurrent()} variant="outline">
+                    <span className="manual-device-button__label">设置电流</span>
+                  </Button>
                 </div>
               </div>
-              <p className="manual-power-status text-xs text-muted-foreground" role="status" title={currentStatus}>{currentStatus}</p>
-
-              <div className="manual-tdk-actions manual-power-actions" role="group" aria-label="电源操作">
+              <div className="manual-tdk-actions manual-power-actions" data-serial={config.powerSupplyKind !== "ch341"} role="group" aria-label="电源操作">
                 {(() => {
                   const port = psu?.ch341?.ports?.find((item) => item.locationPath === config.ch341SelectedLocationPath)
                   const ch341Ready = Boolean(port?.online && psu?.ch341?.discoveryState === "ready")
@@ -277,15 +245,12 @@ export const ManualPage = memo(function ManualPage({
                     ? `连接 ${config.powerSupplyKind === "ru" ? "RU" : "TDK"}`
                     : port?.online ? `连接 Device ${port.deviceIndex}` : "连接电源"
                   return <Button
-                    className="manual-action-button manual-action-button--disconnect h-9 text-sm font-medium"
+                    className={`manual-action-button manual-action-button--disconnect h-9 text-sm font-medium ${psu?.connected ? "power-settings-disconnect" : ""}`}
                     disabled={!active || psu?.detecting || powerStopping || (serialSupply ? psu?.outputEnabled : !psu?.connected && !ch341Ready)}
                     onClick={() => void runManualCommand(psu?.connected ? "powerSupply.disconnect" : "powerSupply.connect", {}, true)}
-                    variant={psu?.connected ? "outline" : "default"}
+                    variant={psu?.connected ? "destructive" : "default"}
                   ><span className="manual-device-button__label">{label}</span></Button>
                 })()}
-                <Button aria-busy={applyingCurrent} aria-disabled={pending || !canApplyCurrent} className="manual-action-button manual-action-button--current h-9 text-sm font-medium" disabled={!canApplyCurrent} onClick={() => void applyCurrent()} variant="outline">
-                  <span className="manual-device-button__label">{config.powerSupplyKind !== "ch341" ? "设置电流" : "施加电流"}</span>
-                </Button>
                 {config.powerSupplyKind !== "ch341" && <>
                   <Button
                     className="manual-action-button manual-action-button--output h-9 text-sm font-medium"
@@ -293,31 +258,19 @@ export const ManualPage = memo(function ManualPage({
                     onClick={() => outputNeedsClosing ? void closeOutput() : void runManualCommand("powerSupply.setOutput", { enabled: true }, true)}
                     variant={outputNeedsClosing ? "destructive" : "outline"}
                   ><span className="manual-device-button__label">{closingOutput ? "关闭中…" : outputNeedsClosing ? "关闭输出" : "开启输出"}</span></Button>
-                  <Button className="manual-action-button manual-action-button--voltage h-9 text-sm font-medium" disabled={!canApplyVoltage} onClick={() => void applyVoltage()} variant="outline">
-                    <span className="manual-device-button__label">设置电压</span>
-                  </Button>
-                </>}
-                {config.powerSupplyKind === "ch341" && <>
-                  <Button className="manual-action-button manual-action-button--read-voltage h-9 text-sm font-medium" disabled={!active || !psu?.connected || powerStopping} onClick={() => void runManualCommand("powerSupply.read", { value: "outputVoltage" })} variant="outline">读取输出电压</Button>
-                  <Button className="manual-action-button manual-action-button--read-current h-9 text-sm font-medium" disabled={!active || !psu?.connected || powerStopping} onClick={() => void runManualCommand("powerSupply.read", { value: "outputCurrent" })} variant="outline">读取输出电流</Button>
-                  <Button className="h-9 text-sm font-medium" disabled={!active || !psu?.connected || powerStopping} onClick={() => void runManualCommand("powerSupply.read", { value: "inputVoltage" })} variant="outline">读取输入电压</Button>
-                  <Button className="h-9 text-sm font-medium" disabled={!active || !psu?.connected || powerStopping} onClick={() => void runManualCommand("powerSupply.read", { value: "temperature" })} variant="outline">读取模块温度</Button>
                 </>}
               </div>
               <div className="manual-power-readouts text-muted-foreground" aria-label="电源反馈读数">
                 <span>输出电压： <span data-measurement="outputVoltageV" data-available={measuredVoltageV != null && Number.isFinite(measuredVoltageV)}><NumericReadout value={formatNumber(measuredVoltageV, "", 2)} /></span> V</span>
                 <span className={shutdownUnconfirmed ? "manual-power-measurement--unconfirmed" : undefined}>输出电流： <span data-measurement="outputCurrentA" data-available={measuredCurrentA != null && Number.isFinite(measuredCurrentA)}><NumericReadout value={config.powerSupplyKind === "ch341" ? formatNumber(measuredCurrentA, "", 2) : formatFixedNumber(measuredCurrentA, shutdownUnconfirmed ? 3 : 1)} /></span> A</span>
-                {config.powerSupplyKind === "ch341" && <>
-                  <span>输入电压：{formatNumber(psu?.inputVoltageV, " V", 1)}</span>
-                  <span>温度：{formatNumber(psu?.temperatureC, " °C", 1)}</span>
-                </>}
               </div>
             </div>
           </CardContent>
         </Card>
 
-        <Card size="sm" className="manual-device-card manual-device-card--acquisition shadow-none">
+        <Card size="sm" className="manual-device-card manual-device-card--acquisition manual-device-card--power-meter shadow-none">
           <CardHeader
+            aria-label="功率计"
             aria-disabled={!active || !manualControlsAllowed || pending}
             data-unavailable={!active || !manualControlsAllowed}
             className="manual-device-card__header flex flex-row items-center justify-between"
@@ -336,22 +289,11 @@ export const ManualPage = memo(function ManualPage({
             tabIndex={active && manualControlsAllowed && !pending ? 0 : -1}
             title="点击进入功率计设置"
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex shrink-0 items-center gap-2 min-w-0">
               <CardTitle className="text-sm font-semibold shrink-0">功率计</CardTitle>
               <Gauge className={`size-4 transition-colors ${isMeterActive ? "text-primary" : "text-muted-foreground"}`} />
             </div>
-            <ChevronRight className="manual-device-card__chevron size-4" />
-          </CardHeader>
-          <CardContent className="manual-control-content manual-device-card__content">
-            <div
-              className="manual-device-card__summary cursor-pointer select-none hover:text-foreground transition-colors"
-              onClick={() => {
-                if (active && manualControlsAllowed && !pending) {
-                  setOpenSettings("powerMeter")
-                }
-              }}
-              title="点击进入功率计设置"
-            >
+            <div className="manual-device-card__header-summary">
               <span className="manual-device-card__identity truncate font-medium text-xs" title={displayedPowerMeterResource || meter?.detail || "未选串口"}>
                 {displayedPowerMeterResource || meter?.detail || "未选串口"}
               </span>
@@ -360,32 +302,25 @@ export const ManualPage = memo(function ManualPage({
                 {meter?.detecting ? "识别中" : meter?.running ? "采集中" : selectedPowerMeterResourceAvailable ? "就绪" : "未连接"}
               </span>
             </div>
+            <ChevronRight className="manual-device-card__chevron size-4" />
+          </CardHeader>
+          <CardContent className="manual-control-content manual-device-card__content">
 
             <div className="manual-device-card__body">
-              <Field className="manual-device-inline-field" label="串口资源" layout="inline">
-                <ControlRow>
-                  <NativeSelect disabled={!active || meter?.detecting || meter?.running} value={displayedPowerMeterResource} onChange={(value) => update("powerMeterResource", value)}>
-                    <option value="">请选择串口资源</option>
-                    {powerMeterResources.map((item) => <option key={item} value={powerMeterResourceValue(item)}>{item}</option>)}
-                  </NativeSelect>
-                  <DeviceDetectButton detecting={meter?.detecting} disabled={!active || meter?.detecting || meter?.running} onClick={() => runManualCommand("device.refresh", { device: "powerMeter" }, true)} />
-                </ControlRow>
-              </Field>
-              <PowerMeterProfileEditor active={active} config={config} pending={false} run={runManualCommand} snapshot={snapshot} onManage={() => { if (!pending) setOpenSettings("powerMeter") }} />
-              <p className="manual-power-readouts text-muted-foreground">
-                <span>功率系数 ×{formatTrimmedNumber(softwareGain, 4)}</span>
-                <span>校准波长 {wavelengthNm != null ? `${formatTrimmedNumber(wavelengthNm, 1)} nm` : "待补充"}</span>
-              </p>
-              <label className="device-settings-checkbox"><input checked={config.powerSmoothing ?? true} onChange={(event) => update("powerSmoothing", event.target.checked)} type="checkbox" />功率曲线平滑</label>
-              <div className="grid grid-cols-2 gap-2">
-                <Button className="h-8 text-sm font-medium" disabled={!active || meter?.detecting || meter?.running || !selectedPowerMeterResourceAvailable} onClick={() => void runManualCommand("powerMeter.setRelativeZero", { enabled: true }, true)} variant="outline">相对调零</Button>
-                <Button className="h-8 text-sm font-medium" disabled={!active || meter?.detecting || meter?.running || !selectedPowerMeterResourceAvailable} onClick={() => void runManualCommand("powerMeter.setRelativeZero", { enabled: false }, true)} variant="outline">取消调零</Button>
+              <div className="manual-acquisition-profile">
+                <span>当前方案</span>
+                <strong title={selectedRevision?.name}>{selectedRevision?.name ?? "未选择"}{selectedRevision ? ` · v${selectedRevision.version}` : ""}</strong>
               </div>
+              <dl className="manual-acquisition-metrics">
+                <div><dt>功率系数</dt><dd>×{formatTrimmedNumber(softwareGain, 4)}</dd></div>
+                <div><dt>校准波长</dt><dd>{wavelengthNm != null ? <>{formatTrimmedNumber(wavelengthNm, 1)}<span>nm</span></> : "待补充"}</dd></div>
+              </dl>
+              <PowerMeterZeroStatus driver={config.powerMeterDriverKind} meter={meter} presentation="summary" />
             </div>
 
             <div className="manual-device-card__footer">
               <Button
-                className={`w-full h-9 transition-colors text-sm font-medium ${meter?.running ? "btn-running-pulse" : ""}`}
+                className={`h-9 transition-colors text-sm font-medium ${meter?.running ? "btn-running-pulse" : ""}`}
                 disabled={!active || meter?.detecting || (!meter?.running && !selectedPowerMeterResourceAvailable)}
                 onClick={() => void runManualCommand(meter?.running ? "powerMeter.stop" : "powerMeter.start", {}, true)}
                 variant={meter?.running ? "destructive" : "default"}
@@ -397,8 +332,9 @@ export const ManualPage = memo(function ManualPage({
           </CardContent>
         </Card>
 
-        <Card size="sm" className="manual-device-card manual-device-card--acquisition shadow-none">
+        <Card size="sm" className="manual-device-card manual-device-card--acquisition manual-device-card--spectrometer shadow-none">
           <CardHeader
+            aria-label="光谱仪"
             aria-disabled={!active || !manualControlsAllowed || pending}
             data-unavailable={!active || !manualControlsAllowed}
             className="manual-device-card__header flex flex-row items-center justify-between"
@@ -417,22 +353,11 @@ export const ManualPage = memo(function ManualPage({
             tabIndex={active && manualControlsAllowed && !pending ? 0 : -1}
             title="点击进入光谱仪设置"
           >
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex shrink-0 items-center gap-2 min-w-0">
               <CardTitle className="text-sm font-semibold shrink-0">光谱仪</CardTitle>
               <Radio className={`size-4 transition-colors ${isSpectrumActive ? "text-primary" : "text-muted-foreground"}`} />
             </div>
-            <ChevronRight className="manual-device-card__chevron size-4" />
-          </CardHeader>
-          <CardContent className="manual-control-content manual-device-card__content">
-            <div
-              className="manual-device-card__summary cursor-pointer select-none hover:text-foreground transition-colors"
-              onClick={() => {
-                if (active && manualControlsAllowed && !pending) {
-                  setOpenSettings("spectrometer")
-                }
-              }}
-              title="点击进入光谱仪设置"
-            >
+            <div className="manual-device-card__header-summary">
               <span className="manual-device-card__identity truncate font-medium text-xs" title={displayedSpectrometerResource || spectrum?.detail || "未选设备"}>
                 {displayedSpectrometerResource || spectrum?.detail || "未选设备"}
               </span>
@@ -441,14 +366,23 @@ export const ManualPage = memo(function ManualPage({
                 {spectrum?.detecting ? "识别中" : spectrum?.running ? "采集中" : selectedSpectrometerResourceAvailable ? "就绪" : "未连接"}
               </span>
             </div>
+            <ChevronRight className="manual-device-card__chevron size-4" />
+          </CardHeader>
+          <CardContent className="manual-control-content manual-device-card__content">
 
             <div className="manual-device-card__body">
-              <SpectrometerSettingsForm active={active} compact config={config} mode="manual" pending={false} run={runManualCommand} snapshot={snapshot} update={update} />
+              <dl className="manual-acquisition-metrics">
+                <div><dt>积分时间</dt><dd>{formatTrimmedNumber(config.integrationTimeUs, 0)}<span>μs</span></dd></div>
+                <div><dt>平均帧数</dt><dd>{config.spectrumAverageFrames}<span>帧</span></dd></div>
+                <div><dt>刷新间隔</dt><dd>{config.spectrometerIntervalMs}<span>ms</span></dd></div>
+                <div><dt>采集模式</dt><dd className="manual-acquisition-metrics__text">{config.autoIntegration ? "自动积分" : "手动积分"}</dd></div>
+              </dl>
+              <div className="manual-acquisition-status"><span>PIB 范围</span><strong>{formatTrimmedNumber(config.pibCenterWavelengthNm, 2)} ± {formatTrimmedNumber(config.pibHalfRangeNm, 2)} nm</strong></div>
             </div>
 
             <div className="manual-device-card__footer">
               <Button
-                className={`w-full h-9 transition-colors text-sm font-medium ${spectrum?.running ? "btn-running-pulse" : ""}`}
+                className={`h-9 transition-colors text-sm font-medium ${spectrum?.running ? "btn-running-pulse" : ""}`}
                 disabled={!active || spectrum?.detecting || (!spectrum?.running && !selectedSpectrometerResourceAvailable)}
                 onClick={() => void runManualCommand(spectrum?.running ? "spectrometer.stop" : "spectrometer.start", {}, true)}
                 variant={spectrum?.running ? "destructive" : "default"}

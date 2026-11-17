@@ -4,8 +4,8 @@
   "version": "0.1.2",
   "type": "module",
   "scripts": {
-    "start": "tauri dev",
-    "demo:data": "tauri dev --config src-tauri/tauri.demo.conf.json",
+    "start": "node scripts/tauri-dev.mjs",
+    "demo:data": "node scripts/tauri-dev.mjs --demo-data",
     "dev": "node scripts/vite-production-dev.mjs",
     "test": "node --experimental-strip-types --test src/lib/*.test.ts scripts/*.test.mjs",
     "build": "tsc && vite build",

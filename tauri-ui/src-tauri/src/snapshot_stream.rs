@@ -100,6 +100,7 @@ pub fn run_snapshot_stream(
         if !cursors.is_empty() {
             params.insert("cursors".to_string(), Value::Object(cursors.clone()));
         }
+        let frame_started = Instant::now();
         let result = request(Value::Object(params));
         // A view may have been replaced while the request was blocked.
         if !wait(Duration::ZERO) {
@@ -118,7 +119,9 @@ pub fn run_snapshot_stream(
                         break;
                     }
                 }
-                if !wait(interval) {
+                // Include request and delivery time in the refresh budget.
+                // A slow frame never queues catch-up snapshots.
+                if !wait(interval.saturating_sub(frame_started.elapsed())) {
                     break;
                 }
             }
@@ -150,6 +153,52 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::collections::VecDeque;
+
+    #[test]
+    fn refresh_budget_includes_request_and_delivery_time() {
+        let mut waits = Vec::new();
+        run_snapshot_stream(
+            "manual",
+            Duration::from_millis(50),
+            |_| {
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(json!({ "seriesRevisions": { "power": 1 } }))
+            },
+            |_| {
+                std::thread::sleep(Duration::from_millis(10));
+                Ok(())
+            },
+            |delay| {
+                waits.push(delay);
+                waits.len() < 3
+            },
+        );
+        assert_eq!(waits.len(), 3);
+        assert!(waits[2] <= Duration::from_millis(20),
+            "request and delivery must consume the 50 ms frame budget: {:?}", waits[2]);
+    }
+
+    #[test]
+    fn slow_refresh_has_no_additional_wait_or_catch_up_request() {
+        let mut requests = 0;
+        let mut waits = Vec::new();
+        run_snapshot_stream(
+            "manual",
+            Duration::from_millis(50),
+            |_| {
+                requests += 1;
+                std::thread::sleep(Duration::from_millis(60));
+                Ok(json!({ "seriesRevisions": { "power": 1 } }))
+            },
+            |_| Ok(()),
+            |delay| {
+                waits.push(delay);
+                waits.len() < 3
+            },
+        );
+        assert_eq!(requests, 1);
+        assert_eq!(waits, [Duration::ZERO; 3]);
+    }
 
     #[test]
     fn timeout_recovers_with_full_snapshot_even_when_state_has_not_changed() {
@@ -248,7 +297,9 @@ mod tests {
                 waits.len() < 4
             },
         );
-        assert_eq!(waits, [500, 1000, 200, 500]);
+        assert_eq!(&waits[..2], &[500, 1000]);
+        assert!(waits[2] <= 200);
+        assert_eq!(waits[3], 500);
     }
 
     #[test]

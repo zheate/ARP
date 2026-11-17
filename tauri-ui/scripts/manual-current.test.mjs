@@ -98,7 +98,7 @@ test("quick current application advertises its shortcut and shares button availa
   }
 })
 
-test("manual voltage uses the selected controller's configuration and keeps output-off adjustment available", () => {
+test("manual voltage settings preserve controller selection, output-off adjustment and safety locks", () => {
   for (const kind of ["ru", "tdk", "ch341"]) {
     for (const state of ["ready", "outputOff", "disconnected", "pending", "detecting", "automatic", "stopping", "inactive", "shutdownUnconfirmed"]) {
       const snapshot = structuredClone(DEMO_SNAPSHOT)
@@ -124,15 +124,35 @@ test("manual voltage uses the selected controller's configuration and keeps outp
   }
 })
 
-test("voltage moves out of manual hardware settings while automatic voltage controls remain", () => {
+test("voltage stays on the manual card while automatic voltage controls remain in settings", () => {
   for (const kind of ["ru", "tdk"]) {
     const snapshot = structuredClone(DEMO_SNAPSHOT)
     snapshot.configuration.powerSupplyKind = kind
     const props = { snapshot, config: snapshot.configuration, update: noop, active: true, pending: false, run: noop }
     const manual = renderToStaticMarkup(createElement(PowerSupplySettingsForm, { ...props, mode: "manual" }))
     const automatic = renderToStaticMarkup(createElement(PowerSupplySettingsForm, { ...props, mode: "auto" }))
-    assert.doesNotMatch(manual, /输出电压 \(V\)|>设置电压</)
+    const card = renderToStaticMarkup(createElement(ManualPage, props))
+    assert.doesNotMatch(manual, /设置电压 \(V\)|>设置电压</)
+    assert.match(card, /id="manual-psu-voltage"/)
+    assert.match(card, />设置电压</)
+    assert.match(card, /id="manual-psu-current"/)
+    assert.match(card, /开启输出|关闭输出/)
     assert.match(automatic, /输出电压 \(V\)/)
     assert.match(automatic, />设置电压</)
+  }
+})
+
+test("manual current controls use the same wording for CH341, TDK and RU", () => {
+  for (const powerSupplyKind of ["ch341", "tdk", "ru"]) {
+    const snapshot = structuredClone(DEMO_SNAPSHOT)
+    snapshot.configuration.powerSupplyKind = powerSupplyKind
+    snapshot.safety.manualControlsAllowed = true
+    Object.assign(snapshot.devices.powerSupply, { connected: true, outputEnabled: true })
+    const html = renderToStaticMarkup(createElement(ManualPage, { snapshot, config: snapshot.configuration, update: noop, active: true, pending: false, run: noop }))
+    assert.match(html, /设置电流 \(A\)/)
+    assert.match(html, />设置电流</)
+    assert.match(html, /aria-keyshortcuts="Control\+Enter"/)
+    assert.doesNotMatch(html, /manual-power-status|Ctrl\+Enter 设置电流|请先开启输出，再设置电流/)
+    assert.doesNotMatch(html, /施加电流|目标电流/)
   }
 })
