@@ -356,7 +356,9 @@ class CaihuangPowerMeter:
             raise
 
     @staticmethod
-    def probe(resource: str, timeout_ms: int = 1000) -> ProbeResult | None:
+    def probe(
+        resource: str, timeout_ms: int = 1000, *, raise_open_error: bool = False,
+    ) -> ProbeResult | None:
         rm = acquire_visa_resource_manager()
         inst = None
         try:
@@ -385,6 +387,10 @@ class CaihuangPowerMeter:
                     CaihuangPowerMeter.driver_kind,
                     hardware_identity,
                 )
+        except (pyvisa.errors.VisaIOError, OSError):
+            if raise_open_error and inst is None:
+                raise
+            return None
         except Exception:
             return None
         finally:
@@ -465,7 +471,9 @@ class CoherentPowerMeter:
         return "COHERENT" in identity and "POWERMAX" in identity
 
     @staticmethod
-    def probe(resource: str, timeout_ms: int = 1000) -> ProbeResult | None:
+    def probe(
+        resource: str, timeout_ms: int = 1000, *, raise_open_error: bool = False,
+    ) -> ProbeResult | None:
         rm = acquire_visa_resource_manager()
         inst = None
         try:
@@ -512,6 +520,10 @@ class CoherentPowerMeter:
                 CoherentPowerMeter.driver_kind,
                 probe_serial_number,
             )
+        except (pyvisa.errors.VisaIOError, OSError):
+            if raise_open_error and inst is None:
+                raise
+            return None
         except Exception:
             return None
         finally:
@@ -614,7 +626,9 @@ class LaserPointPowerMeter:
             raise
 
     @staticmethod
-    def probe(resource: str, timeout_ms: int = 1000) -> ProbeResult | None:
+    def probe(
+        resource: str, timeout_ms: int = 1000, *, raise_open_error: bool = False,
+    ) -> ProbeResult | None:
         rm = acquire_visa_resource_manager()
         inst = None
         try:
@@ -629,6 +643,10 @@ class LaserPointPowerMeter:
                 LaserPointPowerMeter.driver_kind,
                 serial_number,
             )
+        except (pyvisa.errors.VisaIOError, OSError):
+            if raise_open_error and inst is None:
+                raise
+            return None
         except Exception:
             return None
         finally:

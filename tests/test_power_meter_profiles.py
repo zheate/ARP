@@ -15,6 +15,7 @@ from combined_test.models import PowerMeterOption
 from openpyxl import load_workbook
 from tauri_bridge.headless_backend import HeadlessBackend
 from tauri_bridge.settings import JsonSettings
+from tools import power_meter_mvp
 
 
 class PowerMeterProfileTests(unittest.TestCase):
@@ -107,6 +108,66 @@ class PowerMeterProfileTests(unittest.TestCase):
         self.command("delete", profileId=default_id, expectedVersion=1)
         self.assertEqual(self.backend.runtime.configuration, before)
         self.assertEqual(len(self.library()["profiles"]), 1)
+
+    def test_acquisition_persists_recovered_port_without_changing_probe_profile(self) -> None:
+        self.bind(self.option("PROBE-A"))
+        self.command("create", name="Calibrated", softwareGain=1.07512345, wavelengthNm=975.5)
+        station = self.backend.runtime
+        old_config = dict(station.configuration)
+        old_profiles = copy.deepcopy(self.backend.device_profiles)
+        new_port = "ASRL8::INSTR"
+        wavelengths = []
+        allow_probe = threading.Event()
+
+        class Meter:
+            def __init__(self, resource: str) -> None:
+                if resource != new_port:
+                    raise power_meter_mvp.pyvisa.errors.VisaIOError(-1073807343)
+                self.probe_serial_number = "PROBE-A"
+
+            @staticmethod
+            def probe(resource: str, timeout_ms: int) -> power_meter_mvp.ProbeResult:
+                if not allow_probe.wait(5):
+                    raise TimeoutError("Test did not release the port probe")
+                return power_meter_mvp.ProbeResult(resource, "Caihuang CHLP-P", "OK", "caihuang", "PROBE-A")
+
+            def test(self) -> str:
+                return "OK"
+
+            def set_wavelength(self, wavelength_nm: float) -> None:
+                wavelengths.append(wavelength_nm)
+
+            def read_power_w(self) -> float:
+                return 100.0
+
+            def close(self) -> None:
+                pass
+
+        with (
+            patch.object(power_meter_mvp, "CaihuangPowerMeter", Meter),
+            patch("combined_test.devices._list_power_meter_serial_resources", return_value=[new_port]),
+        ):
+            self.backend.dispatch("powerMeter.start", {"workflow": "automatic"})
+            reader = station.power_meter_reader
+            self.assertIsNotNone(reader)
+            try:
+                self.assertEqual(self.settings.get("runtime/configuration"), old_config)
+                reader.reading.connect(lambda _sample: reader.stop())
+                allow_probe.set()
+                self.assertTrue(reader.wait(5_000))
+            finally:
+                reader.stop()
+                allow_probe.set()
+                reader.wait(5_000)
+
+        expected = {**old_config, "powerMeterResource": new_port}
+        self.assertEqual(station.configuration, expected)
+        self.assertEqual(JsonSettings(self.settings.path).get("runtime/configuration"), expected)
+        self.assertEqual(self.backend.device_profiles, old_profiles)
+        self.assertEqual([item.resource for item in self.backend.power_meter_options], [new_port])
+        self.assertEqual(wavelengths, [975.5])
+        self.assertIsNotNone(station.latest_power)
+        self.assertAlmostEqual(station.latest_power.power_w, 107.512345)
 
     def test_delete_last_profile_stays_empty_after_restart_and_blocks_acquisition(self) -> None:
         meter = self.option("PROBE-A")

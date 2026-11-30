@@ -9,6 +9,8 @@ from .errors import CommandRejected
 from .service import BACKGROUND_FILE_TASK_METHODS
 from .station_support import (
     MANUAL_CONTROL_METHODS,
+    SERIAL_SUPPLY_KINDS,
+    VERIFIED_SHUTDOWN_SUPPLY_KINDS,
     normalize_device_serial as _normalize_device_serial,
 )
 
@@ -22,6 +24,7 @@ class BackendDispatcher:
         st = self._backend.runtime
         guarded = method in {
             "app.configure", "powerSupply.connect", "powerSupply.setCurrent", "powerSupply.setVoltage",
+            "tec.connect", "tec.setTemperature", "tec.setEnabled",
             "automatic.start", "automatic.resume", "automatic.retryPoint", "automatic.recoverPowerMeter",
             "automatic.recoverSpectrometer", "automatic.adjustSpectrum", "automatic.retryPersist",
         } or method.startswith("powerMeter.profile.") or (method == "powerSupply.setOutput" and params.get("enabled", False) is not False)
@@ -47,6 +50,12 @@ class BackendDispatcher:
             raise CommandRejected(
                 "control_conflict", "硬件控制权由自动测试持有；请先结束并安全下电"
             )
+
+        if method in {"tec.refresh", "tec.connect", "tec.disconnect", "tec.setTemperature", "tec.setEnabled"}:
+            if not st.manual_controls_allowed():
+                raise CommandRejected("control_conflict", "请先结束自动测试并安全下电，再操作 TEC")
+            backend.tec.command(method.removeprefix("tec."), params, st.command_safety.check)
+            return backend.snapshot(params)
 
         actions: dict[str, Callable[[dict[str, Any]], Any]] = {
             "app.configure": lambda p: self.configure(p),
@@ -179,6 +188,7 @@ class BackendDispatcher:
         backend.validate_runtime_target(params)
         target_station = backend.runtime
         previous_kind = target_station.power_supply_kind
+        previous_xfr_baud = target_station.configuration["xfrBaudRate"]
         target_station.configure(params)
 
         if "spectrometerResource" in params:
@@ -196,12 +206,15 @@ class BackendDispatcher:
                 target_station.configuration["spectrometerDeviceId"] = None
                 target_station.configuration["spectrometerSerialNumber"] = ""
         current_kind = target_station.power_supply_kind
-        if previous_kind == "ch341" and current_kind in {"tdk", "ru"}:
+        if previous_kind == "ch341" and current_kind in SERIAL_SUPPLY_KINDS:
             with backend._lock:
                 backend.ch341_discovery_state = "not_scanned"
                 backend.ch341_scan_error = ""
                 backend.ch341_descriptors = []
-        if previous_kind != current_kind and "ru" in {previous_kind, current_kind}:
+        if (
+            previous_kind != current_kind and {previous_kind, current_kind} & VERIFIED_SHUTDOWN_SUPPLY_KINDS
+            or current_kind == "xfr" and previous_xfr_baud != target_station.configuration["xfrBaudRate"]
+        ):
             with backend._lock:
                 backend.power_supply_resources = []
                 backend.power_supply_detection_detail = ""

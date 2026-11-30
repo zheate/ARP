@@ -9,8 +9,9 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import { FolderOpen, LoaderCircle, Milestone, QrCode, Save, Thermometer } from "lucide-react"
 import { memo, useRef, useState } from "react"
 
-export const ManualSampleControls = memo(function ManualSampleControls({ config, update, active, controlsAllowed, pending, pendingPointCount, run }: {
+export const ManualSampleControls = memo(function ManualSampleControls({ config, tecTemperature, update, active, controlsAllowed, pending, pendingPointCount, run }: {
   config: AppConfiguration
+  tecTemperature?: string | null
   update: UpdateConfig
   active: boolean
   controlsAllowed: boolean
@@ -51,7 +52,7 @@ export const ManualSampleControls = memo(function ManualSampleControls({ config,
       </div>
       <div className="manual-titlebar-controls__field">
         <Label htmlFor="manual-test-temperature"><Thermometer className="size-3" />测试温度</Label>
-        <Input disabled={disabled} id="manual-test-temperature" onChange={(event) => update("testTemperatureC", event.target.value)} placeholder="例如：水冷25°C" title={config.testTemperatureC} value={config.testTemperatureC} />
+        <Input disabled={disabled} id="manual-test-temperature" onChange={(event) => update("testTemperatureC", event.target.value)} placeholder="例如：水冷25°C" readOnly={tecTemperature != null} title={tecTemperature ?? config.testTemperatureC} value={tecTemperature ?? config.testTemperatureC} />
       </div>
       <div className="manual-titlebar-controls__field manual-titlebar-controls__output">
         <Label htmlFor="manual-output-directory"><FolderOpen className="size-3" />输出目录</Label>

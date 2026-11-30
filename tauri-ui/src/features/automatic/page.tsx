@@ -8,12 +8,14 @@ import { Label } from "@/components/ui/label"
 import { AgingPowerChart, PowerEfficiencyChart, PowerRealtimeChart, SpectrumRealtimeChart } from "@/features/charts/realtime"
 import { UpdateConfig, configurationsEqual } from "@/features/configuration/model"
 import { AutomaticSpecificationsDialog, DeviceCard, DeviceSettingsDialog, DeviceSettingsKind } from "@/features/devices/settings"
-import { AutomaticTestControlCard, RealtimeMetricCards, RealtimePowerReadout, RunCommand, formatTrimmedNumber, powerMeterResourceLabel } from "@/features/shared/controls"
-import { sameAutomaticTestState, sameDeviceSnapshot, sameMeasurements } from "@/features/shared/snapshot-equality"
+import { TecSettingsDialog, tecAlarmText } from "@/features/devices/tec-control"
+import { AutomaticTestControlCard, RealtimeMetricCards, RealtimePowerReadout, RunCommand, formatFixedNumber, formatTrimmedNumber, powerMeterResourceLabel } from "@/features/shared/controls"
+import { sameAutomaticTestState, sameDeviceSnapshot, sameMeasurements, sameTecSnapshot } from "@/features/shared/snapshot-equality"
 import { type CurveLineStyle, type LatestPointMarkerStyle } from "@/lib/appearance"
 import { automaticStartPresentation } from "@/lib/automatic-presentation"
 import { type AppConfiguration, type BackendSnapshot, type TestScript } from "@/lib/backend"
 import { powerMeterResourceValue } from "@/lib/power-meter-resource"
+import { serialPowerSupply } from "@/lib/power-supply"
 import { scriptPresetCompatible } from "@/lib/test-script-presets"
 import { confirm, open as openDialog } from "@tauri-apps/plugin-dialog"
 import { FileText, FolderOpen, Gauge, LoaderCircle, Milestone, Pencil, Plus, Power, QrCode, Radio, Save, Thermometer, Trash2 } from "lucide-react"
@@ -23,6 +25,7 @@ import { AutomaticIntegrationStatus } from "./integration-status"
 
 type AutomaticSetupProps = {
   config: AppConfiguration
+  testTemperatureOverride?: string | null
   update: UpdateConfig
   active: boolean
   dirty: boolean
@@ -38,7 +41,7 @@ type AutomaticSetupProps = {
   onNotify?: (notice: { level?: "error" | "info" | "warning"; title: string; message: string; durationMs?: number }) => void
 }
 
-const AutomaticSetup = memo(function AutomaticSetup({ config, update, active, dirty, controlsLocked, pending, freezeReadiness, saveConfiguration, testScripts, onScriptSelect, onNewScript, onEditScript, onDeleteScript, onNotify }: AutomaticSetupProps) {
+const AutomaticSetup = memo(function AutomaticSetup({ config, testTemperatureOverride, update, active, dirty, controlsLocked, pending, freezeReadiness, saveConfiguration, testScripts, onScriptSelect, onNewScript, onEditScript, onDeleteScript, onNotify }: AutomaticSetupProps) {
   const saveLock = useRef(false)
   const [saving, setSaving] = useState(false)
   const settledDirty = useRef(dirty)
@@ -106,7 +109,9 @@ const AutomaticSetup = memo(function AutomaticSetup({ config, update, active, di
             id="automatic-test-temperature"
             onChange={(event) => update("testTemperatureC", event.target.value)}
             placeholder="例如：水冷25°C"
-            value={config.testTemperatureC}
+            readOnly={testTemperatureOverride != null}
+            title={testTemperatureOverride ?? config.testTemperatureC}
+            value={testTemperatureOverride ?? config.testTemperatureC}
           />
         </div>
         <div className="space-y-1.5 min-w-0">
@@ -217,7 +222,7 @@ export const AutomaticPage = memo(function AutomaticPage({
 }) {
   const auto = snapshot?.automaticTest
   const completed = auto?.state === "completed" && Boolean(auto.terminalOutcome)
-  const [openSettings, setOpenSettings] = useState<DeviceSettingsKind | null>(null)
+  const [openSettings, setOpenSettings] = useState<DeviceSettingsKind | "tec" | null>(null)
   const [specificationsOpen, setSpecificationsOpen] = useState(false)
   const [testSettingsOpen, setTestSettingsOpen] = useState(false)
   const [newScriptOpen, setNewScriptOpen] = useState(false)
@@ -253,6 +258,7 @@ export const AutomaticPage = memo(function AutomaticPage({
   const openPowerSupply = useCallback(() => setOpenSettings("powerSupply"), [])
   const openPowerMeter = useCallback(() => setOpenSettings("powerMeter"), [])
   const openSpectrometer = useCallback(() => setOpenSettings("spectrometer"), [])
+  const openTec = useCallback(() => setOpenSettings("tec"), [])
   useEffect(() => {
     if (controlsLocked) {
       setOpenSettings(null)
@@ -283,9 +289,10 @@ export const AutomaticPage = memo(function AutomaticPage({
       setTestAction(null)
     }
   }
-  const serialLabel = config.powerSupplyKind === "ru" ? "VARIED RU" : "TDK"
-  const serialVoltage = config.powerSupplyKind === "ru" ? config.ruVoltageV : config.tdkVoltageV
-  const serialResource = config.powerSupplyKind === "ru" ? config.ruResource : config.tdkResource
+  const serial = serialPowerSupply(config.powerSupplyKind)
+  const serialLabel = serial?.model ?? "CH341"
+  const serialVoltage = serial ? config[serial.voltageKey] : 0
+  const serialResource = serial ? config[serial.resourceKey] : ""
   const powerSupplySummary = config.powerSupplyKind === "ch341"
     ? `CH341 · ${config.initialCurrentA}A → ${config.targetCurrentA}A (${config.currentStepA}A)`
     : `${serialLabel} · ${config.initialCurrentA}A → ${config.targetCurrentA}A (${serialVoltage}V)`
@@ -314,12 +321,27 @@ export const AutomaticPage = memo(function AutomaticPage({
     ? `${config.integrationTimeUs} μs · PIB ${config.pibCenterWavelengthNm}±${config.pibHalfRangeNm}nm`
     : "未开启光谱采集"
   const spectrometerVisibleSummary = `中心波长 ${formatTrimmedNumber(config.centerWavelengthSpecNm, 3)} nm · FWHM ≤ ${formatTrimmedNumber(config.fwhmMaximumNm, 3)} nm`
-
+  const tec = snapshot?.tec
+  const testTemperatureOverride = (auto?.state !== "idle" ? auto?.runContext?.testTemperatureC : undefined)
+    ?? tec?.testTemperatureC
+  const tecChannels = tec?.channels ?? []
+  const tecError = tec?.error || tecChannels.filter((channel) => channel.alarm !== 0)
+    .map((channel) => `通道 ${channel.channel} ${tecAlarmText(channel.alarm)}`).join(" · ")
+  const tecSummary = tecChannels.length > 0
+    ? tecChannels.map((channel) => `${channel.channel}路 ${formatFixedNumber(channel.measuredC, 2)} °C`).join(" · ")
+    : tecError ? "通信异常" : "实测温度 -- °C"
+  const tecDetails: Array<[string, string]> = [
+    ["串口", tec?.resource || "未选串口"],
+    ...tecChannels.map((channel): [string, string] => [
+      `通道 ${channel.channel}`,
+      `实测 ${formatFixedNumber(channel.measuredC, 2)} °C · 设定 ${formatFixedNumber(channel.targetC, 2)} °C · ${channel.enabled ? "控温中" : "控温已关闭"}`,
+    ]),
+  ]
 
   return (
     <>
       {completed && snapshot ? <AutomaticCompletionSummary snapshot={snapshot} config={config} active={active} pending={pending} onNextDevice={onNextDevice} onViewData={onViewData} onRetryExport={onRetryExport} onChooseExportDirectory={onChooseExportDirectory} onShowDetails={onShowCompletion} /> : toolbarHost ? createPortal(
-        <AutomaticSetup config={config} update={update} active={active} dirty={dirty} controlsLocked={controlsLocked} pending={pending || deletingScript} freezeReadiness={Boolean(openSettings || specificationsOpen || testSettingsOpen || newScriptOpen)} saveConfiguration={saveConfiguration} testScripts={testScripts} onScriptSelect={onScriptSelect} onNewScript={openNewScript} onEditScript={openTestSettings} onDeleteScript={() => void deleteSelectedScript()} onNotify={onNotify} />,
+        <AutomaticSetup config={config} testTemperatureOverride={testTemperatureOverride} update={update} active={active} dirty={dirty} controlsLocked={controlsLocked} pending={pending || deletingScript} freezeReadiness={Boolean(openSettings || specificationsOpen || testSettingsOpen || newScriptOpen)} saveConfiguration={saveConfiguration} testScripts={testScripts} onScriptSelect={onScriptSelect} onNewScript={openNewScript} onEditScript={openTestSettings} onDeleteScript={() => void deleteSelectedScript()} onNotify={onNotify} />,
         toolbarHost,
       ) : null}
 
@@ -328,6 +350,7 @@ export const AutomaticPage = memo(function AutomaticPage({
           <DeviceCard title="电源" icon={Power} device={snapshot?.devices.powerSupply} model={config.powerSupplyKind !== "ch341" ? serialLabel : "CH341"} details={[["接口", config.powerSupplyKind !== "ch341" ? serialResource : config.ch341SelectedLocationPath], ["电流计划", currentPlanSummary], ["目标电压", config.powerSupplyKind !== "ch341" ? `${serialVoltage} V` : "不适用"]]} disabled={controlsLocked} onOpenSettings={openPowerSupply} summary={powerSupplySummary} visibleSummary={powerSupplyVisibleSummary} />
           <DeviceCard title="功率计" icon={Gauge} device={snapshot?.devices.powerMeter} model={appliedPowerMeterConfig.powerMeterResource ? powerMeterResourceLabel(appliedPowerMeterConfig.powerMeterResource, powerMeter?.resources).split("|")[0].trim().replace(/功率计$/, "") : "未选择"} details={[["接口", powerMeterResourceValue(appliedPowerMeterConfig.powerMeterResource)], ["设备", powerMeter?.detail || "未连接"], ["系数方案", powerMeterProfileLabel], ["校准波长", `${appliedPowerMeterConfig.powerMeterWavelengthNm} nm`], ["功率系数", `× ${appliedPowerMeterConfig.softwareGain}`]]} disabled={controlsLocked} onOpenSettings={openPowerMeter} summary={powerMeterSummary} visibleSummary={powerMeterVisibleSummary} />
           <DeviceCard title="光谱仪" icon={Radio} device={snapshot?.devices.spectrometer} model="Ocean Insight" details={[["设备", config.spectrometerResource || spectrometer?.detail || "未选择"], ["积分时间", `${config.integrationTimeUs} μs`], ["PIB 范围", `${config.pibCenterWavelengthNm} ± ${config.pibHalfRangeNm} nm`], ["FWHM 上限", `${config.fwhmMaximumNm} nm`]]} disabled={controlsLocked} onOpenSettings={openSpectrometer} summary={spectrometerSummary} visibleSummary={spectrometerVisibleSummary} />
+          <DeviceCard title="TEC 温控" icon={Thermometer} device={{ state: tecError ? "error" : tec?.connected ? "connected" : "disconnected", label: "TEC 温控", detail: tecError }} model="TLTP-TEC1210-2" details={tecDetails} disabled={controlsLocked || !active} onOpenSettings={openTec} visibleSummary={tecSummary} />
           <AutomaticTestControlCard
             active={active}
             auto={auto}
@@ -360,7 +383,8 @@ export const AutomaticPage = memo(function AutomaticPage({
           } />}
         </section>
       </div>
-      {openSettings && <DeviceSettingsDialog active={active} config={config} kind={openSettings} onClose={closeSettings} onSave={saveConfiguration} onScriptSelect={onScriptSelect} open pending={pending} run={run} snapshot={snapshot} update={update} />}
+      {openSettings === "tec" && <TecSettingsDialog active={active && !controlsLocked} onClose={closeSettings} pending={pending} run={run} tec={tec} />}
+      {openSettings && openSettings !== "tec" && <DeviceSettingsDialog active={active} config={config} kind={openSettings} onClose={closeSettings} onSave={saveConfiguration} onScriptSelect={onScriptSelect} open pending={pending} run={run} snapshot={snapshot} update={update} />}
       {specificationsOpen && <AutomaticSpecificationsDialog active={active} config={config} onClose={() => setSpecificationsOpen(false)} onSave={saveConfiguration} pending={pending} update={update} />}
       {testSettingsOpen && <AutomaticSpecificationsDialog active={active && !controlsLocked} config={config} editScript onClose={() => setTestSettingsOpen(false)} onSave={saveConfiguration} pending={pending} snapshot={snapshot} update={update} />}
       {newScriptOpen && <SaveScriptDialog onClose={() => setNewScriptOpen(false)} onSave={onCreateScript} />}
@@ -380,6 +404,7 @@ export const AutomaticPage = memo(function AutomaticPage({
   && sameDeviceSnapshot(previous.snapshot?.devices.powerSupply, next.snapshot?.devices.powerSupply)
   && sameDeviceSnapshot(previous.snapshot?.devices.powerMeter, next.snapshot?.devices.powerMeter)
   && sameDeviceSnapshot(previous.snapshot?.devices.spectrometer, next.snapshot?.devices.spectrometer)
+  && sameTecSnapshot(previous.snapshot?.tec, next.snapshot?.tec)
   && previous.snapshot?.safety.shutdown.confirmed === next.snapshot?.safety.shutdown.confirmed
   && previous.snapshot?.safety.shutdown.measuredCurrentA === next.snapshot?.safety.shutdown.measuredCurrentA
   && sameMeasurements(previous.snapshot?.measurements, next.snapshot?.measurements)

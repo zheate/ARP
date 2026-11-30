@@ -45,6 +45,8 @@ from .station_support import (
     AGING_TEST_SCRIPT_ID,
     AUTOMATIC_PAUSE_ACTIONS,
     BUILTIN_TEST_SCRIPTS,
+    SERIAL_SUPPLY_KINDS,
+    VERIFIED_SHUTDOWN_SUPPLY_KINDS,
     AutomaticPointQualityError,
     AutomaticPointRetry,
 )
@@ -59,8 +61,8 @@ RELAXED_WAVELENGTH_STABILITY_TOLERANCE_NM = 0.5
 
 
 def automatic_voltage_read_delay_s(power_supply_kind: str, index: int, point_count: int) -> float:
-    """TDK reads immediately after stability; CH341 retains its confirmation."""
-    return 0.0 if power_supply_kind in {"tdk", "ru"} else automatic_post_stable_delay_s(index, point_count)
+    """Serial supplies read immediately after stability."""
+    return 0.0 if power_supply_kind in SERIAL_SUPPLY_KINDS else automatic_post_stable_delay_s(index, point_count)
 
 
 def automatic_wavelength_stability_tolerance_nm(current_a: float | None) -> float:
@@ -104,6 +106,7 @@ def automatic_power_stability_window_s(
 class StationAutomaticMixin:
     def _begin_recording_session(self, settings: AutomaticTestSettings) -> Path:
         started_at = datetime.now()
+        run_context = self.automatic_run_context or {}
         workbook_path = self.record_store.begin_session(
             Path(str(self.configuration["outputDir"])),
             str(self.configuration["sn"]),
@@ -115,6 +118,7 @@ class StationAutomaticMixin:
             settings={
                 **self.configuration, "powerStability": self.power_stability.session_metadata(),
                 "powerMeterRelativeZero": self.power_meter_zero.snapshot(),
+                "testTemperatureC": run_context.get("testTemperatureC", self.configuration["testTemperatureC"]),
             },
             devices=self._device_snapshots(),
         )
@@ -123,7 +127,7 @@ class StationAutomaticMixin:
         self.automatic_sample_path = ""
         # The one-second trace belongs to serial-supply custom-hold plans. CH341
         # must never run this extra polling path.
-        if self.power_supply_kind not in {"tdk", "ru"} or settings.current_plan_mode != "custom":
+        if self.power_supply_kind not in SERIAL_SUPPLY_KINDS or settings.current_plan_mode != "custom":
             return workbook_path
         sample_path = automatic_sample_path(workbook_path)
         self.automatic_sample_recorder = AutomaticSampleRecorder(sample_path)
@@ -282,7 +286,7 @@ class StationAutomaticMixin:
         target_current_a: float,
     ) -> None:
         recorder = self.automatic_sample_recorder
-        if recorder is None or self.power_supply_kind not in {"tdk", "ru"}:
+        if recorder is None or self.power_supply_kind not in SERIAL_SUPPLY_KINDS:
             return
         errors: list[str] = []
         output_voltage_raw_v: float | None = None
@@ -576,7 +580,7 @@ class StationAutomaticMixin:
             custom_current_points=points,
             custom_hold_ramp_enabled=(
                 str(self.configuration["currentPlanMode"]).lower() == "custom"
-                and self.power_supply_kind in {"tdk", "ru"}
+                and self.power_supply_kind in SERIAL_SUPPLY_KINDS
             ),
         )
         validated = validate_automatic_test_settings(
@@ -592,12 +596,12 @@ class StationAutomaticMixin:
                     build_test_currents(settings)[0],
                 ),
             ),
-            post_stable_delay_s=(0.0 if self.power_supply_kind in {"tdk", "ru"} else FINAL_AUTO_POST_STABLE_DELAY_S),
+            post_stable_delay_s=(0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else FINAL_AUTO_POST_STABLE_DELAY_S),
             minimum_ramp_down_interval_s=(
-                0.0 if self.power_supply_kind in {"tdk", "ru"} else MIN_POWER_SUPPLY_COMMAND_INTERVAL_S
+                0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else MIN_POWER_SUPPLY_COMMAND_INTERVAL_S
             ),
         )
-        if self.power_supply_kind == "ru" and self.power_supply_controller is not None:
+        if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and self.power_supply_controller is not None:
             currents = build_test_currents(validated)
             previous = 0.0
             for current in currents:
@@ -643,16 +647,16 @@ class StationAutomaticMixin:
             block("script_power_supply_mismatch", "当前测试脚本与电源类型不兼容")
 
         supply = self._power_supply()
-        if self.power_supply_kind == "ru" and self.shutdown_requested and not self.shutdown_confirmed:
-            block("shutdown_unconfirmed", "RU 安全下电尚未确认，请先执行归零下电并确认成功")
+        if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and self.shutdown_requested and not self.shutdown_confirmed:
+            block("shutdown_unconfirmed", "电源安全下电尚未确认，请先执行归零下电并确认成功")
         if supply is None:
             block("power_supply_not_connected", "请先连接电源控制器")
         if self.power_supply_identity_error:
             block("power_supply_identity_error", f"电源状态异常：{self.power_supply_identity_error}")
         if float(self.active_current_a or 0.0) > 0.005:
             block("output_current_not_zero", "开始自动测试前必须先将输出电流归零")
-        if supply is not None and self.power_supply_kind in {"tdk", "ru"} and not supply.output_enabled:
-            block("tdk_output_disabled" if self.power_supply_kind == "tdk" else "ru_output_disabled", "请先开启电源输出")
+        if supply is not None and self.power_supply_kind in SERIAL_SUPPLY_KINDS and not supply.output_enabled:
+            block(f"{self.power_supply_kind}_output_disabled", "请先开启电源输出")
 
         if not str(self.configuration.get("powerMeterResource", "")).strip():
             block("power_meter_not_selected", "请选择功率计资源")
@@ -701,6 +705,9 @@ class StationAutomaticMixin:
             key: str(self.configuration.get(key, ""))
             for key in ("sn", "station", "testTemperatureC", "selectedScriptId")
         }
+        tec_temperature = self.backend.tec.snapshot()["testTemperatureC"]
+        if tec_temperature is not None:
+            self.automatic_run_context["testTemperatureC"] = tec_temperature
         self.automatic_terminal_outcome = None
         self.automatic_terminal_reason = ""
         self._clear_shutdown_result()
@@ -1404,6 +1411,15 @@ class StationAutomaticMixin:
         supply = self._power_supply()
         if supply is None:
             return None, True
+        if self.power_supply_kind == "xfr" and self.shutdown_requested and not self.shutdown_confirmed:
+            # A write may have succeeded while its acknowledgement was lost.
+            # Intermediate setpoints based on cached current could raise output.
+            supply.set_output_enabled(False)
+            supply.set_current(0.0)
+            measured_current_a = self._wait_for_zero_output_current(supply)
+            self.active_current_a = 0.0
+            self.configuration["setCurrentA"] = 0.0
+            return measured_current_a, True
         settings = self.automatic.settings
         if settings is None:
             try:
@@ -1440,7 +1456,7 @@ class StationAutomaticMixin:
             settings.ramp_down_step_a,
             maximum_current_a=settings.maximum_current_a,
         )
-        read_current_during_ramp = self.power_supply_kind in {"tdk", "ru"}
+        read_current_during_ramp = self.power_supply_kind in SERIAL_SUPPLY_KINDS
         for current_a in ramp_currents:
             if self.power_supply_kind == "ch341":
                 previous = self._last_power_supply_command_at
@@ -1452,7 +1468,7 @@ class StationAutomaticMixin:
             try:
                 supply.set_current(current_a)
             except Exception:
-                if self.power_supply_kind in {"tdk", "ru"}:
+                if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
                     supply.set_output_enabled(False)
                     measured_current_a = self._wait_for_zero_output_current(supply)
                     self.active_current_a = 0.0
@@ -1471,11 +1487,11 @@ class StationAutomaticMixin:
         self.active_current_a = 0.0
         self.latest_power_supply_output_current_a = None
         self.configuration["setCurrentA"] = 0.0
-        if self.power_supply_kind in {"tdk", "ru"}:
+        if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
             # Always send OUT 0; the cached flag cannot prove the physical
             # state immediately after connecting to an already-running supply.
             supply.set_output_enabled(False)
-        if self.power_supply_kind in {"tdk", "ru"}:
+        if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
             measured_current_a = self._wait_for_zero_output_current(supply)
             return measured_current_a, True
         return None, True

@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -46,11 +47,14 @@ from .spectrum_math import calculate_pib_and_smsr, calculate_smsr
 POWER_METER_RECONNECT_ATTEMPTS = 3
 POWER_METER_RECONNECT_DELAY_S = 0.5
 VISA_SYSTEM_ERROR_CODE = -1073807360
+VISA_RESOURCE_NOT_FOUND_CODE = -1073807343
+VISA_TIMEOUT_CODE = -1073807339
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TOOLS_ROOT = REPO_ROOT / "tools"
 POWER_METER_PROBE_TIMEOUT_MS = 250
+POWER_METER_SCAN_WORKERS = 5
 AUTO_INTEGRATION_LOW_FRACTION = 0.8
 AUTO_INTEGRATION_HIGH_FRACTION = 0.9
 AUTO_INTEGRATION_MAX_COUNTS = 64_000.0
@@ -336,6 +340,30 @@ def read_power_status_value(ch341_controller: Any, i2c_address: int, command: li
     return decode_i2c_value(result)
 
 
+def _list_power_meter_serial_resources() -> list[str]:
+    with visa_resource_manager() as manager:
+        # A default NI-VISA scan can wait for unrelated interfaces on cold start.
+        resources = manager.list_resources("ASRL?*::INSTR")
+    return sorted({
+        resource for item in resources
+        if (resource := normalize_power_resource_name(str(item))).startswith("ASRL")
+    })
+
+
+def _serial_power_meter_option(result: Any) -> PowerMeterOption:
+    serial_number = str(getattr(result, "serial_number", "")).strip().upper()
+    detail = result.detail
+    if not serial_number:
+        detail = f"{detail} | 未读取到硬件 SN（无法按设备记忆增益）"
+    return PowerMeterOption(
+        resource=result.resource,
+        device_type=result.device_type,
+        detail=detail,
+        driver_kind=result.driver_kind,
+        serial_number=serial_number,
+    )
+
+
 class PowerMeterDetectThread(WorkerThread):
     detected = Signal(object)
     status = Signal(str)
@@ -357,6 +385,7 @@ class PowerMeterDetectThread(WorkerThread):
         self._stop_requested.set()
 
     def run(self) -> None:
+        scan_started = time.perf_counter()
         try:
             try:
                 import pyvisa
@@ -369,18 +398,15 @@ class PowerMeterDetectThread(WorkerThread):
             except ModuleNotFoundError as exc:
                 raise RuntimeError(f"缺少功率计依赖：{exc.name}。请在 sth_eb314 环境中运行。") from exc
 
+            enumeration_started = time.perf_counter()
             resources: list[str] = []
-            try:
-                with visa_resource_manager() as rm:
-                    for item in rm.list_resources():
-                        resource = normalize_power_resource_name(str(item))
-                        if resource.startswith("ASRL"):
-                            resources.append(resource)
-                    resources.sort()
-            except Exception:
-                # Ophir uses its independent USB/COM API. A missing or busy
-                # VISA backend must not hide an otherwise usable Ophir meter.
-                _LOGGER.warning("VISA 资源扫描失败，继续扫描 Ophir USB 设备", exc_info=True)
+            if self.scan_all_resources:
+                try:
+                    resources = _list_power_meter_serial_resources()
+                except Exception:
+                    # Ophir discovery uses an independent USB/COM API.
+                    _LOGGER.warning("VISA 资源扫描失败，继续扫描 Ophir USB 设备", exc_info=True)
+            enumeration_ms = (time.perf_counter() - enumeration_started) * 1000
 
             candidates: list[str] = []
             preferred = normalize_power_resource_name(self.preferred_resource)
@@ -392,65 +418,102 @@ class PowerMeterDetectThread(WorkerThread):
                         candidates.append(resource)
 
             self.status.emit(f"已发现 {len(candidates)} 个串口，准备识别功率计")
-            options: list[PowerMeterOption] = []
-            for index, resource in enumerate(candidates, start=1):
-                if self._stop_requested.is_set():
-                    return
+            if len(candidates) == 1:
                 self.status.emit(
-                    f"正在检测串口 {index}/{len(candidates)}：{resource}"
-                    "（依次尝试 彩煌、Coherent、LaserPoint）"
+                    f"正在检测串口 1/1：{candidates[0]}（依次尝试 彩煌、Coherent、LaserPoint）"
                 )
-                serial_meter_classes = [CaihuangPowerMeter]
-                if CoherentPowerMeter is not None:
-                    serial_meter_classes.append(CoherentPowerMeter)
-                serial_meter_classes.append(LaserPointPowerMeter)
-                for meter_class in serial_meter_classes:
-                    result = meter_class.probe(resource, timeout_ms=POWER_METER_PROBE_TIMEOUT_MS)
-                    if result is None:
-                        continue
-                    serial_number = str(getattr(result, "serial_number", "")).strip().upper()
-                    detail = result.detail
-                    if not serial_number:
-                        detail = f"{detail} | 未读取到硬件 SN（无法按设备记忆增益）"
-                    options.append(
+            elif candidates:
+                self.status.emit(f"正在检测串口（0/{len(candidates)}）")
+
+            serial_meter_classes = tuple(
+                meter_class for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter)
+                if meter_class is not None
+            )
+
+            def scan_port(resource: str) -> PowerMeterOption | None:
+                started = time.perf_counter()
+                try:
+                    for meter_class in serial_meter_classes:
+                        if self._stop_requested.is_set():
+                            return None
+                        result = meter_class.probe(
+                            resource, timeout_ms=POWER_METER_PROBE_TIMEOUT_MS, raise_open_error=True,
+                        )
+                        if result is not None:
+                            return _serial_power_meter_option(result)
+                except (pyvisa.errors.VisaIOError, OSError) as exc:
+                    _LOGGER.info("功率计识别无法打开串口 | resource=%s | error=%s", resource, exc)
+                finally:
+                    _LOGGER.info(
+                        "功率计串口识别耗时 | resource=%s | elapsed_ms=%.1f",
+                        resource, (time.perf_counter() - started) * 1000,
+                    )
+                return None
+
+            should_scan_ophir = self.scan_all_resources or preferred.startswith("OPHIR::USB::")
+            probe_ophir = getattr(OphirPowerMeter, "probe_all", None) if should_scan_ophir else None
+
+            def scan_ophir() -> list[PowerMeterOption]:
+                if self._stop_requested.is_set():
+                    return []
+                started = time.perf_counter()
+                try:
+                    return [
                         PowerMeterOption(
                             resource=result.resource,
                             device_type=result.device_type,
-                            detail=detail,
+                            detail=result.detail,
                             driver_kind=result.driver_kind,
-                            serial_number=serial_number,
+                            serial_number=str(getattr(result, "serial_number", "")).strip().upper(),
                         )
-                    )
-                    break
-            should_scan_ophir = self.scan_all_resources or preferred.startswith("OPHIR::USB::")
-            if should_scan_ophir and OphirPowerMeter is not None and not self._stop_requested.is_set():
-                self.status.emit("串口检测完成，正在扫描 Ophir USB 设备")
-                probe_all = getattr(OphirPowerMeter, "probe_all", None)
-                if callable(probe_all):
-                    for result in probe_all(
-                        "",
-                        timeout_ms=POWER_METER_PROBE_TIMEOUT_MS,
-                    ):
-                        options.append(
-                            PowerMeterOption(
-                                resource=result.resource,
-                                device_type=result.device_type,
-                                detail=result.detail,
-                                driver_kind=result.driver_kind,
-                                serial_number=(
-                                    str(getattr(result, "serial_number", "")).strip().upper()
-                                ),
-                            )
-                        )
+                        for result in probe_ophir("", timeout_ms=POWER_METER_PROBE_TIMEOUT_MS)
+                    ]
+                finally:
+                    _LOGGER.info("功率计 Ophir USB 识别耗时 | elapsed_ms=%.1f", (time.perf_counter() - started) * 1000)
+
+            serial_options: dict[str, PowerMeterOption] = {}
+            usb_options: list[PowerMeterOption] = []
+            with ThreadPoolExecutor(
+                max_workers=POWER_METER_SCAN_WORKERS,
+                thread_name_prefix="power-meter-scan",
+            ) as pool:
+                usb_future = pool.submit(scan_ophir) if callable(probe_ophir) else None
+                pending = {pool.submit(scan_port, resource): resource for resource in candidates}
+                for finished_count, future in enumerate(as_completed(pending), start=1):
+                    if self._stop_requested.is_set():
+                        return
+                    option = future.result()
+                    if option is not None:
+                        serial_options[pending[future]] = option
+                    if finished_count < len(pending):
+                        self.status.emit(f"正在检测串口（{finished_count}/{len(pending)}）")
+                if usb_future is not None and not self._stop_requested.is_set():
+                    if not usb_future.done():
+                        self.status.emit("串口检测完成，正在扫描 Ophir USB 设备")
+                    usb_options = usb_future.result()
+
             if not self._stop_requested.is_set():
+                options = [serial_options[resource] for resource in candidates if resource in serial_options]
+                options.extend(usb_options)
                 if options:
                     self.status.emit(f"识别完成：发现 {len(options)} 台兼容功率计")
                 else:
                     self.status.emit("识别完成：未找到兼容功率计")
+                publish_started = time.perf_counter()
                 self.detected.emit(options)
+                finished = time.perf_counter()
+                _LOGGER.info(
+                    "功率计识别完成 | serial_enum_ms=%.1f | publish_ms=%.1f | total_ms=%.1f | matches=%d",
+                    enumeration_ms, (finished - publish_started) * 1000,
+                    (finished - scan_started) * 1000, len(options),
+                )
         except Exception as exc:
             _LOGGER.exception("功率计检测线程失败")
             self.failed.emit(str(exc))
+
+
+class _PowerMeterIdentityError(RuntimeError):
+    """The configured port could not be opened or verified as the selected meter."""
 
 
 class PowerMeterReaderThread(WorkerThread):
@@ -459,9 +522,19 @@ class PowerMeterReaderThread(WorkerThread):
     ready = Signal()
     failed = Signal(str)
 
-    def __init__(self, settings: PowerMeterSettings, parent: object | None = None) -> None:
+    def __init__(
+        self,
+        settings: PowerMeterSettings,
+        parent: object | None = None,
+        *,
+        reserved_serial_resources: tuple[str, ...] = (),
+    ) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.recovered_option: PowerMeterOption | None = None
+        self._reserved_serial_resources = frozenset(
+            normalize_power_resource_name(resource) for resource in reserved_serial_resources
+        )
         self._stop_requested = threading.Event()
         self._stability_reset_requested = threading.Event()
         self._stability_state_lock = threading.Lock()
@@ -476,6 +549,26 @@ class PowerMeterReaderThread(WorkerThread):
 
     def stop(self) -> None:
         self._stop_requested.set()
+
+    def _find_remembered_serial_meter(
+        self, meter_class: Any, previous_resource: str, serial_number: str,
+    ) -> PowerMeterOption | None:
+        matches: list[PowerMeterOption] = []
+        for resource in _list_power_meter_serial_resources():
+            if self._stop_requested.is_set():
+                return None
+            if resource == previous_resource or resource in self._reserved_serial_resources:
+                continue
+            result = meter_class.probe(resource, timeout_ms=POWER_METER_PROBE_TIMEOUT_MS)
+            if result is not None:
+                option = _serial_power_meter_option(result)
+                if option.serial_number == serial_number:
+                    matches.append(option)
+        if self._stop_requested.is_set():
+            return None
+        if len(matches) > 1:
+            raise RuntimeError(f"探头 SN {serial_number} 对应多个串口，请重新识别并选择功率计")
+        return matches[0] if matches else None
 
     def reset_stability_window(self) -> int:
         """Start a fresh stability window and return its generation number."""
@@ -524,6 +617,7 @@ class PowerMeterReaderThread(WorkerThread):
 
     def run(self) -> None:
         meter = None
+        active_resource = self.settings.resource
         try:
             try:
                 power_meter_mvp = importlib.import_module("tools.power_meter_mvp")
@@ -549,21 +643,35 @@ class PowerMeterReaderThread(WorkerThread):
                 raise RuntimeError(f"不支持的功率计驱动类型：{self.settings.driver_kind}")
 
             expected_serial = str(self.settings.serial_number).strip().upper()
+            previous_resource = normalize_power_resource_name(active_resource)
+            visa_error_type = getattr(
+                getattr(getattr(power_meter_mvp, "pyvisa", None), "errors", None),
+                "VisaIOError", (),
+            )
 
-            def open_configured_meter():
-                candidate = meter_class(self.settings.resource)
+            def open_configured_meter(resource: str):
+                if normalize_power_resource_name(resource) in self._reserved_serial_resources:
+                    raise _PowerMeterIdentityError(f"串口 {resource} 正由其他仪器使用")
+                candidate = None
                 try:
-                    if candidate.test() != "OK":
-                        raise RuntimeError("功率计自检未返回 OK")
+                    try:
+                        candidate = meter_class(resource)
+                        reply = candidate.test()
+                    except visa_error_type as exc:
+                        if int(exc.error_code) in {VISA_RESOURCE_NOT_FOUND_CODE, VISA_TIMEOUT_CODE}:
+                            raise _PowerMeterIdentityError(str(exc)) from exc
+                        raise
+                    if reply != "OK":
+                        raise _PowerMeterIdentityError("功率计自检未返回 OK")
                     actual_serial = str(
                         getattr(candidate, "probe_serial_number", "")
                     ).strip().upper()
                     if expected_serial and actual_serial != expected_serial:
                         if not actual_serial:
-                            raise RuntimeError(
+                            raise _PowerMeterIdentityError(
                                 "功率计未返回探头 SN，无法确认是否为已记住的探头；请重新识别功率计"
                             )
-                        raise RuntimeError(
+                        raise _PowerMeterIdentityError(
                             f"功率计探头已变化：已记住 {expected_serial}，当前 {actual_serial}；"
                             "请重新识别功率计"
                         )
@@ -574,34 +682,43 @@ class PowerMeterReaderThread(WorkerThread):
                     candidate.set_wavelength(self.settings.wavelength_nm)
                     return candidate
                 except Exception:
-                    _LOGGER.exception(
-                        "功率计初始化失败 | driver=%s | resource=%s",
-                        self.settings.driver_kind,
-                        self.settings.resource,
-                    )
-                    try:
-                        candidate.close()
-                    except Exception:
-                        pass
+                    if candidate is not None:
+                        try:
+                            candidate.close()
+                        except Exception:
+                            pass
                     raise
 
             def is_reconnectable_visa_error(exc: Exception) -> bool:
-                visa_error_type = getattr(
-                    getattr(power_meter_mvp, "pyvisa", None),
-                    "errors",
-                    None,
-                )
-                visa_error_type = getattr(visa_error_type, "VisaIOError", ())
                 return isinstance(exc, visa_error_type) and int(
                     getattr(exc, "error_code", 0)
                 ) == VISA_SYSTEM_ERROR_CODE
 
-            meter = open_configured_meter()
+            recovered_option = None
+            try:
+                meter = open_configured_meter(active_resource)
+            except _PowerMeterIdentityError as exc:
+                if not expected_serial or not previous_resource.startswith("ASRL"):
+                    raise
+                self.status.emit(f"正在按探头 SN {expected_serial} 查找功率计")
+                recovered_option = self._find_remembered_serial_meter(
+                    meter_class, previous_resource, expected_serial,
+                )
+                if self._stop_requested.is_set():
+                    return
+                if recovered_option is None:
+                    raise RuntimeError(
+                        f"未找到已记住的探头 SN {expected_serial}，请检查连接并重新识别功率计。"
+                        f"原串口 {active_resource} 的错误为 {exc}"
+                    ) from exc
+                active_resource = recovered_option.resource
+                meter = open_configured_meter(active_resource)
             if self._stop_requested.is_set():
                 return
+            self.recovered_option = recovered_option
             meter_name = getattr(meter, "device_type", self.settings.driver_kind)
             self.status.emit(
-                f"功率计已连接：{meter_name} | {normalize_resource(self.settings.resource)}"
+                f"功率计已连接：{meter_name} | {normalize_resource(active_resource)}"
             )
             self.is_ready = True
             self.ready.emit()
@@ -683,7 +800,7 @@ class PowerMeterReaderThread(WorkerThread):
                             f"（{attempt}/{POWER_METER_RECONNECT_ATTEMPTS}）"
                         )
                         try:
-                            meter = open_configured_meter()
+                            meter = open_configured_meter(active_resource)
                         except Exception as reconnect_exc:
                             last_error = reconnect_exc
                             continue
@@ -744,7 +861,10 @@ class PowerMeterReaderThread(WorkerThread):
                     # Discard a full missed period instead of building backlog.
                     next_poll_at = time.monotonic()
         except Exception as exc:
-            _LOGGER.exception("功率计采集线程失败")
+            _LOGGER.exception(
+                "功率计采集线程失败 | driver=%s | resource=%s",
+                self.settings.driver_kind, active_resource,
+            )
             self.failed.emit(str(exc))
         finally:
             self.is_ready = False

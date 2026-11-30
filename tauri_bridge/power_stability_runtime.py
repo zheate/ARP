@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from combined_test.power_stability import BackgroundModel, NoiseLearningSettings, learn_background
+from .station_support import SERIAL_SUPPLY_KINDS
 
 
 class PowerStabilityRuntime:
@@ -91,7 +92,7 @@ class PowerStabilityRuntime:
                 raise ValueError("请先启动功率采集并等待读数")
             if not self.identity():
                 raise ValueError("请先识别功率计探头 SN")
-            if st.power_supply_kind in {"tdk", "ru"} and st.power_supply_controller is not None:
+            if st.power_supply_kind in SERIAL_SUPPLY_KINDS and st.power_supply_controller is not None:
                 if (not st._refresh_live_power_supply_current(force=True)
                         or st.latest_power_supply_output_current_a is None
                         or abs(st.latest_power_supply_output_current_a) > 0.005):

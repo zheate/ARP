@@ -141,13 +141,16 @@ export interface AppConfiguration {
   station: string
   testTemperatureC: string
   outputDir: string
-  powerSupplyKind: "ch341" | "tdk" | "ru"
+  powerSupplyKind: "ch341" | "tdk" | "ru" | "xfr"
   ch341SelectedLocationPath: string
   ch341PortBindings: Ch341PortBinding[]
   ruResource: string
   ruBaudRate: number
   ruAddress: number
   ruVoltageV: number
+  xfrResource: string
+  xfrBaudRate: number
+  xfrVoltageV: number
   tdkResource: string
   setCurrentA: number
   tdkVoltageV: number
@@ -227,6 +230,23 @@ export interface TestScript {
   powerSupplyKinds?: AppConfiguration["powerSupplyKind"][]
 }
 
+export interface TecChannelSnapshot {
+  channel: 1 | 2
+  measuredC: number
+  targetC: number
+  enabled: boolean
+  alarm: number
+}
+
+export interface TecSnapshot {
+  resources: string[] | null
+  resource: string
+  connected: boolean
+  error: string
+  channels: TecChannelSnapshot[]
+  testTemperatureC?: string | null
+}
+
 export interface BackendSnapshot {
   capturedAt: string
   seriesRevisions?: SeriesRevisions
@@ -241,6 +261,7 @@ export interface BackendSnapshot {
     notices?: Notice[]
   }
   configuration?: AppConfiguration
+  tec?: TecSnapshot
   devices: {
     powerSupply: DeviceSnapshot
     powerMeter: DeviceSnapshot

@@ -1,5 +1,6 @@
 import { Button } from "@/components/ui/button"
 import { PowerMeterZeroStatus } from "@/features/devices/power-meter-zero-status"
+import { TecDeviceCard } from "@/features/devices/tec-control"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { NumericReadout } from "@/components/numeric-readout"
@@ -7,10 +8,11 @@ import { PowerEfficiencyChart, PowerRealtimeChart, SpectrumRealtimeChart } from 
 import { configurationsEqual, UpdateConfig } from "@/features/configuration/model"
 import { currentInputMaximum, DeviceSettingsDialog, DeviceSettingsKind, selectedPowerMeterRevision } from "@/features/devices/settings"
 import { formatFixedNumber, formatNumber, formatTrimmedNumber, NumberInput, RealtimeMetricCards, RealtimePowerReadout, RunCommand, StatusDot } from "@/features/shared/controls"
-import { sameDeviceSnapshot, sameMeasurements } from "@/features/shared/snapshot-equality"
+import { sameDeviceSnapshot, sameMeasurements, sameTecSnapshot } from "@/features/shared/snapshot-equality"
 import { type AppConfiguration, type BackendSnapshot } from "@/lib/backend"
 import { type CurveLineStyle, type LatestPointMarkerStyle } from "@/lib/appearance"
 import { powerMeterCoefficientLibraryForResource, powerMeterResourceValue } from "@/lib/power-meter-resource"
+import { serialPowerSupply, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
 import { ChevronRight, Gauge, Play, Power, Radio, Square } from "lucide-react"
 import { memo, useEffect, useRef, useState } from "react"
 import "./current-controls.css"
@@ -66,19 +68,20 @@ export const ManualPage = memo(function ManualPage({
   const [closingOutput, setClosingOutput] = useState(false)
   // Readback updates do not replace the operator's draft. Explicit output
   // toggles reset it to zero along with the hardware setpoint.
+  const serial = serialPowerSupply(config.powerSupplyKind)
   const targetKey = JSON.stringify([snapshot?.backend.runtimeId, config.powerSupplyKind,
-    config.powerSupplyKind !== "ch341" ? (config.powerSupplyKind === "ru" ? config.ruResource : config.tdkResource) : config.ch341SelectedLocationPath])
+    serial ? config[serial.resourceKey] : config.ch341SelectedLocationPath])
   const [targetDraft, setTargetDraft] = useState<{ key: string; value: number } | null>(null)
   const targetCurrentA = targetDraft?.key === targetKey ? targetDraft.value : config.setCurrentA
   const setTargetCurrentA = (value: number) => setTargetDraft({ key: targetKey, value })
   const currentCommand = snapshot?.manualTest?.currentCommand
   const powerStopping = currentCommand?.stopping === true
-  const shutdownUnconfirmed = config.powerSupplyKind === "ru"
+  const shutdownUnconfirmed = serial?.confirmedShutdown
     && snapshot?.safety.shutdown.requested === true && !snapshot.safety.shutdown.confirmed
   const outputNeedsClosing = Boolean(psu?.outputEnabled || shutdownUnconfirmed)
   const canApplyCurrent = Boolean(active && manualControlsAllowed && psu?.connected && !psu.detecting &&
     !applyingCurrent && !closingOutput && !powerStopping && !shutdownUnconfirmed && (config.powerSupplyKind === "ch341" || psu.outputEnabled))
-  const voltageKey = config.powerSupplyKind === "ru" ? "ruVoltageV" : "tdkVoltageV"
+  const voltageKey = serial?.voltageKey ?? "tdkVoltageV"
   const canApplyVoltage = Boolean(config.powerSupplyKind !== "ch341" && active && manualControlsAllowed &&
     psu?.connected && !psu.detecting && !applyingVoltage && !closingOutput && !powerStopping && !shutdownUnconfirmed)
   useEffect(() => {
@@ -153,10 +156,10 @@ export const ManualPage = memo(function ManualPage({
   const isPsuActive = Boolean(psu?.connected || psu?.outputEnabled)
   const isMeterActive = Boolean(meter?.running)
   const isSpectrumActive = Boolean(spectrum?.running)
-  const serialLabel = config.powerSupplyKind === "ru" ? "VARIED RU RS232" : "TDK RS232"
-  const tdkResourceLabel = (config.powerSupplyKind === "ru" ? config.ruResource : config.tdkResource).trim() || "未选串口"
-  const psuIdentitySummary = config.powerSupplyKind !== "ch341"
-    ? (tdkResourceLabel === serialLabel ? tdkResourceLabel : `${serialLabel} · ${tdkResourceLabel}`)
+  const serialLabel = serial?.optionLabel
+  const serialResourceLabel = serial ? config[serial.resourceKey].trim() || "未选串口" : ""
+  const psuIdentitySummary = serial
+    ? (serialResourceLabel === serialLabel ? serialResourceLabel : `${serialLabel} · ${serialResourceLabel}`)
     : (config.ch341SelectedLocationPath ? `CH341 I²C · ${config.ch341SelectedLocationPath}` : "CH341 I²C · 自动分配")
 
   return (
@@ -211,7 +214,7 @@ export const ManualPage = memo(function ManualPage({
               <div className="manual-tdk-actions manual-power-parameters" data-serial={config.powerSupplyKind !== "ch341"}>
                 {config.powerSupplyKind !== "ch341" && <div className="manual-power-setpoint">
                   <Label className="text-xs font-normal text-muted-foreground" htmlFor="manual-psu-voltage">设置电压 (V)</Label>
-                  <NumberInput className="h-9" disabled={!canApplyVoltage} id="manual-psu-voltage" min={0} onChange={(value) => update(voltageKey, value)} step="0.1" value={config[voltageKey]} />
+                  <NumberInput className="h-9" disabled={!canApplyVoltage} id="manual-psu-voltage" min={0} max={config.powerSupplyKind === "xfr" ? XFR_MAX_VOLTAGE_V : undefined} onChange={(value) => update(voltageKey, value)} step="0.1" value={config[voltageKey]} />
                   <Button aria-busy={applyingVoltage} aria-disabled={pending || !canApplyVoltage} className="manual-action-button manual-action-button--voltage h-9 text-sm font-medium" disabled={!canApplyVoltage} onClick={() => void applyVoltage()} variant="outline"><span className="manual-device-button__label">设置电压</span></Button>
                 </div>}
                 <div className="manual-power-setpoint">
@@ -242,7 +245,7 @@ export const ManualPage = memo(function ManualPage({
                   const ch341Ready = Boolean(port?.online && psu?.ch341?.discoveryState === "ready")
                   const serialSupply = config.powerSupplyKind !== "ch341"
                   const label = psu?.connected ? "安全断开" : serialSupply
-                    ? `连接 ${config.powerSupplyKind === "ru" ? "RU" : "TDK"}`
+                    ? `连接 ${config.powerSupplyKind === "xfr" ? "XFR" : config.powerSupplyKind === "ru" ? "RU" : "TDK"}`
                     : port?.online ? `连接 Device ${port.deviceIndex}` : "连接电源"
                   return <Button
                     className={`manual-action-button manual-action-button--disconnect h-9 text-sm font-medium ${psu?.connected ? "power-settings-disconnect" : ""}`}
@@ -393,6 +396,7 @@ export const ManualPage = memo(function ManualPage({
             </div>
           </CardContent>
         </Card>
+        <TecDeviceCard tec={snapshot?.tec} active={active && manualControlsAllowed} pending={pending} run={runManualCommand} />
       </section>
       <section className="automatic-chart-grid manual-chart-grid">
         <div className="automatic-chart-grid__power-row">
@@ -436,5 +440,6 @@ export const ManualPage = memo(function ManualPage({
   && sameDeviceSnapshot(previous.snapshot?.devices.powerSupply, next.snapshot?.devices.powerSupply)
   && sameDeviceSnapshot(previous.snapshot?.devices.powerMeter, next.snapshot?.devices.powerMeter)
   && sameDeviceSnapshot(previous.snapshot?.devices.spectrometer, next.snapshot?.devices.spectrometer)
+  && sameTecSnapshot(previous.snapshot?.tec, next.snapshot?.tec)
   && sameMeasurements(previous.snapshot?.measurements, next.snapshot?.measurements)
 ))

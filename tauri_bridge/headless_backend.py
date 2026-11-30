@@ -29,6 +29,7 @@ from .settings import JsonSettings
 from .power_meter_profiles import PowerMeterProfiles
 from .snapshot_builder import SnapshotBuilder
 from .station_runtime import StationRuntime
+from .tec_runtime import TecRuntime
 from .station_support import (
     DeviceDiscoveryThread as _DeviceDiscoveryThread,
 )
@@ -76,7 +77,7 @@ class HeadlessBackend:
         self.power_meter_detection_detail: str = ""
         self.power_supply_detect_thread: _DeviceDiscoveryThread | None = None
         self.power_supply_detection_detail: str = ""
-        self.power_supply_detection_kind: Literal["ch341", "tdk", "ru"] | None = None
+        self.power_supply_detection_kind: Literal["ch341", "tdk", "ru", "xfr"] | None = None
         self.spectrometer_detect_thread: _DeviceDiscoveryThread | None = None
         self.spectrometer_detection_detail: str = ""
         self.spectrometer_resources: list[dict[str, Any]] = []
@@ -91,6 +92,7 @@ class HeadlessBackend:
         initial_config["ch341SelectedLocationPath"] = ""
         initial_config["ch341PortBindings"] = []
         self.runtime = StationRuntime(self, initial_config)
+        self.tec = TecRuntime()
         self.power_meter_profiles = PowerMeterProfiles(self)
         profiles_migrated = self.power_meter_profiles.initialize(initial_config)
         if legacy_stations is not None or self.runtime.power_meter_configuration_migrated or profiles_migrated:
@@ -498,11 +500,11 @@ class HeadlessBackend:
             station.pd_state["state"] = "idle"
             station.pd_state["status"] = "已停止"
 
-    def _stop_all(self) -> None:
+    def _stop_all(self, *, close_tec: bool = False) -> None:
         with self.runtime.command_safety.stopping():
-            self._stop_all_impl()
+            self._stop_all_impl(close_tec=close_tec)
 
-    def _stop_all_impl(self) -> None:
+    def _stop_all_impl(self, *, close_tec: bool) -> None:
         self.runtime.request_emergency_stop("急停")
         errors: list[str] = []
         try:
@@ -513,13 +515,20 @@ class HeadlessBackend:
             self._stop_pd(self.runtime)
         except Exception as exc:
             errors.append(f"PD：{exc}")
+        if self.runtime.shutdown_snapshot()["confirmed"]:
+            try:
+                self.tec.stop(disconnect=close_tec)
+            except Exception as exc:
+                errors.append(str(exc))
+        elif self.tec.snapshot()["connected"]:
+            errors.append("主电源下电未确认，TEC 保持当前控温状态")
         if errors:
             raise RuntimeError("停止未完全确认：" + "；".join(errors))
 
     def _shutdown(self) -> dict[str, Any]:
         stop_error = ""
         try:
-            self._stop_all()
+            self._stop_all(close_tec=True)
         except Exception as exc:
             stop_error = str(exc)
         finally:
@@ -528,6 +537,8 @@ class HeadlessBackend:
         shutdown = self.runtime.shutdown_snapshot()
         if stop_error:
             shutdown["reason"] = "；".join(filter(None, (stop_error, shutdown["reason"])))
+        if self.tec.snapshot()["connected"]:
+            shutdown["confirmed"] = False
         return {
             "shutdownConfirmed": shutdown["confirmed"],
             "exportsDrained": exports_drained,

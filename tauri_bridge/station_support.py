@@ -84,6 +84,10 @@ class AutomaticPointQualityError(RuntimeError):
         self.hold_current = bool(hold_current)
 
 
+SERIAL_SUPPLY_KINDS = frozenset({"tdk", "ru", "xfr"})
+VERIFIED_SHUTDOWN_SUPPLY_KINDS = frozenset({"ru", "xfr"})
+SUPPLY_LABELS = {"ch341": "CH341 I²C", "tdk": "TDK RS232", "ru": "VARIED RU RS232", "xfr": "Sorensen XFR 150-18"}
+
 DEFAULT_CONFIGURATION: dict[str, Any] = {
     "sn": "",
     "productModel": "",
@@ -99,6 +103,9 @@ DEFAULT_CONFIGURATION: dict[str, Any] = {
     "ruBaudRate": 9600,
     "ruAddress": 1,
     "ruVoltageV": 12.0,
+    "xfrResource": "",
+    "xfrBaudRate": 9600,
+    "xfrVoltageV": 0.0,
     "setCurrentA": 0.0,
     "tdkVoltageV": 12.0,
     "powerMeterResource": "",

@@ -1,4 +1,4 @@
-import { type BackendSnapshot, type DeviceSnapshot } from "@/lib/backend"
+import { type BackendSnapshot, type DeviceSnapshot, type TecSnapshot } from "@/lib/backend"
 
 
 export function sameRows<T>(
@@ -30,6 +30,17 @@ export function sameStringArray(left: readonly string[] | undefined, right: read
     && left.length === right.length
     && left.every((value, index) => value === right[index]),
   )
+}
+
+export function sameTecSnapshot(left: TecSnapshot | undefined, right: TecSnapshot | undefined): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  return left.resource === right.resource
+    && left.connected === right.connected
+    && left.error === right.error
+    && left.testTemperatureC === right.testTemperatureC
+    && sameStringArray(left.resources ?? undefined, right.resources ?? undefined)
+    && sameRows(left.channels, right.channels, ["channel", "measuredC", "targetC", "enabled", "alarm"])
 }
 
 export function sameCh341State(left: DeviceSnapshot["ch341"], right: DeviceSnapshot["ch341"]): boolean {
