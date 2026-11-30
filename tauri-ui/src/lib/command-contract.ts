@@ -20,6 +20,11 @@ export interface CommandMap {
   "app.stopAll": Entry<{}>
   "app.shutdown": Entry<{}, AppShutdownResult>
   "device.refresh": Entry<{ device: "powerSupply" | "powerMeter" | "spectrometer"; fail?: boolean }>
+  "tec.refresh": Entry<{}>
+  "tec.connect": Entry<{ resource: string }>
+  "tec.disconnect": Entry<{}>
+  "tec.setTemperature": Entry<{ channel: 1 | 2; targetC: number }>
+  "tec.setEnabled": Entry<{ channel: 1 | 2; enabled: boolean }>
   "powerSupply.connect": Entry<{}>
   "powerSupply.disconnect": Entry<{}>
   "powerSupply.safeRampDown": Entry<{}>

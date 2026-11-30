@@ -17,9 +17,13 @@ from combined_test.tdk_power_supply import (
     probe_tdk_serial_resource,
 )
 from combined_test.ru_power_supply import probe_ru_serial_resource
+from combined_test.sorensen_xfr_power_supply import probe_xfr_serial_resource
 
 from .station_runtime import StationRuntime
 from .station_support import (
+    SERIAL_SUPPLY_KINDS,
+    SUPPLY_LABELS,
+    VERIFIED_SHUTDOWN_SUPPLY_KINDS,
     DeviceDiscoveryThread as _DeviceDiscoveryThread,
     normalize_device_serial as _normalize_device_serial,
     power_meter_serial_number as _power_meter_serial_number,
@@ -260,20 +264,22 @@ class DeviceDiscoveryService:
 
     def _refresh_power_supply(self, station: StationRuntime) -> None:
         backend = self._backend
-        if station.power_supply_kind == "ru" and station.power_supply_controller is not None:
-            raise ValueError("请先安全断开 RU 电源，再执行识别")
+        if station.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and station.power_supply_controller is not None:
+            raise ValueError("请先安全断开电源，再执行识别")
         with backend._lock:
             if backend.power_supply_detect_thread is not None:
                 return
             controller_kind = station.power_supply_kind
             ru_baud = station.configuration["ruBaudRate"]
             ru_address = station.configuration["ruAddress"]
+            xfr_baud = station.configuration["xfrBaudRate"]
             backend.power_supply_detection_detail = "正在准备电源识别"
             backend.power_supply_detection_kind = controller_kind
 
         def discover(report: Callable[[str], None]) -> tuple[str, list[Any]]:
-            if controller_kind in {"tdk", "ru"}:
-                report(f"正在枚举 {controller_kind.upper()} RS232 串口")
+            if controller_kind in SERIAL_SUPPLY_KINDS:
+                label = SUPPLY_LABELS["xfr"] if controller_kind == "xfr" else controller_kind.upper()
+                report(f"正在枚举 {label} RS232 串口")
                 candidates = list_tdk_serial_resources()
                 confirmed_power_meter_resources = {
                     extract_power_resource_name(option.resource).upper()
@@ -290,9 +296,13 @@ class DeviceDiscoveryService:
                 ]
                 verified: list[str] = []
                 for index, resource in enumerate(remaining, start=1):
-                    report(f"正在验证 {controller_kind.upper()} 串口 {index}/{len(remaining)}：{resource}")
-                    matched = (probe_ru_serial_resource(resource, baud_rate=ru_baud, address=ru_address)
-                               if controller_kind == "ru" else probe_tdk_serial_resource(resource))
+                    report(f"正在验证 {label} 串口 {index}/{len(remaining)}：{resource}")
+                    if controller_kind == "xfr":
+                        matched = probe_xfr_serial_resource(resource, baud_rate=xfr_baud)
+                    elif controller_kind == "ru":
+                        matched = probe_ru_serial_resource(resource, baud_rate=ru_baud, address=ru_address)
+                    else:
+                        matched = probe_tdk_serial_resource(resource)
                     if matched:
                         verified.append(str(resource))
                 return controller_kind, verified
@@ -306,23 +316,29 @@ class DeviceDiscoveryService:
         def on_completed(result: tuple[str, list[Any]]) -> None:
             kind, devices = result
             with backend._lock:
-                if kind in {"tdk", "ru"}:
+                if kind == "xfr" and (station.power_supply_kind != kind or station.configuration["xfrBaudRate"] != xfr_baud):
+                    backend.power_supply_detection_detail = ""
+                    return
+                if kind in SERIAL_SUPPLY_KINDS:
+                    label = SUPPLY_LABELS["xfr"] if kind == "xfr" else kind.upper()
                     backend.power_supply_resources = [str(resource) for resource in devices]
-                    backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 {kind.upper()} 串口"
+                    backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 {label} 串口"
                 else:
                     backend.ch341_descriptors = list(devices)
                     backend.ch341_discovery_state = "ready" if devices else "empty"
                     backend.ch341_scan_error = ""
                     self._select_ch341_after_scan(station, devices)
                     backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 CH341 设备"
-            if kind == "ru":
+            if kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS:
                 with station._lock:
+                    baud = xfr_baud if kind == "xfr" else ru_baud
                     if (station.power_supply_kind == kind and station.power_supply_controller is None
-                            and station.configuration["ruBaudRate"] == ru_baud
-                            and station.configuration["ruAddress"] == ru_address):
-                        selected = station.configuration["ruResource"]
+                            and station.configuration[f"{kind}BaudRate"] == baud
+                            and (kind != "ru" or station.configuration["ruAddress"] == ru_address)):
+                        resource_key = f"{kind}Resource"
+                        selected = station.configuration[resource_key]
                         if devices and selected not in devices:
-                            station.configuration["ruResource"] = str(devices[0])
+                            station.configuration[resource_key] = str(devices[0])
                             backend._persist_configuration()
             if kind == "ch341":
                 backend.notify(

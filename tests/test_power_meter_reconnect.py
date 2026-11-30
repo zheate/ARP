@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import unittest
+from contextlib import nullcontext
+from dataclasses import replace
 from unittest.mock import patch
 
 from combined_test.devices import PowerMeterReaderThread
@@ -21,6 +23,74 @@ class PowerMeterReconnectTests(unittest.TestCase):
             driver_kind="caihuang",
             serial_number="PROBE-224050702",
         )
+
+    def test_moved_meter_requires_one_exact_probe_match(self) -> None:
+        expected = self._settings().serial_number
+        old_port, new_port, other_port, supply_port = (f"ASRL{i}::INSTR" for i in (7, 8, 9, 14))
+        for matches in ((), (new_port,), (new_port, other_port)):
+            for old_port_missing in (True, False):
+                with self.subTest(matches=matches, old_port_missing=old_port_missing):
+                    configured = []
+                    probed = []
+
+                    class Meter:
+                        def __init__(self, resource: str) -> None:
+                            if resource == old_port and old_port_missing:
+                                raise power_meter_mvp.pyvisa.errors.VisaIOError(-1073807343)
+                            self.resource = resource
+                            self.probe_serial_number = expected if resource in matches else "OTHER"
+
+                        @staticmethod
+                        def probe(resource: str, timeout_ms: int) -> power_meter_mvp.ProbeResult:
+                            probed.append(resource)
+                            return power_meter_mvp.ProbeResult(
+                                resource, "Caihuang CHLP-P", "OK", "caihuang",
+                                expected if resource in matches else "OTHER",
+                            )
+
+                        def test(self) -> str:
+                            return "OK"
+
+                        def set_wavelength(self, wavelength_nm: float) -> None:
+                            configured.append((self.resource, wavelength_nm))
+
+                        def read_power_w(self) -> float:
+                            return 100.0
+
+                        def close(self) -> None:
+                            pass
+
+                    class ResourceManager:
+                        def list_resources(self, query: str) -> tuple[str, ...]:
+                            enumeration_queries.append(query)
+                            return old_port, new_port, other_port, supply_port
+
+                    enumeration_queries = []
+                    readings = []
+                    failures = []
+                    reader = PowerMeterReaderThread(
+                        replace(self._settings(), resource=old_port),
+                        reserved_serial_resources=("COM14",),
+                    )
+                    reader.reading.connect(lambda sample: (readings.append(sample.power_w), reader.stop()))
+                    reader.failed.connect(failures.append)
+                    with (
+                        patch.object(power_meter_mvp, "CaihuangPowerMeter", Meter),
+                        patch("combined_test.devices.visa_resource_manager", return_value=nullcontext(ResourceManager())),
+                    ):
+                        reader.run()
+
+                    self.assertEqual(enumeration_queries, ["ASRL?*::INSTR"])
+                    self.assertEqual(probed, [new_port, other_port])
+                    if len(matches) == 1:
+                        self.assertEqual(configured, [(new_port, 974.0)])
+                        self.assertEqual(readings, [93.5])
+                        self.assertEqual(failures, [])
+                    else:
+                        self.assertEqual(configured, [])
+                        self.assertEqual(readings, [])
+                        self.assertEqual(len(failures), 1)
+                        self.assertIn("多个串口" if matches else "未找到", failures[0])
 
     def test_system_error_reopens_meter_and_continues_acquisition(self) -> None:
         actions: list[object] = []

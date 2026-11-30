@@ -182,6 +182,7 @@ function pendingCommandLabel(method: string | null): string {
   if (method === "automatic.retryExport") return "正在重新生成 Excel"
   if (method === "automatic.end") return "正在结束并安全下电"
   if (method === "device.refresh") return "正在识别设备"
+  if (method.startsWith("tec.")) return "正在执行 TEC 温控操作"
   if (method.startsWith("powerSupply.")) return "正在执行电源操作"
   if (method.startsWith("powerMeter.")) return "正在执行功率计操作"
   if (method.startsWith("spectrometer.")) return "正在执行光谱仪操作"
@@ -646,7 +647,7 @@ function LicensedApp({
           enter: coupling.enter,
         } : undefined}
         automaticControls={page === "automatic" ? <div className="automatic-titlebar-controls" ref={setAutomaticToolbarHost} /> : undefined}
-        manualControls={page === "manual" ? <ManualSampleControls config={config} update={update} active={operational} controlsAllowed={snapshot?.safety.manualControlsAllowed === true} pending={commandPending} pendingPointCount={snapshot?.manualTest?.pendingCount ?? 0} run={run} /> : undefined}
+        manualControls={page === "manual" ? <ManualSampleControls config={config} tecTemperature={snapshot?.tec?.testTemperatureC} update={update} active={operational} controlsAllowed={snapshot?.safety.manualControlsAllowed === true} pending={commandPending} pendingPointCount={snapshot?.manualTest?.pendingCount ?? 0} run={run} /> : undefined}
         active={active}
         canPause={Boolean(page === "automatic" && snapshot?.automaticTest.canPause)}
         commandPending={commandPending}

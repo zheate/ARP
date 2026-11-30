@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
@@ -357,9 +358,11 @@ class CoherentPowerMeterTests(unittest.TestCase):
             "PM150-50C | SN 123456",
             "coherent",
         )
+        queries: list[str] = []
 
         class ResourceManager:
-            def list_resources(self) -> tuple[str, ...]:
+            def list_resources(self, query: str) -> tuple[str, ...]:
+                queries.append(query)
                 return ("ASRL7::INSTR",)
 
         @contextmanager
@@ -381,6 +384,7 @@ class CoherentPowerMeterTests(unittest.TestCase):
             thread.run()
 
         self.assertEqual(len(detected), 1)
+        self.assertEqual(queries, ["ASRL?*::INSTR"])
         self.assertEqual(detected[0].driver_kind, "coherent")
         self.assertIn("PM150-50C", detected[0].detail)
         self.assertTrue(any(status.startswith("正在检测串口 1/1：ASRL7::INSTR") for status in statuses))
@@ -395,7 +399,7 @@ class CoherentPowerMeterTests(unittest.TestCase):
         )
 
         class ResourceManager:
-            def list_resources(self) -> tuple[str, ...]:
+            def list_resources(self, _query: str) -> tuple[str, ...]:
                 return ()
 
         @contextmanager
@@ -416,6 +420,50 @@ class CoherentPowerMeterTests(unittest.TestCase):
             thread.run()
 
         self.assertEqual([option.resource for option in detected], ["OPHIR::USB::963826"])
+
+    def test_full_scan_overlaps_serial_and_usb_and_skips_reopening_unavailable_port(self) -> None:
+        slow_port, meter_port = "ASRL4::INSTR", "ASRL8::INSTR"
+        serial_started = threading.Event()
+        usb_started = threading.Event()
+        slow_opens = []
+        detected = []
+
+        class ResourceManager:
+            def list_resources(self, _query: str) -> tuple[str, ...]:
+                return slow_port, meter_port
+
+            def open_resource(self, resource: str) -> FakeVisaInstrument:
+                if resource == slow_port:
+                    slow_opens.append((serial_started.wait(0.5), usb_started.wait(0.5)))
+                    raise power_meter_mvp.pyvisa.errors.VisaIOError(-1073807343)
+                serial_started.set()
+                return FakeVisaInstrument()
+
+        def scan_ophir(*_args, **_kwargs):
+            usb_started.set()
+            return [power_meter_mvp.ProbeResult("OPHIR::USB::1", "Ophir USB", "OK", "ophir", "USB-1")]
+
+        manager = ResourceManager()
+
+        @contextmanager
+        def fake_visa_resource_manager():
+            yield manager
+
+        thread = PowerMeterDetectThread()
+        thread.detected.connect(detected.extend)
+        with (
+            patch("combined_test.devices.visa_resource_manager", fake_visa_resource_manager),
+            patch.object(power_meter_mvp, "acquire_visa_resource_manager", return_value=manager),
+            patch.object(power_meter_mvp, "release_visa_resource_manager"),
+            patch.object(power_meter_mvp.OphirPowerMeter, "probe_all", side_effect=scan_ophir),
+        ):
+            thread.run()
+
+        self.assertEqual(slow_opens, [(True, True)])
+        self.assertEqual(
+            [(option.resource, option.serial_number) for option in detected],
+            [(meter_port, "PROBE456"), ("OPHIR::USB::1", "USB-1")],
+        )
 
     def test_combined_reader_configures_selected_coherent_driver(self) -> None:
         actions: list[object] = []
@@ -493,7 +541,10 @@ class CoherentPowerMeterTests(unittest.TestCase):
         failures: list[str] = []
         reader.failed.connect(failures.append)
 
-        with patch.object(power_meter_mvp, "CoherentPowerMeter", FakeCoherentPowerMeter):
+        with (
+            patch.object(power_meter_mvp, "CoherentPowerMeter", FakeCoherentPowerMeter),
+            patch("combined_test.devices._list_power_meter_serial_resources", return_value=["ASRL8::INSTR"]),
+        ):
             reader.run()
 
         self.assertEqual(len(failures), 1)

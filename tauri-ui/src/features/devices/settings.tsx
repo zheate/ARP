@@ -13,6 +13,7 @@ import { BUILTIN_TEST_SCRIPT_OPTIONS, UpdateConfig, applyTestScript } from "@/fe
 import { NumberField, NumberInput, RunCommand, StatusDot, formatDuration, formatMeasurementAge, formatNumber, formatTrimmedNumber } from "@/features/shared/controls"
 import { type AppConfiguration, type BackendSnapshot, type DeviceSnapshot, type PowerMeterCoefficientLibrary, type PowerMeterCoefficientRevision } from "@/lib/backend"
 import { powerMeterCoefficientLibraryForResource, powerMeterIdentityForResource, powerMeterResourceValue } from "@/lib/power-meter-resource"
+import { serialPowerSupplies, serialPowerSupply, XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
 import { ChevronRight, Gauge, Play, Plus, Power, Radio, RotateCcw, Save, Settings, SlidersHorizontal, Square, Trash2, X, type LucideIcon } from "lucide-react"
 import { Tooltip } from "radix-ui"
 import { memo, useEffect, useRef, useState } from "react"
@@ -252,13 +253,15 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
 }) {
   const psu = snapshot?.devices.powerSupply
   const resources = psu?.resources ?? []
-  const serialSupply = config.powerSupplyKind !== "ch341"
+  const serialSupply = serialPowerSupply(config.powerSupplyKind)
   const ruSupply = config.powerSupplyKind === "ru"
-  const shutdownUnconfirmed = ruSupply && snapshot?.safety.shutdown.requested === true
+  const xfrSupply = config.powerSupplyKind === "xfr"
+  const shutdownUnconfirmed = serialSupply?.confirmedShutdown && snapshot?.safety.shutdown.requested === true
     && !snapshot.safety.shutdown.confirmed
-  const serialLabel = ruSupply ? "VARIED RU" : "TDK"
-  const resourceKey = ruSupply ? "ruResource" : "tdkResource"
-  const voltageKey = ruSupply ? "ruVoltageV" : "tdkVoltageV"
+  const outputNeedsClosing = Boolean(psu?.outputEnabled || shutdownUnconfirmed)
+  const serialLabel = xfrSupply ? "XFR 150-18" : serialSupply?.model
+  const resourceKey = serialSupply?.resourceKey ?? "tdkResource"
+  const voltageKey = serialSupply?.voltageKey ?? "tdkVoltageV"
   const selectedResource = config[resourceKey].trim()
   const agingMode = config.selectedScriptId === "aging"
   return (
@@ -269,7 +272,12 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
           <p className="power-settings-section-description">{mode === "manual" ? "选择控制器与硬件资源，并执行状态读取" : "连接设备并执行输出控制与状态读取"}</p>
         </div>
         <div className="power-settings-fields">
-          <Field label="控制器"><NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={config.powerSupplyKind} onChange={(v) => updatePowerSupplyKind(config, update, v as AppConfiguration["powerSupplyKind"])}><option value="ch341">CH341 I²C</option><option disabled={agingMode} value="tdk">{agingMode ? "TDK RS232（AU 老化测试不可用）" : "TDK RS232"}</option><option disabled={agingMode} value="ru">{agingMode ? "VARIED RU RS232（AU 老化测试不可用）" : "VARIED RU RS232"}</option></NativeSelect></Field>
+          <Field label="控制器"><NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={config.powerSupplyKind} onChange={(v) => updatePowerSupplyKind(config, update, v as AppConfiguration["powerSupplyKind"])}>
+            <option value="ch341">CH341 I²C</option>
+            {Object.entries(serialPowerSupplies).map(([kind, supply]) => (
+              <option key={kind} value={kind} disabled={agingMode}>{supply.optionLabel}{agingMode ? "（AU 老化测试不可用）" : ""}</option>
+            ))}
+          </NativeSelect></Field>
           {serialSupply ? <Field label={`${serialLabel} 串口`}>
             <ControlRow>
               <NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={selectedResource} onChange={(value) => update(resourceKey, value)}>
@@ -298,6 +306,13 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
               <NumberField label="电源地址 (1–255)" value={config.ruAddress} onChange={(value) => update("ruAddress", value)} min={1} max={255} step="1" disabled={!active || pending || psu?.detecting || psu?.connected} />
             </ControlGrid>
           )}
+          {xfrSupply && (
+            <ControlGrid className="power-settings-value-grid">
+              <Field label="波特率"><NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={String(config.xfrBaudRate)} onChange={(value) => update("xfrBaudRate", Number(value))}>
+                {XFR_BAUD_RATES.map((baud) => <option key={baud} value={baud}>{baud}</option>)}
+              </NativeSelect></Field>
+            </ControlGrid>
+          )}
           {mode === "manual" ? (
             config.powerSupplyKind === "ch341" && (
               <ControlGrid className="power-settings-action-grid">
@@ -312,11 +327,11 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
               {serialSupply ? <>
                 <ControlGrid className="power-settings-action-grid">
                   <Button className={psu?.connected ? "power-settings-disconnect" : undefined} aria-disabled={psu?.detecting || undefined} disabled={!active || pending} onClick={() => void run(psu?.connected ? "powerSupply.disconnect" : "powerSupply.connect", {}, true)} variant={psu?.connected ? "destructive" : "default"}><span className="device-settings-button__label">{psu?.connected ? "安全断开" : `连接 ${serialLabel}`}</span></Button>
-                  <Button className={psu?.outputEnabled ? "btn-power-active" : ""} disabled={!active || pending || !psu?.connected || (shutdownUnconfirmed && !psu?.outputEnabled)} onClick={() => void run("powerSupply.setOutput", { enabled: !psu?.outputEnabled })} variant={psu?.outputEnabled ? "destructive" : "default"}>{psu?.outputEnabled && <span className="size-2 rounded-full bg-white animate-pulse shrink-0 mr-1.5 inline-block" />}<span className="device-settings-button__label">{psu?.outputEnabled ? "关闭输出" : "开启输出"}</span></Button>
+                  <Button className={psu?.outputEnabled ? "btn-power-active" : ""} disabled={!active || pending || !psu?.connected} onClick={() => void run("powerSupply.setOutput", { enabled: !outputNeedsClosing })} variant={outputNeedsClosing ? "destructive" : "default"}>{psu?.outputEnabled && <span className="size-2 rounded-full bg-white animate-pulse shrink-0 mr-1.5 inline-block" />}<span className="device-settings-button__label">{outputNeedsClosing ? "关闭输出" : "开启输出"}</span></Button>
                 </ControlGrid>
                 <ControlGrid className="power-settings-value-grid">
                   <ParameterControl>
-                    <NumberField label="输出电压 (V)" value={config[voltageKey]} onChange={(v) => update(voltageKey, v)} step="0.1" />
+                    <NumberField label="输出电压 (V)" value={config[voltageKey]} onChange={(v) => update(voltageKey, v)} max={xfrSupply ? XFR_MAX_VOLTAGE_V : undefined} step="0.1" />
                     <Button disabled={!active || pending || !psu?.connected || shutdownUnconfirmed} onClick={() => void run("powerSupply.setVoltage", { voltageV: config[voltageKey] }, true)} variant="outline"><span className="device-settings-button__label">设置电压</span></Button>
                   </ParameterControl>
                   <ParameterControl>

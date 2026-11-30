@@ -54,6 +54,9 @@ from combined_test.tdk_power_supply import (
     compensate_tdk_output_voltage,
 )
 from combined_test.ru_power_supply import RU_BAUD_RATES, RuPowerSupply
+from combined_test.sorensen_xfr_power_supply import (
+    XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V, SorensenXfrPowerSupply,
+)
 
 
 from .errors import CommandRejected
@@ -67,6 +70,9 @@ from .power_meter_zero import PowerMeterRelativeZero
 from .station_support import (
     AGING_TEST_SCRIPT_ID,
     DEFAULT_CONFIGURATION,
+    SERIAL_SUPPLY_KINDS,
+    SUPPLY_LABELS,
+    VERIFIED_SHUTDOWN_SUPPLY_KINDS,
     AutomaticPointQualityError as _AutomaticPointQualityError,
     apply_aging_script_configuration as _apply_aging_script_configuration,
     default_pd_state as _default_pd_state,
@@ -332,8 +338,8 @@ class StationRuntime(StationAutomaticMixin):
             self.shutdown_reason = ""
 
     def _require_output_safety(self) -> None:
-        if self.power_supply_kind == "ru" and self.shutdown_requested and not self.shutdown_confirmed:
-            raise CommandRejected("shutdown_unconfirmed", "RU 安全下电尚未确认，请先执行归零下电并确认成功")
+        if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and self.shutdown_requested and not self.shutdown_confirmed:
+            raise CommandRejected("shutdown_unconfirmed", "电源安全下电尚未确认，请先执行归零下电并确认成功")
 
     def _power_supply(self) -> ControllerPowerSupply | None:
         return ControllerPowerSupply(self.power_supply_controller) if self.power_supply_controller is not None else None
@@ -421,7 +427,7 @@ class StationRuntime(StationAutomaticMixin):
     def refresh_manual_power_supply_in_background(self) -> None:
         """Schedule display telemetry under the station lock; never wait for I/O."""
         if (
-            self.power_supply_kind not in {"tdk", "ru"}
+            self.power_supply_kind not in SERIAL_SUPPLY_KINDS
             or self.power_supply_controller is None
             or not self.manual_controls_allowed()
             or self.workflow_access.owner == "automatic"
@@ -491,7 +497,7 @@ class StationRuntime(StationAutomaticMixin):
         CH341 reads consume the same guarded command slots as current writes,
         so its live display follows active_current_a instead.
         """
-        if self.power_supply_kind not in {"tdk", "ru"} or not self._supply_io_lock.acquire(blocking=False):
+        if self.power_supply_kind not in SERIAL_SUPPLY_KINDS or not self._supply_io_lock.acquire(blocking=False):
             return False
         try:
             now = time.monotonic()
@@ -521,8 +527,8 @@ class StationRuntime(StationAutomaticMixin):
                 role="电源",
                 kind=self.power_supply_kind,
                 resource=(
-                    str(self.configuration.get("ruResource" if self.power_supply_kind == "ru" else "tdkResource", ""))
-                    if self.power_supply_kind in {"tdk", "ru"}
+                    str(self.configuration.get(f"{self.power_supply_kind}Resource", ""))
+                    if self.power_supply_kind in SERIAL_SUPPLY_KINDS
                     else str(ch341.get("locationPath", self.configuration.get("ch341SelectedLocationPath", "")))
                 ),
                 detail=str(ch341.get("name", "")),
@@ -547,8 +553,8 @@ class StationRuntime(StationAutomaticMixin):
             if self.power_stability.job:
                 raise ValueError("跳动量学习中，请先完成或取消")
             kind = str(params.get("powerSupplyKind", candidate["powerSupplyKind"])).lower()
-            if kind not in {"ch341", "tdk", "ru"}:
-                raise ValueError("powerSupplyKind must be ch341, tdk or ru")
+            if kind not in SUPPLY_LABELS:
+                raise ValueError("powerSupplyKind must be ch341, tdk, ru or xfr")
             selected_script_id = str(
                 params.get("selectedScriptId", candidate["selectedScriptId"])
             )
@@ -592,9 +598,12 @@ class StationRuntime(StationAutomaticMixin):
             if self.power_supply_controller is not None and kind != self.power_supply_kind:
                 raise ValueError("请先断开电源，再切换控制器类型")
             if self.power_supply_controller is not None:
-                connection_keys = ("ruResource", "ruBaudRate", "ruAddress") if kind == "ru" else ()
+                connection_keys = {
+                    "ru": ("ruResource", "ruBaudRate", "ruAddress"),
+                    "xfr": ("xfrResource", "xfrBaudRate"),
+                }.get(kind, ())
                 if any(key in params and params[key] != candidate[key] for key in connection_keys):
-                    raise ValueError("请先断开电源，再修改 RU 串口参数")
+                    raise ValueError("请先断开电源，再修改串口参数")
 
             if "testTemperatureC" in params:
                 params["testTemperatureC"] = str(params["testTemperatureC"] or "").strip()
@@ -660,6 +669,8 @@ class StationRuntime(StationAutomaticMixin):
                 maximum = 100.0 if key == "pibMinimumPercent" else (
                     20.0 if candidate["powerSupplyKind"] == "ch341" and key in current_fields else None
                 )
+                if key == "xfrVoltageV":
+                    maximum = XFR_MAX_VOLTAGE_V
                 value = finite_number(candidate[key], key, maximum=maximum)
                 if key in positive and value <= 0:
                     raise ValueError(f"{key} 必须大于 0")
@@ -687,26 +698,33 @@ class StationRuntime(StationAutomaticMixin):
             raise ValueError("RU 波特率不在手册支持范围内")
         if not 1 <= candidate["ruAddress"] <= 255:
             raise ValueError("RU 地址必须为 1–255，禁止广播地址 0")
+        if candidate["xfrBaudRate"] not in XFR_BAUD_RATES:
+            raise ValueError("XFR 波特率不在手册支持范围内")
 
     def connect_power_supply(self) -> None:
         with self._lock:
             if self.power_supply_controller is not None:
                 return
             kind = self.power_supply_kind
-            if kind in {"tdk", "ru"}:
-                resource = str(self.configuration["ruResource" if kind == "ru" else "tdkResource"]).strip()
+            if kind in SERIAL_SUPPLY_KINDS:
+                resource = str(self.configuration[f"{kind}Resource"]).strip()
                 if not resource:
                     raise ValueError("请选择电源串口资源")
-                supply = (RuPowerSupply(resource, self.configuration["ruBaudRate"], self.configuration["ruAddress"])
-                          if kind == "ru" else TdkLambdaPowerSupply(resource))
+                if kind == "xfr":
+                    supply = SorensenXfrPowerSupply(resource, self.configuration["xfrBaudRate"])
+                elif kind == "ru":
+                    supply = RuPowerSupply(resource, self.configuration["ruBaudRate"], self.configuration["ruAddress"])
+                else:
+                    supply = TdkLambdaPowerSupply(resource)
                 connected, detail = supply.connect_device(0)
                 if not connected:
                     raise RuntimeError(str(detail))
                 self.power_supply_controller = supply
                 self.power_supply_identity_error = ""
                 try:
-                    self.active_current_a = float(supply.read_output_current())
-                    self.latest_power_supply_output_current_a = self.active_current_a
+                    measured_current_a = float(supply.read_output_current())
+                    self.active_current_a = 0.0 if kind == "xfr" else measured_current_a
+                    self.latest_power_supply_output_current_a = measured_current_a
                 except Exception:
                     supply.disconnect_device()
                     self.power_supply_controller = None
@@ -816,7 +834,7 @@ class StationRuntime(StationAutomaticMixin):
             measured_current_a: float | None = None
             if self.power_supply_kind == "ch341" and self.active_current_a and abs(self.active_current_a) > 0.01:
                 self.safe_ramp_down()
-            if self.power_supply_kind == "ru":
+            if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS:
                 self.safe_ramp_down()
                 measured_current_a = self.latest_power_supply_output_current_a
             with self._supply_io_lock:
@@ -906,13 +924,21 @@ class StationRuntime(StationAutomaticMixin):
                         if ready:
                             self._reserve_power_supply_command(wait=False)
                             self.command_safety.check()
-                            if not (self.power_supply_kind == "ru" and self.shutdown_requested
+                            if not (self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and self.shutdown_requested
                                     and not self.shutdown_confirmed):
                                 self._clear_shutdown_result()
-                            supply.set_current(current_a)
+                            try:
+                                supply.set_current(current_a)
+                            except ValueError:
+                                raise
+                            except Exception as exc:
+                                if self.power_supply_kind == "xfr":
+                                    self._record_shutdown_result(confirmed=False, measured_current_a=None,
+                                                                 output_off_confirmed=False, reason=str(exc))
+                                raise
                             self.latest_power_supply_output_current_a = None
                             self._last_live_current_read_at = None
-                            if self.power_supply_kind in {"tdk", "ru"}:
+                            if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
                                 self._tdk_voltage_burst_stop.set()
                                 self.latest_power_supply_output_voltage_v = None
                     if ready:
@@ -936,7 +962,7 @@ class StationRuntime(StationAutomaticMixin):
                             if current_a <= 0:
                                 detail = "电流已归零，未完成的测试点已取消"
                             self._set_manual_capture("waiting_stable" if current_a > 0 else "cancelled", detail, current_a)
-                        if self.power_supply_kind in {"tdk", "ru"}:
+                        if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
                             self._start_tdk_voltage_read_burst()
                         return
                 self._wait_power_supply_command_interval(remaining)
@@ -946,15 +972,23 @@ class StationRuntime(StationAutomaticMixin):
     def set_voltage(self, params: dict[str, Any]) -> None:
         with self.command_safety.command(), self._lock:
             voltage_v = finite_number(params.get("voltageV"), "电压")
-            if self.power_supply_kind not in {"tdk", "ru"}:
+            if self.power_supply_kind not in SERIAL_SUPPLY_KINDS:
                 raise ValueError("当前电源不支持设置电压")
             self._require_output_safety()
             supply = self._require_power_supply()
             with self._supply_io_lock:
                 self.command_safety.check()
                 self._clear_shutdown_result()
-                supply.set_voltage(voltage_v)
-            self.configuration["ruVoltageV" if self.power_supply_kind == "ru" else "tdkVoltageV"] = voltage_v
+                try:
+                    supply.set_voltage(voltage_v)
+                except ValueError:
+                    raise
+                except Exception as exc:
+                    if self.power_supply_kind == "xfr":
+                        self._record_shutdown_result(confirmed=False, measured_current_a=None,
+                                                     output_off_confirmed=False, reason=str(exc))
+                    raise
+            self.configuration[f"{self.power_supply_kind}VoltageV"] = voltage_v
 
     def _wait_for_zero_output_current(
         self, supply: ControllerPowerSupply, *, failure_message: str = "无法确认电源输出电流已归零",
@@ -995,7 +1029,7 @@ class StationRuntime(StationAutomaticMixin):
                 if enabled:
                     self.command_safety.check()
                     self._require_output_safety()
-                if enabled and self.power_supply_kind in {"tdk", "ru"}:
+                if enabled and self.power_supply_kind in SERIAL_SUPPLY_KINDS:
                     self._invalidate_manual_power_capture("开启输出前归零，未完成的测试点已取消")
                     supply.set_current(0.0)
                     self.active_current_a = 0.0
@@ -1014,11 +1048,11 @@ class StationRuntime(StationAutomaticMixin):
                 try:
                     supply.set_output_enabled(enabled)
                 except Exception as exc:
-                    if self.power_supply_kind == "ru":
+                    if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS:
                         self._record_shutdown_result(confirmed=False, measured_current_a=None,
                                                      output_off_confirmed=False, reason=str(exc))
                     raise
-                if not enabled and self.power_supply_kind in {"tdk", "ru"}:
+                if not enabled and self.power_supply_kind in SERIAL_SUPPLY_KINDS:
                     self._invalidate_manual_power_capture("输出已关闭，未完成的测试点已取消")
                     self._shutdown_measurement_candidate = None
                     try:
@@ -1031,14 +1065,16 @@ class StationRuntime(StationAutomaticMixin):
                             supply, failure_message="输出已关闭，但无法确认电流归零",
                         )
                     except Exception as exc:
-                        if self.power_supply_kind == "ru":
+                        if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS:
                             self._record_shutdown_result(confirmed=False, measured_current_a=self._shutdown_measurement_candidate,
                                                          output_off_confirmed=True, reason=str(exc))
                         raise
                     self.active_current_a = 0.0
                     self.configuration["setCurrentA"] = 0.0
                     self._manual_voltage_timer_generation += 1
-            if self.automatic.state == AutomaticTestState.COMPLETED or (self.power_supply_kind == "ru" and not enabled):
+            if self.automatic.state == AutomaticTestState.COMPLETED or (
+                self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and not enabled
+            ):
                 if enabled:
                     self._clear_shutdown_result()
                 else:
@@ -1124,7 +1160,11 @@ class StationRuntime(StationAutomaticMixin):
                 noise_jump_w=self.power_stability.noise_jump_w(),
                 relative_zero_offset_w=self.power_meter_zero.snapshot()["offsetW"],
             )
-            reader = PowerMeterReaderThread(settings)
+            tec = self.backend.tec.snapshot()
+            reader = PowerMeterReaderThread(settings, reserved_serial_resources=(
+                str(getattr(self.power_supply_controller, "resource", "")),
+                str(tec["resource"]) if tec["connected"] else "",
+            ))
             if self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}:
                 self._invalidate_manual_power_capture("功率计已启动，请重新施加电流以记录测试点")
                 self.stable_power_points.clear()
@@ -1269,7 +1309,7 @@ class StationRuntime(StationAutomaticMixin):
             self.series_revisions["stable"] += 1
             self._manual_voltage_timer_generation += 1
             timer_generation = self._manual_voltage_timer_generation
-            read_delay_s = 0.0 if self.power_supply_kind in {"tdk", "ru"} else 5.0
+            read_delay_s = 0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else 5.0
             if read_delay_s:
                 self._set_manual_capture("waiting_voltage", "功率已稳定，等待读取电压", current_a)
                 self._manual_voltage_due_at = time.monotonic() + read_delay_s
@@ -1328,15 +1368,26 @@ class StationRuntime(StationAutomaticMixin):
             self.recorded_manual_stability_generation = None
 
     def _ensure_manual_recording_session(self) -> None:
+        tec_temperature = self.backend.tec.snapshot()["testTemperatureC"]
         session = self.record_store.current_session
         if session is not None and session.mode == "manual" and session.ended_at_utc is None:
+            recorded_tec_temperature = (
+                session.settings.get("testTemperatureC")
+                if session.settings.get("testTemperatureSource") == "tec" else None
+            )
             if (
                 all(session.settings.get(key) == self.configuration.get(key) for key in MEASUREMENT_CONFIGURATION_KEYS)
                 and session.settings.get("powerMeterRelativeZero") == self.power_meter_zero.snapshot()
+                and recorded_tec_temperature == tec_temperature
             ):
                 return
             if self.record_store.unsaved_records():
+                if recorded_tec_temperature != tec_temperature:
+                    raise ValueError("TEC 控温条件与未保存测试点不一致，请先保存已有测试点")
                 raise ValueError("采集设置与未保存测试点不一致，请先保存已有测试点")
+        settings = {**self.configuration, "powerMeterRelativeZero": self.power_meter_zero.snapshot()}
+        if tec_temperature is not None:
+            settings.update(testTemperatureC=tec_temperature, testTemperatureSource="tec")
         self.record_store.begin_session(
             Path(str(self.configuration["outputDir"])),
             str(self.configuration["sn"]),
@@ -1345,7 +1396,7 @@ class StationRuntime(StationAutomaticMixin):
             mode="manual",
             product_model=str(self.configuration.get("productModel", "")),
             batch=str(self.configuration.get("batch", "")),
-            settings={**self.configuration, "powerMeterRelativeZero": self.power_meter_zero.snapshot()},
+            settings=settings,
             devices=self._device_snapshots(),
         )
 
@@ -1454,15 +1505,18 @@ class StationRuntime(StationAutomaticMixin):
             raise ValueError("请填写测试站别")
         if not output_dir:
             raise ValueError("请选择测试数据输出目录")
+        settings = {
+            **self.configuration,
+            **{key: session.settings[key] for key in MEASUREMENT_CONFIGURATION_KEYS if key in session.settings},
+            "powerMeterRelativeZero": session.settings.get("powerMeterRelativeZero"),
+        }
+        if session.settings.get("testTemperatureSource") == "tec":
+            settings.update(testTemperatureC=session.settings["testTemperatureC"], testTemperatureSource="tec")
         self.record_store.retarget_manual_session(
             Path(output_dir),
             sn,
             test_station,
-            settings={
-                **self.configuration,
-                **{key: session.settings[key] for key in MEASUREMENT_CONFIGURATION_KEYS if key in session.settings},
-                "powerMeterRelativeZero": session.settings.get("powerMeterRelativeZero"),
-            },
+            settings=settings,
         )
         self.record_store.complete_session(
             SessionStatus.COMPLETED,
@@ -1482,6 +1536,25 @@ class StationRuntime(StationAutomaticMixin):
         return {"outputPath": self.export_path}
 
     def _on_power_ready(self) -> None:
+        reader = self.power_meter_reader
+        option = reader.recovered_option if reader is not None else None
+        if option is not None:
+            with self._lock:
+                previous_resource = self.configuration["powerMeterResource"]
+                if self.power_meter_reader is not reader or previous_resource != reader.settings.resource:
+                    raise RuntimeError("查找期间功率计选择已变化，请重新开始采集")
+                self.configuration["powerMeterResource"] = option.resource
+                try:
+                    self.backend._persist_configuration()
+                except Exception:
+                    self.configuration["powerMeterResource"] = previous_resource
+                    raise
+                with self.backend._lock:
+                    self.backend.power_meter_options = [
+                        item for item in self.backend.power_meter_options
+                        if item.resource not in {previous_resource, option.resource}
+                    ] + [option]
+                _LOGGER.info("按探头 SN 更新功率计串口 | %s -> %s", previous_resource, option.resource)
         self.automatic.mark_power_meter_ready()
 
     def _on_power_failed(self, message: str) -> None:

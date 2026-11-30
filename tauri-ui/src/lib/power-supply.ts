@@ -1,0 +1,14 @@
+import type { AppConfiguration } from "./backend"
+
+export const XFR_BAUD_RATES = [75, 150, 300, 600, 1200, 2400, 4800, 9600]
+export const XFR_MAX_VOLTAGE_V = 150
+
+export const serialPowerSupplies = {
+  tdk: { model: "TDK", optionLabel: "TDK RS232", resourceKey: "tdkResource", voltageKey: "tdkVoltageV", confirmedShutdown: false },
+  ru: { model: "VARIED RU", optionLabel: "VARIED RU RS232", resourceKey: "ruResource", voltageKey: "ruVoltageV", confirmedShutdown: true },
+  xfr: { model: "Sorensen XFR 150-18", optionLabel: "Sorensen XFR 150-18 (RS-232)", resourceKey: "xfrResource", voltageKey: "xfrVoltageV", confirmedShutdown: true },
+} as const
+
+export function serialPowerSupply(kind: AppConfiguration["powerSupplyKind"]) {
+  return kind === "ch341" ? null : serialPowerSupplies[kind]
+}

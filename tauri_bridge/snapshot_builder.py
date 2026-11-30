@@ -16,6 +16,8 @@ from combined_test.spectrum import SPECTRUM_CENTER_LOCK_HALF_RANGE_NM
 from .station_automatic import automatic_power_stability_span_limit_w, automatic_power_stability_window_s, automatic_voltage_read_delay_s
 from .station_support import (
     BUILTIN_TEST_SCRIPTS,
+    SERIAL_SUPPLY_KINDS,
+    SUPPLY_LABELS,
     device_state,
     finite,
     power_meter_serial_number,
@@ -152,7 +154,7 @@ class SnapshotBuilder:
         hold_required_s = (
             automatic_voltage_read_delay_s(active_st.power_supply_kind, active_st.automatic.current_index, len(active_st.automatic.currents))
             if 0 <= active_st.automatic.current_index < len(active_st.automatic.currents)
-            else 0.0 if active_st.power_supply_kind in {"tdk", "ru"} else ORDINARY_AUTO_POST_STABLE_DELAY_S
+            else 0.0 if active_st.power_supply_kind in SERIAL_SUPPLY_KINDS else ORDINARY_AUTO_POST_STABLE_DELAY_S
         )
         automatic_stability = {
             "powerStable": bool(stability_reading and stability_reading.stable),
@@ -354,10 +356,11 @@ class SnapshotBuilder:
             },
             "configuration": dict(active_st.configuration),
             "testScripts": [dict(item) for item in BUILTIN_TEST_SCRIPTS],
+            "tec": backend.tec.snapshot(),
             "devices": {
                 "powerSupply": {
                     "state": "connecting" if power_supply_detecting else device_state(supply is not None, False, active_st.power_supply_identity_error),
-                    "label": {"tdk": "TDK RS232", "ru": "VARIED RU RS232"}.get(active_st.power_supply_kind, "CH341 I²C"),
+                    "label": SUPPLY_LABELS.get(active_st.power_supply_kind, SUPPLY_LABELS["ch341"]),
                     "maximumCurrentA": active_st._maximum_current_a(),
                     "detail": power_supply_detection_detail if power_supply_detecting or (supply is None and power_supply_detection_detail) else power_supply_detail,
                     "connected": supply is not None,
