@@ -1623,11 +1623,23 @@ class StationRuntime(StationAutomaticMixin):
         if driver_kind == "laserpoint":
             self.power_meter_zero.set_enabled(enabled)
             return
-        from tools.power_meter_mvp import CaihuangPowerMeter, CoherentPowerMeter
+        if driver_kind == "gentec" and self.record_store.unsaved_records():
+            raise ValueError("请先保存已有测试点，再切换相对调零")
+        from tools.power_meter_mvp import CaihuangPowerMeter, CoherentPowerMeter, GentecPowerMeter
 
-        meter_class = CoherentPowerMeter if driver_kind == "coherent" else CaihuangPowerMeter
+        meter_class = {
+            "coherent": CoherentPowerMeter,
+            "gentec": GentecPowerMeter,
+        }.get(driver_kind, CaihuangPowerMeter)
         meter = meter_class(resource)
         try:
+            if driver_kind == "gentec":
+                reply = meter.test()
+                if reply != "OK":
+                    raise RuntimeError(f"功率计自检未返回 OK：{reply}")
+                expected_serial = _normalize_device_serial(self.configuration.get("powerMeterSerialNumber"))
+                if meter.probe_serial_number != expected_serial:
+                    raise RuntimeError("Gentec-EO 功率计探头序列号与配置不一致，请重新识别")
             meter.set_relative_zero(enabled)
         finally:
             meter.close()

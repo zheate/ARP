@@ -177,6 +177,7 @@ class DeviceDiscoveryService:
             "caihuang": "Caihuang CHLP-P",
             "coherent": "Coherent PowerMax",
             "laserpoint": "LaserPoint",
+            "gentec": "Gentec-EO",
             "ophir": "Ophir USB",
         }
         power_meter_options: list[PowerMeterOption] = []

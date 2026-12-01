@@ -394,6 +394,7 @@ class PowerMeterDetectThread(WorkerThread):
                 CaihuangPowerMeter = power_meter_mvp.CaihuangPowerMeter
                 CoherentPowerMeter = getattr(power_meter_mvp, "CoherentPowerMeter", None)
                 LaserPointPowerMeter = power_meter_mvp.LaserPointPowerMeter
+                GentecPowerMeter = getattr(power_meter_mvp, "GentecPowerMeter", None)
                 OphirPowerMeter = getattr(power_meter_mvp, "OphirPowerMeter", None)
             except ModuleNotFoundError as exc:
                 raise RuntimeError(f"缺少功率计依赖：{exc.name}。请在 sth_eb314 环境中运行。") from exc
@@ -420,13 +421,14 @@ class PowerMeterDetectThread(WorkerThread):
             self.status.emit(f"已发现 {len(candidates)} 个串口，准备识别功率计")
             if len(candidates) == 1:
                 self.status.emit(
-                    f"正在检测串口 1/1：{candidates[0]}（依次尝试 彩煌、Coherent、LaserPoint）"
+                    f"正在检测串口 1/1：{candidates[0]}（依次尝试 彩煌、Coherent、LaserPoint、Gentec-EO）"
                 )
             elif candidates:
                 self.status.emit(f"正在检测串口（0/{len(candidates)}）")
 
             serial_meter_classes = tuple(
-                meter_class for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter)
+                meter_class
+                for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter, GentecPowerMeter)
                 if meter_class is not None
             )
 
@@ -625,6 +627,7 @@ class PowerMeterReaderThread(WorkerThread):
                 CaihuangPowerMeter = power_meter_mvp.CaihuangPowerMeter
                 CoherentPowerMeter = getattr(power_meter_mvp, "CoherentPowerMeter", None)
                 LaserPointPowerMeter = power_meter_mvp.LaserPointPowerMeter
+                GentecPowerMeter = getattr(power_meter_mvp, "GentecPowerMeter", None)
                 OphirPowerMeter = getattr(power_meter_mvp, "OphirPowerMeter", None)
                 normalize_resource = power_meter_mvp.normalize_resource
             except ModuleNotFoundError as exc:
@@ -636,6 +639,8 @@ class PowerMeterReaderThread(WorkerThread):
             }
             if CoherentPowerMeter is not None:
                 meter_classes["coherent"] = CoherentPowerMeter
+            if GentecPowerMeter is not None:
+                meter_classes["gentec"] = GentecPowerMeter
             if OphirPowerMeter is not None:
                 meter_classes["ophir"] = OphirPowerMeter
             meter_class = meter_classes.get(self.settings.driver_kind)
@@ -662,7 +667,7 @@ class PowerMeterReaderThread(WorkerThread):
                             raise _PowerMeterIdentityError(str(exc)) from exc
                         raise
                     if reply != "OK":
-                        raise _PowerMeterIdentityError("功率计自检未返回 OK")
+                        raise _PowerMeterIdentityError(f"功率计自检未返回 OK：{reply}")
                     actual_serial = str(
                         getattr(candidate, "probe_serial_number", "")
                     ).strip().upper()
