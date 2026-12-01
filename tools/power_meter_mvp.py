@@ -31,6 +31,8 @@ OPHIR_SAMPLE_TIMEOUT_S = 2.0
 # physically different preset.
 OPHIR_WAVELENGTH_MATCH_TOLERANCE_NM = 1e-6
 LASERPOINT_RANGE_SYNC_ATTEMPTS = 4
+GENTEC_COMMAND_INTERVAL_S = 0.1
+GENTEC_STATUS_ROW = re.compile(r":([01])\s*([0-9a-f]{4})\s*([0-9a-f]{2})\s*([0-9a-f]{2})", re.I)
 
 
 @dataclass(frozen=True)
@@ -598,6 +600,188 @@ class CoherentPowerMeter:
                 release_visa_resource_manager(rm)
 
 
+class GentecPowerMeter:
+    """ASCII power measurements for Gentec-EO MAESTRO, U-LINK and INTEGRA."""
+
+    device_type = "Gentec-EO"
+    driver_kind = "gentec"
+
+    def __init__(self, resource: str, *, timeout_ms: int = 1000) -> None:
+        self.resource = normalize_resource(resource)
+        self.probe_serial_number = ""
+        self.model_name = ""
+        self._next_command_at = 0.0
+        self.rm = acquire_visa_resource_manager()
+        self.inst = None
+        try:
+            self.inst = self.rm.open_resource(self.resource)
+            self.inst.timeout = timeout_ms
+            self.inst.baud_rate = 115200
+            self.inst.data_bits = 8
+            self.inst.parity = constants.Parity.none
+            self.inst.stop_bits = constants.StopBits.one
+            self.inst.flow_control = constants.ControlFlow.none
+            self.inst.end_input = constants.SerialTermination.termination_char
+            self.inst.end_output = constants.SerialTermination.none
+            self.inst.write_termination = ""
+            self.inst.read_termination = "\r\n"
+            self.inst.encoding = "latin-1"
+            self.inst.flush(
+                constants.BufferOperation.discard_read_buffer_no_io
+                | constants.BufferOperation.discard_receive_buffer
+            )
+        except Exception:
+            self.close()
+            raise
+
+    @classmethod
+    def probe(
+        cls, resource: str, timeout_ms: int = 1000, *, raise_open_error: bool = False,
+    ) -> ProbeResult | None:
+        try:
+            meter = cls(resource, timeout_ms=timeout_ms)
+        except (pyvisa.errors.VisaIOError, OSError):
+            if raise_open_error:
+                raise
+            return None
+        try:
+            if meter.test() != "OK":
+                return None
+            return ProbeResult(
+                meter.resource, meter.device_type,
+                f"{meter.model_name} | 探头 SN {meter.probe_serial_number}",
+                cls.driver_kind, meter.probe_serial_number,
+            )
+        except (pyvisa.errors.VisaIOError, OSError, RuntimeError):
+            return None
+        finally:
+            meter.close()
+
+    def _write(self, command: str) -> None:
+        delay = self._next_command_at - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        self.inst.write(command)
+        self._next_command_at = time.monotonic() + GENTEC_COMMAND_INTERVAL_S
+
+    def _query(self, command: str) -> str:
+        self._write(command)
+        return self._read_reply()
+
+    def _read_reply(self) -> str:
+        # A control command with no payload can leave an empty CR/LF frame.
+        for _ in range(3):
+            reply = self.inst.read().strip()
+            if reply:
+                return reply
+        raise RuntimeError("Gentec-EO 未返回有效响应")
+
+    @staticmethod
+    def _status_text(words: dict[int, bytes], start: int, end: int) -> str:
+        field = bytearray()
+        for address in range(start, end):
+            word = words.get(address)
+            if word is None:
+                return ""
+            before_nul, separator, _padding = word.partition(b"\x00")
+            field.extend(before_nul)
+            if separator:
+                break
+        return field.decode("latin-1").strip().upper()
+
+    def test(self) -> str:
+        self.probe_serial_number = ""
+        self.model_name = ""
+        version = self._query("*VER")
+        match = re.fullmatch(r"(MAESTRO|U-LINK|INTEGRA)\s+Version\s+\d+(?:\.\d+)+", version, re.I)
+        if match is None:
+            return "未识别到受支持的 Gentec-EO 表头"
+        self.device_type = f"Gentec-EO {match[1].upper()}"
+
+        # STS ends with a :1 row. Detector text uses little-endian 16-bit words.
+        self._write("*STS")
+        words: dict[int, bytes] = {}
+        for _ in range(64):
+            row = GENTEC_STATUS_ROW.fullmatch(self._read_reply())
+            if row is None:
+                break
+            if row[1] == "1":
+                model = self._status_text(words, 0x1A, 0x2A)
+                serial = self._status_text(words, 0x2A, 0x2E)
+                if (
+                    re.fullmatch(r"[A-Z0-9][A-Z0-9-]*", model)
+                    and re.fullmatch(r"[A-Z0-9][A-Z0-9-]*", serial)
+                    and serial.strip("0")
+                    and serial not in {"NONE", "NOHEAD"}
+                ):
+                    self.model_name = model
+                    self.probe_serial_number = serial
+                    return "OK"
+                break
+            words[int(row[2], 16)] = bytes.fromhex(row[4] + row[3])
+        return "Gentec-EO 未返回有效的探头型号和序列号"
+
+    def _verify_power_mode(self) -> None:
+        mode = self._query("*GMD")
+        if re.fullmatch(r"Mode:\s*0", mode, re.I) is None:
+            raise RuntimeError(f"请将 Gentec-EO 功率计设为瓦特（W）模式，设备返回：{mode}")
+
+    def set_wavelength(self, wavelength_nm: float) -> None:
+        requested = float(wavelength_nm)
+        if not 1 <= requested <= 99999 or not requested.is_integer():
+            raise ValueError("Gentec-EO 校准波长必须为 1–99999 nm 范围内的整数")
+        self._verify_power_mode()
+        self._write(f"*PWC{int(requested):05d}")
+        reply = self._query("*GWL")
+        match = re.fullmatch(r"PWC:\s*([0-9]{1,5})", reply, re.I)
+        if match is None or int(match[1]) != requested:
+            raise RuntimeError(f"Gentec-EO 校准波长 {requested:g} nm 写入后校验失败，设备返回：{reply}")
+
+    def read_power_w(self) -> float:
+        reply = self._query("*CVU")
+        if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:\s*[eE][+-]?[0-9]+)?", reply):
+            raise RuntimeError(f"Gentec-EO 返回无效功率读数：{reply}")
+        value = float("".join(reply.split()))
+        if not math.isfinite(value) or abs(value) >= 3.4e38:
+            raise RuntimeError(f"Gentec-EO 功率超量程：{reply}")
+        return value
+
+    def set_relative_zero(self, enabled: bool) -> None:
+        self._verify_power_mode()
+        self._write("*SOU" if enabled else "*COU")
+        if enabled:
+            # Fixed scale has no reply. Autoscale sends a wait line followed by Done!.
+            try:
+                reply = self.inst.read().strip()
+            except pyvisa.errors.VisaIOError as exc:
+                if exc.error_code != constants.StatusCode.error_timeout:
+                    raise
+            else:
+                if reply.casefold().startswith("please wait"):
+                    timeout = self.inst.timeout
+                    try:
+                        self.inst.timeout = 5000
+                        reply = self.inst.read().strip()
+                    finally:
+                        self.inst.timeout = timeout
+                if reply not in {"", "Done!"}:
+                    raise RuntimeError(f"Gentec-EO 调零失败，设备返回：{reply}")
+        reply = self._query("*GZO")
+        if re.fullmatch(rf"Zero:\s*{int(enabled)}", reply, re.I) is None:
+            raise RuntimeError(f"Gentec-EO 调零状态校验失败，设备返回：{reply}")
+
+    def close(self) -> None:
+        inst, rm = self.inst, self.rm
+        self.inst = None
+        self.rm = None
+        try:
+            if inst is not None:
+                inst.close()
+        finally:
+            if rm is not None:
+                release_visa_resource_manager(rm)
+
+
 class LaserPointPowerMeter:
     """PyVISA adapter matching the LaserPoint protocol used by scripts_runner."""
 
@@ -1130,6 +1314,7 @@ class PowerReaderThread(WorkerThread):
                 "caihuang": CaihuangPowerMeter,
                 "coherent": CoherentPowerMeter,
                 "laserpoint": LaserPointPowerMeter,
+                "gentec": GentecPowerMeter,
                 "ophir": OphirPowerMeter,
             }
             meter_class = meter_classes.get(self.driver_kind)
@@ -1177,7 +1362,7 @@ def discover_power_meters(resources: Iterable[str] | None = None) -> list[ProbeR
 
         detected: list[ProbeResult] = []
         for resource in candidates:
-            for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter):
+            for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter, GentecPowerMeter):
                 result = meter_class.probe(resource)
                 if result is not None:
                     detected.append(result)
@@ -1194,6 +1379,7 @@ def _open_diagnostic_meter(driver_kind: str, resource: str) -> Any:
         "caihuang": CaihuangPowerMeter,
         "coherent": CoherentPowerMeter,
         "laserpoint": LaserPointPowerMeter,
+        "gentec": GentecPowerMeter,
         "ophir": OphirPowerMeter,
     }
     if driver_kind == "auto":
@@ -1213,7 +1399,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resource", default="", help="VISA 或 OPHIR::USB 资源")
     parser.add_argument(
         "--driver",
-        choices=("auto", "caihuang", "coherent", "laserpoint", "ophir"),
+        choices=("auto", "caihuang", "coherent", "laserpoint", "gentec", "ophir"),
         default="auto",
     )
     parser.add_argument("--wavelength", type=float, default=976.0, help="校准波长，单位 nm")
