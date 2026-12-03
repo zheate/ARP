@@ -303,6 +303,7 @@ export function NumberInput({
   horizontalStep,
   onConfirm,
   displayDecimalPlaces,
+  trailingUnit,
   className,
   "aria-label": ariaLabel,
   id,
@@ -316,6 +317,7 @@ export function NumberInput({
   horizontalStep?: string
   onConfirm?: (value: number) => void
   displayDecimalPlaces?: number | "auto"
+  trailingUnit?: string
   className?: string
   "aria-label"?: string
   id?: string
@@ -434,7 +436,9 @@ export function NumberInput({
           </>}
         </span>
       )}
-      <div className="pointer-events-auto absolute right-1 flex flex-col justify-center gap-0.5">
+      {trailingUnit ? (
+        <span aria-hidden="true" className="pointer-events-none absolute right-3 text-sm text-muted-foreground">{trailingUnit}</span>
+      ) : <div className="pointer-events-auto absolute right-1 flex flex-col justify-center gap-0.5">
         <button
           aria-label="增加数值"
           className="flex h-3 w-3.5 cursor-pointer items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted/50 hover:text-foreground active:bg-muted/80 disabled:pointer-events-none disabled:opacity-30"
@@ -459,7 +463,7 @@ export function NumberInput({
             <path d="m6 9 6 6 6-6" />
           </svg>
         </button>
-      </div>
+      </div>}
     </div>
   )
 }
