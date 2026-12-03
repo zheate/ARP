@@ -4,6 +4,7 @@ import { TecDeviceCard } from "@/features/devices/tec-control"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Label } from "@/components/ui/label"
 import { NumericReadout } from "@/components/numeric-readout"
+import { CouplingCurrentControls, PowerCouplingView } from "@/components/power-coupling-view"
 import { PowerEfficiencyChart, PowerRealtimeChart, SpectrumRealtimeChart } from "@/features/charts/realtime"
 import { configurationsEqual, UpdateConfig } from "@/features/configuration/model"
 import { currentInputMaximum, DeviceSettingsDialog, DeviceSettingsKind, selectedPowerMeterRevision } from "@/features/devices/settings"
@@ -26,6 +27,7 @@ export const ManualPage = memo(function ManualPage({
   run,
   saveConfiguration,
   onNotify,
+  powerCouplingOpen = false,
   curveLineStyle = "solid",
   latestPointMarkerStyle = "point",
 }: {
@@ -37,6 +39,7 @@ export const ManualPage = memo(function ManualPage({
   run: RunCommand
   saveConfiguration?: () => Promise<void>
   onNotify?: (notice: { level?: "error" | "info" | "warning"; title: string; message: string; durationMs?: number }) => void
+  powerCouplingOpen?: boolean
   curveLineStyle?: CurveLineStyle
   latestPointMarkerStyle?: LatestPointMarkerStyle
 }) {
@@ -79,8 +82,10 @@ export const ManualPage = memo(function ManualPage({
   const shutdownUnconfirmed = serial?.confirmedShutdown
     && snapshot?.safety.shutdown.requested === true && !snapshot.safety.shutdown.confirmed
   const outputNeedsClosing = Boolean(psu?.outputEnabled || shutdownUnconfirmed)
-  const canApplyCurrent = Boolean(active && manualControlsAllowed && psu?.connected && !psu.detecting &&
-    !applyingCurrent && !closingOutput && !powerStopping && !shutdownUnconfirmed && (config.powerSupplyKind === "ch341" || psu.outputEnabled))
+  const currentControlReady = Boolean(active && manualControlsAllowed && psu?.connected && !psu.detecting &&
+    !closingOutput && !powerStopping && !shutdownUnconfirmed && (config.powerSupplyKind === "ch341" || psu.outputEnabled))
+  const canApplyCurrent = currentControlReady && !applyingCurrent
+  const maximumCurrentA = currentInputMaximum(config, snapshot)
   const voltageKey = serial?.voltageKey ?? "tdkVoltageV"
   const canApplyVoltage = Boolean(config.powerSupplyKind !== "ch341" && active && manualControlsAllowed &&
     psu?.connected && !psu.detecting && !applyingVoltage && !closingOutput && !powerStopping && !shutdownUnconfirmed)
@@ -109,7 +114,9 @@ export const ManualPage = memo(function ManualPage({
     try {
       await runManualCommand("powerSupply.setCurrent", { currentA }, true)
     } catch (reason) {
-      onNotify?.({ level: "error", title: "电流未设置", message: reason instanceof Error ? reason.message : String(reason) })
+      const message = reason instanceof Error ? reason.message : String(reason)
+      onNotify?.({ level: "error", title: "电流未设置", message })
+      return message
     } finally {
       setApplyingCurrent(false)
     }
@@ -226,7 +233,7 @@ export const ManualPage = memo(function ManualPage({
                     className="h-9"
                     disabled={!active || powerStopping || shutdownUnconfirmed || (config.powerSupplyKind !== "ch341" && (!psu?.connected || !psu.outputEnabled))}
                     id="manual-psu-current"
-                    max={currentInputMaximum(config, snapshot)}
+                    max={maximumCurrentA}
                     min={0}
                     onChange={setTargetCurrentA}
                     onConfirm={(value) => void applyCurrent(value)}
@@ -425,13 +432,32 @@ export const ManualPage = memo(function ManualPage({
           update={update}
         />
       )}
+      {powerCouplingOpen && (
+        <PowerCouplingView
+          snapshot={snapshot}
+          curveLineStyle={curveLineStyle}
+          latestPointMarkerStyle={latestPointMarkerStyle}
+          currentControls={<CouplingCurrentControls
+            applying={applyingCurrent}
+            disabled={!currentControlReady}
+            maximum={maximumCurrentA}
+            onApply={applyCurrent}
+            onChange={setTargetCurrentA}
+            pending={pending}
+            value={targetCurrentA}
+          />}
+        />
+      )}
     </div>
   )
 }, (previous, next) => (
   previous.active === next.active
   && previous.curveLineStyle === next.curveLineStyle
   && previous.latestPointMarkerStyle === next.latestPointMarkerStyle
+  && previous.powerCouplingOpen === next.powerCouplingOpen
   && previous.pending === next.pending
+  && previous.run === next.run
+  && previous.snapshot?.backend.connected === next.snapshot?.backend.connected
   && previous.snapshot?.safety.manualControlsAllowed === next.snapshot?.safety.manualControlsAllowed
   && previous.snapshot?.backend.runtimeId === next.snapshot?.backend.runtimeId
   && JSON.stringify(previous.snapshot?.manualTest) === JSON.stringify(next.snapshot?.manualTest)

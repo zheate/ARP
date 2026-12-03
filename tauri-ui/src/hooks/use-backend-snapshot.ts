@@ -145,7 +145,7 @@ export function runDemoPowerMeterProfileCommand(
 
 export function useBackendSnapshot(view: SnapshotView) {
   const [snapshot, setSnapshot] = useState<BackendSnapshot | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ message: string; currentRejected?: boolean } | null>(null)
   const [streamError, setStreamError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [commandPending, setCommandPending] = useState(false)
@@ -205,7 +205,7 @@ export function useBackendSnapshot(view: SnapshotView) {
       setError(null)
     } catch (reason) {
       if (!mountedRef.current || latestViewRef.current !== requestedView) return
-      setError(reason instanceof Error ? reason.message : String(reason))
+      setError({ message: reason instanceof Error ? reason.message : String(reason) })
     } finally {
       if (showLoading && mountedRef.current && latestViewRef.current === requestedView) setLoading(false)
     }
@@ -235,7 +235,7 @@ export function useBackendSnapshot(view: SnapshotView) {
         }
         return nextSnapshot
       } catch (reason) {
-        if (mountedRef.current) setError(reason instanceof Error ? reason.message : String(reason))
+        if (mountedRef.current) setError({ message: reason instanceof Error ? reason.message : String(reason) })
         throw reason
       }
     }
@@ -458,7 +458,11 @@ export function useBackendSnapshot(view: SnapshotView) {
       return nextSnapshot
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason)
-      if (mountedRef.current && startedSafetyGeneration === safetyGenerationRef.current) setError(message)
+      if (mountedRef.current && startedSafetyGeneration === safetyGenerationRef.current) {
+        const currentRejected = method === "powerSupply.setCurrent" && reason instanceof BridgeRequestError
+          && reason.failure.kind === "backend" && !reason.failure.outcomeUnknown
+        setError({ message, currentRejected })
+      }
       throw reason
     } finally {
       if (!safetyCommand) commandPendingRef.current = false
@@ -537,5 +541,9 @@ export function useBackendSnapshot(view: SnapshotView) {
     }
   }, [loadSnapshot, view])
 
-  return { snapshot, error: streamError ?? error, loading, commandPending, pendingCommand, refresh, command }
+  return {
+    snapshot, error: streamError ?? error?.message ?? null,
+    currentCommandRejected: !streamError && error?.currentRejected === true,
+    loading, commandPending, pendingCommand, refresh, command,
+  }
 }

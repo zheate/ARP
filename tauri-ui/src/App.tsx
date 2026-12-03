@@ -193,7 +193,7 @@ function pendingCommandLabel(method: string | null): string {
 const TitlebarActions = memo(function TitlebarActions({ active, canPause, commandPending, run, coupling }: Pick<ComponentProps<typeof AppTitlebar>, "active" | "canPause" | "commandPending" | "run" | "coupling">) {
   return (
     <div className="app-titlebar__actions">
-        {coupling && <Button aria-disabled={commandPending || !coupling.available || coupling.busy} disabled={!coupling.available || coupling.busy} onClick={() => { if (!commandPending) coupling.enter() }} size="sm" title={coupling.available ? "全屏显示功率数字和曲线，按 Esc 退出" : "请先开始当前页面的功率采集"} variant="outline"><Maximize2 className="size-4" />功率耦合</Button>}
+        {coupling && <Button aria-disabled={commandPending || !coupling.available || coupling.busy} disabled={!coupling.available} onClick={() => { if (!commandPending && !coupling.busy) coupling.enter() }} size="sm" title={coupling.available ? "全屏显示功率数字和曲线，按 Esc 退出" : "请先开始当前页面的功率采集"} variant="outline"><Maximize2 className="size-4" />功率耦合</Button>}
         {canPause && (
           <Button aria-disabled={!active || commandPending} disabled={!active} onClick={() => { if (!commandPending) void run("automatic.pause") }} size="sm" variant="outline">
             <Pause className="size-4" />暂停测试
@@ -302,7 +302,7 @@ function LicensedApp({
   const [curveLineStyle, setCurveLineStyle] = useState<CurveLineStyle>(getStoredCurveLineStyle)
   const [latestPointMarkerStyle, setLatestPointMarkerStyle] = useState<LatestPointMarkerStyle>(getStoredLatestPointMarkerStyle)
   const currentView: SnapshotView = page === "settings" ? "automatic" : page
-  const { snapshot, error, commandPending, pendingCommand, command } = useBackendSnapshot(currentView)
+  const { snapshot, error, currentCommandRejected, commandPending, pendingCommand, command } = useBackendSnapshot(currentView)
   const [closeFailure, setCloseFailure] = useState<{ message: string; shutdownConfirmed: boolean } | null>(null)
   const [automaticCompletion, setAutomaticCompletion] = useState<{ title: string; message: string } | null>(null)
   const [closeRequestPending, setCloseRequestPending] = useState(false)
@@ -634,9 +634,10 @@ function LicensedApp({
   )
   const activeAlertNotification = powerProtectionNotification
   const toastNotifications = visibleNotifications.filter((notification) => notification !== powerProtectionNotification && notification !== spectrumSaturationNotification)
+  const couplingBlockingError = error && !(page === "manual" && currentCommandRejected)
   const coupling = usePowerCouplingMode(
     (message) => notify({ title: "功率耦合全屏切换失败", message }),
-    Boolean(activeAlertNotification || closeFailure || automaticCompletion || snapshot?.automaticTest.state === "paused" || !licenseStatus.valid || error),
+    Boolean(activeAlertNotification || closeRequestPending || closeFailure || automaticCompletion || snapshot?.automaticTest.state === "paused" || !licenseStatus.valid || couplingBlockingError),
   )
   return (
     <div className="app-shell flex h-screen flex-col overflow-hidden bg-background text-foreground" data-native={TAURI_RUNTIME_AVAILABLE}>
@@ -722,7 +723,7 @@ function LicensedApp({
             key={page}
           >
             {page === "automatic" && <AutomaticPage toolbarHost={automaticToolbarHost} snapshot={snapshotForWorkflow(snapshot, "automatic")} config={config} update={update} active={operational} dirty={dirty} controlsLocked={automaticInteractionLocked || automaticPageBlocked || !licenseStatus.valid} curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} pending={commandPending} run={run} saveConfiguration={saveConfiguration} testScripts={snapshot?.testScripts ?? BUILTIN_TEST_SCRIPT_OPTIONS} onScriptSelect={selectTestScript} onCreateScript={createTestScript} onDeleteScript={deleteTestScript} onNextDevice={prepareNextDevice} onViewData={() => changePage("data")} onRetryExport={retryAutomaticExport} onChooseExportDirectory={chooseAutomaticExportDirectory} onShowCompletion={() => { const auto = snapshot?.automaticTest; if (auto?.terminalOutcome) setAutomaticCompletion({ title: automaticTerminalTitle(auto.terminalOutcome), message: auto.detail }) }} onNotify={notify} />}
-            {page === "manual" && <ManualPage curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} snapshot={snapshotForWorkflow(snapshot, "manual")} config={config} update={update} active={operational && !manualPageBlocked} pending={commandPending} run={run} saveConfiguration={saveConfiguration} onNotify={notify} />}
+            {page === "manual" && <ManualPage curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} snapshot={snapshotForWorkflow(snapshot, "manual")} config={config} update={update} active={operational && !manualPageBlocked && !closeRequestPending} pending={commandPending} run={run} saveConfiguration={saveConfiguration} onNotify={notify} powerCouplingOpen={coupling.open} />}
             {page === "pd" && <PdPage snapshot={snapshot} active={operational} pending={commandPending} run={run} />}
             {page === "shipping" && <ShippingReportPage active={operational} controlsLocked={automaticInteractionLocked || !licenseStatus.valid} />}
             {page === "settings" && <SystemSettingsPage curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} licenseStatus={licenseStatus} onCurveLineStyleChange={setCurveLineStyle} onImportLicense={onImportLicense} onLatestPointMarkerStyleChange={setLatestPointMarkerStyle} theme={theme} onThemeChange={setTheme} accentTheme={accentTheme} onAccentThemeChange={setAccentTheme} />}
@@ -741,7 +742,7 @@ function LicensedApp({
           </div>
         </main>
       </div>
-      {coupling.open && <PowerCouplingView snapshot={snapshot} curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} />}
+      {page === "automatic" && coupling.open && <PowerCouplingView snapshot={snapshot} curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} />}
     </div>
   )
 }

@@ -1,11 +1,12 @@
 .power-coupling {
+  --coupling-inset: clamp(1rem, 3vw, 4rem);
   position: fixed;
   inset: 0;
   z-index: 1000;
   display: grid;
   grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
   gap: clamp(1rem, 3vh, 2.5rem);
-  padding: clamp(1rem, 3vw, 4rem);
+  padding: var(--coupling-inset);
   overflow: hidden;
   background: var(--background);
   color: var(--foreground);
@@ -31,3 +32,38 @@
 .power-coupling__unit { font-size: 0.22em; color: var(--muted-foreground); }
 .power-coupling__chart { min-height: 0; min-width: 0; }
 .power-coupling .power-coupling__chart [data-slot="card"] { padding: 0; border: 0; background: transparent; }
+
+.power-coupling__current {
+  position: absolute;
+  inset-block-start: clamp(1rem, 2.5vw, 2rem);
+  inset-inline-end: var(--coupling-inset);
+  display: grid;
+  grid-template-columns: max-content 6.25rem 5.5rem;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
+
+@media (max-height: 760px) {
+  .power-coupling__current { inset-block-start: 1.25rem; }
+}
+
+.power-coupling__current .power-coupling__current-label {
+  margin-inline-end: 0.25rem;
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+.power-coupling__current-input [data-slot="input"]:not(:disabled) {
+  background: var(--app-surface);
+  font-variant-numeric: tabular-nums;
+}
+
+.power-coupling__current-error {
+  grid-column: 1 / -1;
+  padding: 0.5rem;
+  border-radius: var(--radius-md);
+  background: var(--background);
+  color: var(--destructive);
+  overflow-wrap: anywhere;
+}
