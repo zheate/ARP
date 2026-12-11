@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from combined_test.models import PowerMeterReading
 from tauri_bridge.headless_backend import HeadlessBackend
@@ -33,10 +34,11 @@ class PowerMeterNoiseRuntimeTests(unittest.TestCase):
 
     def learn(self):
         samples = [(i / 10, (i % 2) * 0.104) for i in range(201)]
-        self.manager._finish_learning(self.manager.job_epoch, samples, self.manager.identity(), self.manager.policy())
+        self.manager._finish_learning(self.manager.job_epoch, samples, self.manager.identity(), self.manager.policy(), 1.04)
         self.assertIsNotNone(self.manager.model, self.manager.state)
 
     def test_twenty_seconds_uses_existing_reader_and_remembers_sn(self):
+        self.reader.settings = SimpleNamespace(software_gain=2.0)
         done = threading.Event()
         original = self.manager._finish_learning
         def finish(*args):
@@ -48,15 +50,27 @@ class PowerMeterNoiseRuntimeTests(unittest.TestCase):
             self.manager.start_background({"confirmedDark": True})
             for i in range(200):
                 self.manager.observe(self.reading(i / 10), 1001 + i / 10)
+            self.station.configuration["softwareGain"] = 3.0
             self.assertEqual(self.manager.job, "learn")
             self.assertIsNone(self.manager.model)
             self.manager.observe(self.reading(20), 1021)
             self.assertTrue(done.wait(2))
         self.assertIsNone(self.manager.job)
         self.assertEqual(self.manager.model.sample_count, 201)
-        self.assertAlmostEqual(self.manager.noise_jump_w(), 0.104)
-        self.reader.update_noise_jump.assert_called_with(self.manager.noise_jump_w())
-        self.assertIn("PROBE-A", self.backend.settings.get("runtime/powerBackgrounds"))
+        record = self.backend.settings.get("runtime/powerBackgrounds")["PROBE-A"]
+        self.assertEqual(record["learnedGain"], 2.0)
+        self.assertAlmostEqual(record["rawJumpW"], 0.104 / 2)
+        self.assertAlmostEqual(self.manager.noise_jump_w(), 0.104 / 2 * 3)
+        self.reader.update_noise_jump.assert_called_with(record["rawJumpW"] * 2)
+
+    def test_missing_or_invalid_reader_gain_captures_configured_gain(self):
+        invalid_settings = [SimpleNamespace(software_gain=gain) for gain in (0, -1, float("nan"), float("inf"), "invalid")]
+        for settings in [None, SimpleNamespace(), *invalid_settings]:
+            with self.subTest(settings=settings):
+                self.reader.settings = settings
+                self.manager.start_background({"confirmedDark": True})
+                self.assertEqual(self.manager.learning_gain, 1.04)
+                self.manager.cancel_background()
 
     def test_restart_port_and_gain_changes_reuse_sn_without_recheck(self):
         self.learn()
@@ -83,7 +97,7 @@ class PowerMeterNoiseRuntimeTests(unittest.TestCase):
             self.manager.start_background({"confirmedDark": True})
         self.manager.cancel_background()
         self.assertAlmostEqual(self.manager.noise_jump_w(), 0.104)
-        self.manager._finish_learning(self.manager.job_epoch, [(i / 10, 0) for i in range(201)], self.manager.identity(), self.manager.policy())
+        self.manager._finish_learning(self.manager.job_epoch, [(i / 10, 0) for i in range(201)], self.manager.identity(), self.manager.policy(), 1.04)
         self.assertAlmostEqual(self.manager.noise_jump_w(), 0.104)
 
     def test_old_dual_settings_no_longer_create_response_or_background_gates(self):

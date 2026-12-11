@@ -4,7 +4,11 @@ type CurvePath = Pick<CanvasRenderingContext2D, "moveTo" | "lineTo" | "bezierCur
 
 // Render-only Hermite interpolation: preserve every sample and flatten the
 // tangent at local extrema so narrow peaks do not overshoot their measured top.
-export function traceMonotoneCurve(path: CurvePath, points: readonly (CurvePoint | null)[]): void {
+export function traceMonotoneCurve<Point extends CurvePoint>(
+  path: CurvePath,
+  points: readonly (Point | null)[],
+  onMidpoint?: (left: Point, right: Point, y: number) => void,
+): void {
   let start = 0
   while (start < points.length) {
     const first = points[start]
@@ -25,6 +29,7 @@ export function traceMonotoneCurve(path: CurvePath, points: readonly (CurvePoint
     if (count === 2) {
       const last = points[start + 1]!
       path.lineTo(last.x, last.y)
+      onMidpoint?.(first, last, (first.y + last.y) / 2)
     } else if (count > 2) {
       // Each segment needs only its two neighbouring slopes. Keep the original
       // arithmetic order without allocating widths/slopes/tangents per frame.
@@ -53,11 +58,10 @@ export function traceMonotoneCurve(path: CurvePath, points: readonly (CurvePoint
         const third = width / 3
         const low = Math.min(left.y, right.y)
         const high = Math.max(left.y, right.y)
-        path.bezierCurveTo(
-          left.x + third, Math.max(low, Math.min(high, left.y + leftTangent * third)),
-          right.x - third, Math.max(low, Math.min(high, right.y - rightTangent * third)),
-          right.x, right.y,
-        )
+        const leftControlY = Math.max(low, Math.min(high, left.y + leftTangent * third))
+        const rightControlY = Math.max(low, Math.min(high, right.y - rightTangent * third))
+        path.bezierCurveTo(left.x + third, leftControlY, right.x - third, rightControlY, right.x, right.y)
+        onMidpoint?.(left, right, (left.y + 3 * leftControlY + 3 * rightControlY + right.y) / 8)
         width = nextWidth
         slope = nextSlope
         leftTangent = rightTangent

@@ -25,6 +25,8 @@ export type CanvasChartLine = {
   dash?: number[]
   connectNulls?: boolean
   hideLegend?: boolean
+  segmentDifferenceUnit?: string
+  pointValueUnit?: string
   /** Only time-series plots that explicitly opt in receive the live tail. */
   trail?: boolean
   /** Display-only reveal for live endpoints. Never changes the source samples. */
@@ -59,6 +61,7 @@ type CanvasLineChartProps = {
   columns?: CanvasColumnarData
   xKey: string
   lines: CanvasChartLine[]
+  hiddenLineKeys?: ReadonlySet<string>
   xDomain?: [number, number]
   xTicks?: number[]
   yDomain?: [number, number]
@@ -82,6 +85,21 @@ type CanvasLineChartProps = {
 }
 
 type ChartSize = { width: number; height: number }
+type MeasuredChartPoint = CurvePoint & { value: number }
+type SegmentDifference = {
+  left: MeasuredChartPoint
+  right: MeasuredChartPoint
+  y: number
+  unit: string
+  color: string
+  markerRadius: number
+}
+type PointValueLabel = MeasuredChartPoint & {
+  unit: string
+  color: string
+  markerRadius: number
+}
+type LabelBounds = { left: number; right: number; top: number; bottom: number }
 type AnimatedMarkerPosition = { key: string; x: number; y: number; size: number; anchorY: number; angle?: number }
 
 function latestPointMarkerAnchorY(style: LatestPointMarkerStyle | undefined, height: number): number {
@@ -447,6 +465,76 @@ function resolveChartColor(color: string, styles: CSSStyleDeclaration): string {
   return variable ? styles.getPropertyValue(variable[1]).trim() || styles.getPropertyValue("--foreground").trim() : color
 }
 
+const segmentNumberFormat = new Intl.NumberFormat(undefined, {
+  maximumFractionDigits: 2, signDisplay: "exceptZero", useGrouping: false,
+})
+
+function signedTooltipNumber(value: number): string {
+  return value >= NUMERIC_ZERO_EPSILON ? `+${tooltipNumber(value)}` : tooltipNumber(value)
+}
+
+const pointValueFormat = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false,
+})
+
+function drawValueLabels(
+  context: CanvasRenderingContext2D, segments: SegmentDifference[], points: PointValueLabel[],
+  layout: ChartLayout, fontSize: number, chartBackground: string,
+) {
+  if (!segments.length && !points.length) return
+  context.save()
+  context.font = `600 ${CHART_FONT.replace("12px", `${fontSize}px`)}`
+  context.textAlign = "center"
+  context.textBaseline = "middle"
+  context.strokeStyle = chartBackground
+  context.lineWidth = 4
+  context.lineJoin = "round"
+
+  const drawn: LabelBounds[] = []
+  const gap = 3
+  const halfHeight = fontSize / 2 + gap
+
+  function paint(text: string, x: number, y: number, halfWidth: number, color: string, textHalfHeight = halfHeight): boolean {
+    const bounds = { left: x - halfWidth, right: x + halfWidth, top: y - textHalfHeight, bottom: y + textHalfHeight }
+    if (bounds.left < layout.left || bounds.right > layout.left + layout.plotWidth
+      || bounds.top < layout.top || bounds.bottom > layout.top + layout.plotHeight) return false
+    if (drawn.some((label) => bounds.left < label.right && bounds.right > label.left
+      && bounds.top < label.bottom && bounds.bottom > label.top)) return false
+    context.fillStyle = color
+    context.strokeText(text, x, y)
+    context.fillText(text, x, y)
+    drawn.push(bounds)
+    return true
+  }
+
+  for (const { left, right, y, unit, color, markerRadius } of segments) {
+    const delta = right.value - left.value
+    if (!Number.isFinite(delta) || right.x <= left.x) continue
+    const value = Math.abs(delta) > 0 && Math.abs(delta) < 0.01
+      ? signedTooltipNumber(delta) : segmentNumberFormat.format(delta)
+    const x = (left.x + right.x) / 2
+    const label = `${value} ${unit}`
+    for (const text of [label, value]) {
+      const halfWidth = context.measureText(text).width / 2 + gap
+      const coversEndpoint = (point: CurvePoint) =>
+        Math.abs(x - point.x) < halfWidth + markerRadius && Math.abs(y - point.y) < halfHeight + markerRadius
+      if (!coversEndpoint(left) && !coversEndpoint(right) && paint(text, x, y, halfWidth, color)) break
+    }
+  }
+  const pointFontSize = fontSize * 11 / 12
+  const pointHalfHeight = pointFontSize / 2 + gap
+  context.font = `600 ${CHART_FONT.replace("12px", `${pointFontSize}px`)}`
+  for (const { x, y, value, unit, color, markerRadius } of points) {
+    const text = `${pointValueFormat.format(value)}${unit}`
+    const halfWidth = context.measureText(text).width / 2 + gap
+    const offset = markerRadius + pointHalfHeight + 2
+    for (const labelY of [y - offset, y + offset, y - offset - 2 * (pointHalfHeight + gap)]) {
+      if (paint(text, x, labelY, halfWidth, color, pointHalfHeight)) break
+    }
+  }
+  context.restore()
+}
+
 function drawBaseChart(
   canvas: HTMLCanvasElement,
   container: HTMLDivElement,
@@ -464,6 +552,7 @@ function drawBaseChart(
   xValueFormatter?: (value: number) => string,
   revealX?: number,
   displayScale = 1,
+  allVisiblePoints = true,
 ): AnimatedMarkerPosition[] {
   const context = prepareCanvas(canvas, size)
   if (!context) return []
@@ -572,6 +661,8 @@ function drawBaseChart(
   // an excluded x value must not create a new path break between visible rows.
   const visibleMask = data.seriesIndexes ? new Uint8Array(data.length) : null
   if (visibleMask) for (const index of indexes) visibleMask[index] = 1
+  const segmentDifferences: SegmentDifference[] = []
+  const pointValues: PointValueLabel[] = []
   for (const line of lines) {
     const lineIndexes = data.seriesIndexes?.get(line.key) ?? indexes
     const scale = line.yAxisId === "right" && layout.rightY ? layout.rightY : layout.leftY
@@ -587,7 +678,12 @@ function drawBaseChart(
     // Character frame animation remains independent of this display reveal.
     const animated = !line.showPoints && line.showLatestPoint && (line.animateLatestPoint || isAnimatedLatestPointMarker(line.latestPointStyle))
     const revealing = animated && line.animateLatestPoint && revealX !== undefined
-    const curvePoints: (CurvePoint | null)[] | null = line.interpolation === "monotone" || animated ? [] : null
+    const curvePoints: (MeasuredChartPoint | null)[] | null = line.interpolation === "monotone" || animated ? [] : null
+    const unit = allVisiblePoints && !animated ? line.segmentDifferenceUnit : undefined
+    const addDifference = unit ? (left: MeasuredChartPoint, right: MeasuredChartPoint, y: number) => {
+      segmentDifferences.push({ left, right, y, unit, color: line.color, markerRadius: (line.pointSize ?? 8) / 2 })
+    } : undefined
+    let previousPoint: MeasuredChartPoint | null = null
     for (const index of lineIndexes) {
       if (visibleMask && !visibleMask[index]) continue
       const xValue = data.valueAt(index, xKey)
@@ -609,9 +705,14 @@ function drawBaseChart(
       const x = mapX(xValue, layout)
       const y = mapY(yValue, scale, layout)
       latestX = xValue
-      if (curvePoints) curvePoints.push({ x, y })
+      if (curvePoints) curvePoints.push({ x, y, value: yValue })
       else if (drawing) context.lineTo(x, y)
       else context.moveTo(x, y)
+      if (addDifference && !curvePoints) {
+        const point = { x, y, value: yValue }
+        if (drawing && previousPoint) addDifference(previousPoint, point, (previousPoint.y + y) / 2)
+        previousPoint = point
+      }
       drawing = true
     }
     if (curvePoints && animated) {
@@ -625,7 +726,7 @@ function drawBaseChart(
         animatedMarkers.push({ key: line.key, ...endpoint, size: markerSize, anchorY: latestPointMarkerAnchorY(line.latestPointStyle, markerHeight), angle })
       }
       if (line.animateLatestPoint && revealX !== undefined && latestX !== null) latestX = Math.min(latestX, revealX)
-    } else if (curvePoints) traceMonotoneCurve(context, curvePoints)
+    } else if (curvePoints) traceMonotoneCurve(context, curvePoints, addDifference)
     const tailBoundary = line.trail && appearance?.trailEnabled
       ? chartTrailBoundary(latestX, appearance.trailSeconds, [layout.x.min, layout.x.max])
       : null
@@ -649,19 +750,18 @@ function drawBaseChart(
         const xValue = data.valueAt(index, xKey)
         const yValue = data.valueAt(index, line.key)
         if (xValue === null || yValue === null || xValue < layout.x.min || xValue > layout.x.max) continue
-        drawPoint(
-          context,
-          mapX(xValue, layout),
-          mapY(yValue, scale, layout),
-          line.color,
-          line.pointShape ?? "circle",
-          line.pointSize ?? 8,
-          line.pointStyle,
-          chartBackground,
-        )
+        const x = mapX(xValue, layout)
+        const y = mapY(yValue, scale, layout)
+        const pointSize = line.pointSize ?? 8
+        drawPoint(context, x, y, line.color, line.pointShape ?? "circle", pointSize, line.pointStyle, chartBackground)
+        if (line.pointValueUnit) {
+          pointValues.push({ x, y, value: yValue, unit: line.pointValueUnit, color: line.color, markerRadius: pointSize / 2 })
+        }
       }
     }
   }
+
+  drawValueLabels(context, segmentDifferences, pointValues, layout, fontSize, chartBackground)
 
   annotations.forEach((annotation) => {
     if (!Number.isFinite(annotation.x) || !Number.isFinite(annotation.y) || annotation.x < layout.x.min || annotation.x > layout.x.max) return
@@ -731,6 +831,15 @@ function nearestRowIndex(data: ChartData, xKey: string, target: number): number 
   return low
 }
 
+function previousDifference(data: ChartData, index: number, line: CanvasChartLine, value: number): number | null {
+  for (let previous = index - 1; previous >= 0; previous -= 1) {
+    const earlier = data.valueAt(previous, line.key)
+    if (earlier !== null) return finiteValue(value - earlier)
+    if (!line.connectNulls) break
+  }
+  return null
+}
+
 function drawHover(
   canvas: HTMLCanvasElement,
   container: HTMLDivElement,
@@ -782,7 +891,7 @@ function tooltipNumber(value: number): string {
   return value.toLocaleString(undefined, { maximumFractionDigits: 4 })
 }
 
-export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, annotations = EMPTY_ANNOTATIONS, annotationLegend = EMPTY_ANNOTATION_LEGEND, ariaLabel, preserveAllPoints = false, tightInsets = false, displayScale = 1, xLabel, xTickSuffix, yLabel, appearance: appearanceOverride, onPointSelect, selectedPoints, xValueFormatter }: CanvasLineChartProps) {
+export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, hiddenLineKeys, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, annotations = EMPTY_ANNOTATIONS, annotationLegend = EMPTY_ANNOTATION_LEGEND, ariaLabel, preserveAllPoints = false, tightInsets = false, displayScale = 1, xLabel, xTickSuffix, yLabel, appearance: appearanceOverride, onPointSelect, selectedPoints, xValueFormatter }: CanvasLineChartProps) {
   const { appearance } = useAppearance()
   const chartAppearance = useMemo(() => appearanceOverride ? { ...appearance, ...appearanceOverride } : appearance, [appearance, appearanceOverride])
   const containerRef = useRef<HTMLDivElement>(null)
@@ -813,7 +922,11 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDoma
     () => buildLayout(chartData, xKey, lines, size, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, xLabel, yLabel, tightInsets, displayScale),
     [chartData, displayScale, lines, rightYDomain, size, tightInsets, xDomain, xKey, xLabel, xTicks, yDomain, yLabel, yMinimumLimit],
   )
-  const markerLines = useMemo(() => lines.filter((line) => !line.showPoints && line.showLatestPoint), [lines])
+  const visibleLines = useMemo(
+    () => hiddenLineKeys?.size ? lines.filter((line) => !hiddenLineKeys.has(line.key)) : lines,
+    [hiddenLineKeys, lines],
+  )
+  const markerLines = useMemo(() => visibleLines.filter((line) => !line.showPoints && line.showLatestPoint), [visibleLines])
   const animatedLines = useMemo(() => markerLines.filter((line) => line.animateLatestPoint), [markerLines])
   const latestRevealX = useMemo(() => {
     let latest: number | null = null
@@ -873,6 +986,7 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDoma
     layout: ChartLayout
     chartData: ChartData
     displayIndexes: number[]
+    allVisiblePoints: boolean
     xKey: string
     lines: CanvasChartLine[]
     annotations: CanvasChartAnnotation[]
@@ -915,7 +1029,7 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDoma
     const drawLayout = frame?.active && revealFromLayoutRef.current
       ? interpolateChartLayout(revealFromLayoutRef.current, args.layout, frame.progress) : args.layout
     presentedLayoutRef.current = drawLayout
-    const animatedMarkers = drawBaseChart(canvas, container, args.size, drawLayout, args.chartData, args.displayIndexes, args.xKey, args.lines, args.annotations, args.xLabel, args.xTickSuffix, args.yLabel, args.appearance, args.xValueFormatter, frame?.x, args.displayScale)
+    const animatedMarkers = drawBaseChart(canvas, container, args.size, drawLayout, args.chartData, args.displayIndexes, args.xKey, args.lines, args.annotations, args.xLabel, args.xTickSuffix, args.yLabel, args.appearance, args.xValueFormatter, frame?.x, args.displayScale, args.allVisiblePoints)
     // Publish the curve and its DOM markers together, using the same snapshot.
     // Keep nodes mounted for empty data so hiding also waits for the curve draw.
     for (const element of animatedMarkerElementsRef.current.values()) element.style.visibility = "hidden"
@@ -953,7 +1067,7 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDoma
       if (latestRevealX !== motion?.toX || !animate) revealFromLayoutRef.current = presentedLayoutRef.current ?? layout
       revealMotionRef.current = retargetCurveReveal(motion, latestRevealX, now, animate)
     }
-    baseDrawArgsRef.current = { size, layout, chartData, displayIndexes, xKey, lines, annotations, xLabel, xTickSuffix, yLabel, appearance: chartAppearance, xValueFormatter, displayScale }
+    baseDrawArgsRef.current = { size, layout, chartData, displayIndexes, allVisiblePoints: displayIndexes === visibleIndexes, xKey, lines: visibleLines, annotations, xLabel, xTickSuffix, yLabel, appearance: chartAppearance, xValueFormatter, displayScale }
     if (document.visibilityState === "hidden") {
       if (baseFrameRef.current !== null) {
         window.cancelAnimationFrame(baseFrameRef.current)
@@ -963,7 +1077,7 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDoma
     } else if (baseFrameRef.current === null) {
       baseFrameRef.current = window.requestAnimationFrame(flushBaseDraw)
     }
-  }, [annotations, appearanceVersion, displayScale, latestRevealX, chartAppearance, chartData, displayIndexes, layout, lines, size, xKey, xLabel, xTickSuffix, yLabel, flushBaseDraw, xValueFormatter])
+  }, [annotations, appearanceVersion, displayScale, latestRevealX, chartAppearance, chartData, displayIndexes, layout, size, visibleIndexes, visibleLines, xKey, xLabel, xTickSuffix, yLabel, flushBaseDraw, xValueFormatter])
 
   useLayoutEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -986,16 +1100,16 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDoma
     if (baseFrameRef.current !== null) window.cancelAnimationFrame(baseFrameRef.current)
   }, [])
 
-  const hoverRow = hover ? chartData.rowAt(hover.index) : undefined
+  const hoverRow = hover && visibleLines.length ? chartData.rowAt(hover.index) : undefined
 
   useEffect(() => {
     const canvas = hoverCanvasRef.current
     const container = containerRef.current
     if (!canvas || !container || size.width <= 0 || size.height <= 0) return
     if (!hoverRow && !hoverDrawnRef.current) return
-    drawHover(canvas, container, size, presentedLayoutRef.current ?? layout, hoverRow, xKey, lines)
+    drawHover(canvas, container, size, presentedLayoutRef.current ?? layout, hoverRow, xKey, visibleLines)
     hoverDrawnRef.current = Boolean(hoverRow)
-  }, [appearanceVersion, hoverRow, layout, lines, size, xKey])
+  }, [appearanceVersion, hoverRow, layout, size, visibleLines, xKey])
 
   const positionTooltip = useCallback((pointerX: number, pointerY: number) => {
     const tooltip = tooltipRef.current
@@ -1060,7 +1174,7 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDoma
         if (px < layout.left || px > layout.left + layout.plotWidth || py < layout.top || py > layout.top + layout.plotHeight) return
         let nearest: { rowIndex: number; seriesKey: string } | null = null
         let distance = 12 ** 2 // Click target radius in CSS pixels, not a data-matching tolerance.
-        for (const index of visibleIndexes) for (const line of lines) {
+        for (const index of visibleIndexes) for (const line of visibleLines) {
           if (!line.showPoints) continue
           const x = chartData.valueAt(index, xKey), y = chartData.valueAt(index, line.key)
           if (x === null || y === null) continue
@@ -1117,13 +1231,20 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, xDoma
           style={{ left: tooltipLeft, top: tooltipTop }}
         >
           <p className="mb-1.5 font-semibold">{xValueFormatter ? xValueFormatter(finiteValue(hoverRow[xKey]) ?? 0) : `${xKey}: ${tooltipNumber(finiteValue(hoverRow[xKey]) ?? 0)}`}</p>
-          {lines.map((line) => {
+          {visibleLines.map((line) => {
             const value = finiteValue(hoverRow[line.key])
-            return value === null ? null : <div className="flex items-center justify-between gap-5" key={line.key}><span className="flex items-center gap-2"><span className="size-2.5 rounded-full" style={{ backgroundColor: line.color }} />{line.label}</span><span className="font-semibold tabular-nums">{tooltipNumber(value)}</span></div>
+            if (value === null) return null
+            const difference = line.segmentDifferenceUnit ? previousDifference(chartData, hover.index, line, value) : null
+            return <div key={line.key}>
+              <div className="flex items-center justify-between gap-5"><span className="flex items-center gap-2"><span className="size-2.5 rounded-full" style={{ backgroundColor: line.color }} />{line.label}</span><span className="font-semibold tabular-nums">{tooltipNumber(value)}</span></div>
+              {difference !== null && <div className="flex items-center justify-between gap-5 text-muted-foreground">
+                <span>较前一点</span><span className="tabular-nums">{signedTooltipNumber(difference)} {line.segmentDifferenceUnit}</span>
+              </div>}
+            </div>
           })}
         </div>
       )}
-      <div className="sr-only">{lines.map((line) => line.label).join("、")}</div>
+      <div className="sr-only">{visibleLines.map((line) => line.label).join("、")}</div>
     </div>
   )
 }

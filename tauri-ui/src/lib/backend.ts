@@ -65,7 +65,7 @@ export interface DeviceSnapshot {
   coefficientLibrary?: PowerMeterCoefficientLibrary | null
   ch341?: Ch341State
   maximumCurrentA?: number | null
-  outputEnabled?: boolean
+  outputEnabled?: boolean | null
   activeCurrentA?: number | null
   inputVoltageV?: number | null
   outputVoltageV?: number | null
@@ -152,6 +152,7 @@ export interface AppConfiguration {
   xfrBaudRate: number
   xfrVoltageV: number
   tdkResource: string
+  tdkBaudRate: number
   setCurrentA: number
   tdkVoltageV: number
   powerMeterResource: string
@@ -348,6 +349,7 @@ export interface BackendSnapshot {
       stopping: boolean
     }
     capture?: {
+      source?: "supply" | "panel"
       state: "idle" | "waiting_stable" | "waiting_voltage" | "reading_voltage" | "validating" | "recorded" | "cancelled" | "failed"
       detail: string
       currentA: number | null

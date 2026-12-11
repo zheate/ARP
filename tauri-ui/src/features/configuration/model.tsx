@@ -20,6 +20,7 @@ export const emptyConfig: AppConfiguration = {
   xfrBaudRate: 9600,
   xfrVoltageV: 0,
   tdkResource: "",
+  tdkBaudRate: 115200,
   setCurrentA: 0,
   tdkVoltageV: 0,
   powerMeterResource: "",

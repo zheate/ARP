@@ -101,7 +101,8 @@ class SafetyRegressions(unittest.TestCase):
             self.assertTrue(acquired)
             if acquired:
                 self.station._supply_io_lock.release()
-        self.assertTrue(finished.wait(2))
+        # Zero, OFF and readback require two 1.1 s CH341 command intervals.
+        self.assertTrue(finished.wait(5))
         self.assertFalse(errors)
         self.assertFalse(self.controller.is_connected)
 

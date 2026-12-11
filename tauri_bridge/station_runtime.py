@@ -50,6 +50,7 @@ from combined_test.spectrum import (
 )
 from combined_test.spectrum_math import calculate_pib
 from combined_test.tdk_power_supply import (
+    TDK_BAUD_RATES,
     TdkLambdaPowerSupply,
     compensate_tdk_output_voltage,
 )
@@ -88,6 +89,8 @@ TDK_VOLTAGE_BURST_READ_COUNT = 5
 TDK_VOLTAGE_BURST_INTERVAL_S = 0.2
 OUTPUT_OFF_CURRENT_CONFIRM_TIMEOUT_S = 1.0
 OUTPUT_OFF_CURRENT_CONFIRM_INTERVAL_S = 0.05
+OUTPUT_OFF_CURRENT_TOLERANCE_A = 0.01
+LPOWER_OUTPUT_OFF_CURRENT_TOLERANCE_A = 0.1
 MANUAL_POWER_SUPPLY_REFRESH_INTERVAL_S = 1.0
 
 class StationRuntime(StationAutomaticMixin):
@@ -185,6 +188,7 @@ class StationRuntime(StationAutomaticMixin):
         self.pending_manual_stability_generation: int | None = None
         self.recorded_manual_stable_current_a: float | None = None
         self.recorded_manual_stability_generation: int | None = None
+        self._manual_stable_power_before_capture: tuple[float, float | None] | None = None
         self._manual_voltage_timer_generation = 0
         self.manual_current_request_a: float | None = None
         self.manual_power_stopping = False
@@ -211,6 +215,7 @@ class StationRuntime(StationAutomaticMixin):
         self.shutdown_confirmed = False
         self.shutdown_measured_current_a: float | None = None
         self._shutdown_measurement_candidate: float | None = None
+        self._shutdown_off_acknowledged = False
         self.shutdown_output_off_confirmed = False
         self.shutdown_reason = ""
         self.automatic_sample_path = ""
@@ -230,6 +235,7 @@ class StationRuntime(StationAutomaticMixin):
         self._automatic_retry_requested = False
         self._automatic_retry_reason = ""
         self._automatic_pause_holds_current = False
+        self._automatic_pause_lock = threading.RLock()
         self._automatic_pause_generation = 0
         self.automatic_pause_kind: str | None = None
         self.automatic_pause_started_at_utc: str | None = None
@@ -237,6 +243,7 @@ class StationRuntime(StationAutomaticMixin):
         self.automatic_pause_actions: tuple[str, ...] = ()
         self._emergency_ramp_thread: threading.Thread | None = None
         self._emergency_ramp_thread_lock = threading.Lock()
+        self._lpower_switching = False
         self._safe_ramp_lock = threading.RLock()
         self._supply_io_lock = threading.RLock()
         self._expected_spectrometer_stop = False
@@ -374,7 +381,7 @@ class StationRuntime(StationAutomaticMixin):
         else:
             time.sleep(remaining)
 
-    def _reserve_power_supply_command(self, *, wait: bool) -> None:
+    def _reserve_power_supply_command(self, *, wait: bool, stopping: bool = False) -> None:
         """Keep CH341 commands outside the controller's unsafe 1.1 s window."""
         if self.power_supply_kind != "ch341":
             return
@@ -382,7 +389,10 @@ class StationRuntime(StationAutomaticMixin):
         if remaining > 0.0:
             if not wait:
                 raise RuntimeError(f"电源命令过快，请等待 {remaining:.1f} 秒后重试")
-            self._wait_power_supply_command_interval(remaining)
+            if stopping:
+                time.sleep(remaining)
+            else:
+                self._wait_power_supply_command_interval(remaining)
         self._last_power_supply_command_at = time.monotonic()
 
     def _start_tdk_voltage_read_burst(self) -> None:
@@ -599,6 +609,7 @@ class StationRuntime(StationAutomaticMixin):
                 raise ValueError("请先断开电源，再切换控制器类型")
             if self.power_supply_controller is not None:
                 connection_keys = {
+                    "tdk": ("tdkResource", "tdkBaudRate"),
                     "ru": ("ruResource", "ruBaudRate", "ruAddress"),
                     "xfr": ("xfrResource", "xfrBaudRate"),
                 }.get(kind, ())
@@ -694,6 +705,8 @@ class StationRuntime(StationAutomaticMixin):
                 "dwellS": finite_number(point.get("dwellS", 0), "dwellS"),
             })
         candidate["customCurrentPoints"] = cleaned_points
+        if candidate["tdkBaudRate"] not in TDK_BAUD_RATES:
+            raise ValueError("TDK 波特率不在支持范围内")
         if candidate["ruBaudRate"] not in RU_BAUD_RATES:
             raise ValueError("RU 波特率不在手册支持范围内")
         if not 1 <= candidate["ruAddress"] <= 255:
@@ -715,7 +728,7 @@ class StationRuntime(StationAutomaticMixin):
                 elif kind == "ru":
                     supply = RuPowerSupply(resource, self.configuration["ruBaudRate"], self.configuration["ruAddress"])
                 else:
-                    supply = TdkLambdaPowerSupply(resource)
+                    supply = TdkLambdaPowerSupply(resource, baud_rate=self.configuration["tdkBaudRate"])
                 connected, detail = supply.connect_device(0)
                 if not connected:
                     raise RuntimeError(str(detail))
@@ -729,6 +742,7 @@ class StationRuntime(StationAutomaticMixin):
                     supply.disconnect_device()
                     self.power_supply_controller = None
                     raise
+                self._clear_shutdown_result()
                 self.notify("info", "电源连接", f"{kind.upper()} 电源已连接：{resource}")
                 return
 
@@ -793,7 +807,8 @@ class StationRuntime(StationAutomaticMixin):
             }
             self.power_supply_controller = controller
             self.power_supply_identity_error = ""
-            self.active_current_a = 0.0
+            self.active_current_a = None
+            self._clear_shutdown_result()
             self._last_power_supply_command_at = None
             self.notify("info", "电源连接", f"CH341 Device {target_index} 已连接")
 
@@ -821,37 +836,13 @@ class StationRuntime(StationAutomaticMixin):
                 self.power_supply_identity_error = ""
                 self._last_power_supply_command_at = None
                 self._manual_voltage_timer_generation += 1
-                if self.automatic.state == AutomaticTestState.COMPLETED:
-                    self._record_shutdown_result(
-                        confirmed=True,
-                        measured_current_a=None,
-                        output_off_confirmed=True,
-                        reason="电源控制器已安全断开",
-                    )
                 self.notify("info", "电源断开", "身份异常的 CH341 控制器已断开")
                 return
-            supply = self._require_power_supply()
             measured_current_a: float | None = None
-            if self.power_supply_kind == "ch341" and self.active_current_a and abs(self.active_current_a) > 0.01:
-                self.safe_ramp_down()
             if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS:
                 self.safe_ramp_down()
                 measured_current_a = self.latest_power_supply_output_current_a
             with self._supply_io_lock:
-                if self.power_supply_kind == "tdk":
-                    # The cached output flag starts false after connecting and
-                    # cannot prove the physical supply is off. Always send PC 0
-                    # and OUT 0 before releasing the serial session.
-                    supply.set_current(0.0)
-                    supply.set_output_enabled(False)
-                    measured_current_a = float(supply.read_output_current())
-                    self.latest_power_supply_output_current_a = measured_current_a
-                    if not math.isfinite(measured_current_a) or abs(measured_current_a) > 0.01:
-                        raise RuntimeError(
-                            f"安全断开已取消：无法确认电源输出电流归零（{measured_current_a:.3f} A）"
-                        )
-                    self.active_current_a = 0.0
-                    self.configuration["setCurrentA"] = 0.0
                 ControllerPowerSupply(self.power_supply_controller).disconnect()
             self.power_supply_controller = None
             self.connected_ch341_port = None
@@ -915,9 +906,13 @@ class StationRuntime(StationAutomaticMixin):
                     self.command_safety.check()
                     if current_a > 0:
                         self._require_output_safety()
+                    if self._lpower_switching:
+                        raise ValueError("模块正在切换输出")
                     if self.power_supply_kind == "ch341" and current_a > 20.0:
                         raise ValueError("CH341 最大电流不能超过 20 A")
                     supply = self._require_power_supply()
+                    if self.power_supply_kind == "ch341" and current_a > 0 and not supply.output_enabled:
+                        raise ValueError("请先开启 LPOWER 模块输出")
                     with self._supply_io_lock:
                         remaining = self._power_supply_command_delay()
                         ready = not wait_for_slot or remaining <= 0.0
@@ -946,6 +941,7 @@ class StationRuntime(StationAutomaticMixin):
                         self.configuration["setCurrentA"] = current_a
                         if self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}:
                             cancelled = self.manual_capture["state"] in {"waiting_stable", "waiting_voltage", "reading_voltage", "validating"}
+                            self._rollback_manual_stable_power()
                             self.pending_manual_stable_current_a = current_a
                             self.recorded_manual_stable_current_a = None
                             self.recorded_manual_stability_generation = None
@@ -998,30 +994,127 @@ class StationRuntime(StationAutomaticMixin):
         Retry only valid, finite residual readings. Never repeat device writes
         or hide communication failures while waiting for feedback to settle.
         """
+        ch341 = self.power_supply_kind == "ch341"
+        tolerance_a = LPOWER_OUTPUT_OFF_CURRENT_TOLERANCE_A if ch341 else OUTPUT_OFF_CURRENT_TOLERANCE_A
         deadline = time.monotonic() + OUTPUT_OFF_CURRENT_CONFIRM_TIMEOUT_S
         self._shutdown_measurement_candidate = None
         reads = 0
         while True:
+            self._reserve_power_supply_command(wait=True, stopping=True)
             measured_current_a = float(supply.read_output_current())
             reads += 1
             self._shutdown_measurement_candidate = measured_current_a
             self.latest_power_supply_output_current_a = measured_current_a
-            if math.isfinite(measured_current_a) and abs(measured_current_a) <= 0.01:
+            if not math.isfinite(measured_current_a):
+                raise RuntimeError(f"{failure_message}：{measured_current_a:.3f} A")
+            if abs(measured_current_a) <= tolerance_a:
                 if reads > 1:
-                    _LOGGER.info("输出关闭后电流已确认归零 | current_a=%.6f | reads=%d", measured_current_a, reads)
+                    _LOGGER.info("关机后电流回读符合阈值 | current_a=%.6f | reads=%d", measured_current_a, reads)
                 return measured_current_a
+            # The first CH341 read already consumes a 1.1 s command slot,
+            # longer than the serial timeout. Recheck once at the next slot.
+            if ch341:
+                if reads == 1:
+                    _LOGGER.warning("LPOWER 关机后首次回读超限，等待复读 | current_a=%.3f", measured_current_a)
+                    continue
+                raise RuntimeError(
+                    f"{failure_message}：{measured_current_a:.3f} A"
+                    f"（两次回读均超出 ±{tolerance_a:.3f} A）"
+                )
             remaining = deadline - time.monotonic()
-            if not math.isfinite(measured_current_a) or remaining <= 0:
+            if remaining <= 0:
                 raise RuntimeError(f"{failure_message}：{measured_current_a:.3f} A")
             time.sleep(min(OUTPUT_OFF_CURRENT_CONFIRM_INTERVAL_S, remaining))
 
+    def _switch_off_lpower(self, supply: ControllerPowerSupply) -> float:
+        """Caller owns the supply I/O lock. OFF must also work during a stop."""
+        self._shutdown_measurement_candidate = None
+        self._reserve_power_supply_command(wait=True, stopping=True)
+        # Never present pre-OFF samples as feedback from this command.
+        self.latest_power_supply_output_voltage_v = None
+        self.latest_power_supply_output_current_a = None
+        supply.set_output_enabled(False)
+        measured = self._wait_for_zero_output_current(supply)
+        self.active_current_a = 0.0
+        self.configuration["setCurrentA"] = 0.0
+        return measured
+
+    def _prepare_zero_output(self, supply: ControllerPowerSupply) -> None:
+        self._reserve_power_supply_command(wait=True)
+        self.command_safety.check()
+        supply.set_current(0.0)
+        self.active_current_a = 0.0
+        self.configuration["setCurrentA"] = 0.0
+        self._manual_voltage_timer_generation += 1
+        self._reserve_power_supply_command(wait=True)
+        measured = float(supply.read_output_current())
+        self.latest_power_supply_output_current_a = measured
+        if not math.isfinite(measured) or abs(measured) > 0.01:
+            raise RuntimeError(f"开启输出已取消：电源电流未归零，当前实测 {measured:.3f} A")
+
+    def _set_lpower_output(self, supply: ControllerPowerSupply, enabled: bool) -> None:
+        # Both module batches accept the same commands. Never infer their
+        # power-on default from the CH341 connection or from a zero reading.
+        if enabled:
+            try:
+                with self._supply_io_lock:
+                    self._reserve_power_supply_command(wait=True)
+                    self.command_safety.check()
+                    previously_enabled = supply.output_enabled
+                    supply.set_output_enabled(True)
+                    if previously_enabled is not True:
+                        self.active_current_a = None
+                    self.latest_power_supply_output_current_a = None
+                    self.latest_power_supply_output_voltage_v = None
+            except Exception as exc:
+                enable_error = exc
+            else:
+                self._clear_shutdown_result()
+                return
+        else:
+            enable_error = None
+
+        try:
+            with self._supply_io_lock:
+                measured = self._switch_off_lpower(supply)
+        except Exception as exc:
+            reason = f"模块关机未确认：{exc}"
+            if enable_error is not None:
+                reason = f"{enable_error}；{reason}"
+            self._record_shutdown_result(confirmed=False, measured_current_a=self._shutdown_measurement_candidate,
+                                         output_off_confirmed=False, reason=reason)
+            raise RuntimeError(reason) from exc
+        self._record_shutdown_result(
+            confirmed=True, measured_current_a=measured, output_off_confirmed=True,
+            reason=f"已发送关机命令，电流回读 {measured:.3f} A，符合 {LPOWER_OUTPUT_OFF_CURRENT_TOLERANCE_A:g} A 阈值",
+        )
+        if enable_error is not None:
+            raise enable_error
+
     def set_output(self, params: dict[str, Any]) -> None:
-        guard = (self.command_safety.command() if params.get("enabled", False) is not False
-                 else self.command_safety.stopping())
-        with guard, self._lock:
-            enabled = params.get("enabled")
-            if not isinstance(enabled, bool):
-                raise ValueError("enabled 必须是 JSON 布尔值")
+        enabled = params.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled 必须是 JSON 布尔值")
+        guard = self.command_safety.command() if enabled else self.command_safety.stopping()
+        with guard, self._safe_ramp_lock:
+            if self.power_supply_kind != "ch341":
+                self._set_serial_output(enabled)
+                return
+            with self._lock:
+                supply = self._require_power_supply()
+                if enabled:
+                    self.command_safety.check()
+                    self._require_output_safety()
+                self._invalidate_manual_power_capture("切换输出，未完成的测试点已取消")
+                self._lpower_switching = True
+            try:
+                self._set_lpower_output(supply, enabled)
+            finally:
+                with self._lock:
+                    self._lpower_switching = False
+
+    def _set_serial_output(self, enabled: bool) -> None:
+        with self._lock:
             supply = self._require_power_supply()
             measured_current_a: float | None = None
             self._tdk_voltage_burst_stop.set()
@@ -1029,20 +1122,8 @@ class StationRuntime(StationAutomaticMixin):
                 if enabled:
                     self.command_safety.check()
                     self._require_output_safety()
-                if enabled and self.power_supply_kind in SERIAL_SUPPLY_KINDS:
                     self._invalidate_manual_power_capture("开启输出前归零，未完成的测试点已取消")
-                    supply.set_current(0.0)
-                    self.active_current_a = 0.0
-                    self.configuration["setCurrentA"] = 0.0
-                    self._manual_voltage_timer_generation += 1
-                    measured_current_a = float(supply.read_output_current())
-                    self.latest_power_supply_output_current_a = measured_current_a
-                    if not math.isfinite(measured_current_a) or abs(measured_current_a) > 0.01:
-                        raise RuntimeError(
-                            "开启输出已取消：电源电流未归零，"
-                            f"当前实测 {measured_current_a:.3f} A"
-                        )
-                if enabled:
+                    self._prepare_zero_output(supply)
                     self.command_safety.check()
                     self._clear_shutdown_result()
                 try:
@@ -1088,6 +1169,8 @@ class StationRuntime(StationAutomaticMixin):
     def read_power_supply(self, params: dict[str, Any]) -> None:
         with self._lock:
             supply = self._require_power_supply()
+            if self._lpower_switching:
+                raise ValueError("模块正在切换输出")
             value_name = str(params.get("value", ""))
             readers: dict[str, tuple[Callable[[], float], str, str, str]] = {
                 "inputVoltage": (
@@ -1128,11 +1211,11 @@ class StationRuntime(StationAutomaticMixin):
                 raise RuntimeError(f"电源返回的{label}不是有效数值")
             setattr(self, cache_name, measured)
             self.notify("info", "电源读取", f"{label}：{measured:.2f} {unit}")
-        if value_name == "outputVoltage" and self.automatic.state in {
-            AutomaticTestState.IDLE,
-            AutomaticTestState.COMPLETED,
-        }:
-            self._record_manual_voltage_point(measured)
+            if value_name == "outputVoltage" and self.automatic.state in {
+                AutomaticTestState.IDLE,
+                AutomaticTestState.COMPLETED,
+            }:
+                self._record_manual_voltage_point(measured)
 
     def start_power_meter(self, *, stable_window_s: float | None = None) -> None:
         with self._lock:
@@ -1216,6 +1299,7 @@ class StationRuntime(StationAutomaticMixin):
             continuous = (
                 previous is not None
                 and previous.stable
+                and previous.connection_generation == reading.connection_generation
                 and previous.stability_generation == reading.stability_generation
                 and 0.0 < reading.elapsed_s - previous.elapsed_s <= gap_limit_s
                 and self.latest_power_received_monotonic_s is not None
@@ -1248,51 +1332,104 @@ class StationRuntime(StationAutomaticMixin):
                 AutomaticTestState.WAITING_STABLE,
                 AutomaticTestState.WAITING_VOLTAGE,
                 AutomaticTestState.SAVING_POINT,
+                AutomaticTestState.PAUSED,
             }
             current_a = float(self.active_current_a or 0.0)
-        if automatic_active and current_a > 0.0:
-            result = self.power_drop_protection.observe(reading.power_w, reading.elapsed_s)
-            if result.triggered and result.reference_power_w is not None:
-                drop_percent = result.drop_w / result.reference_power_w * 100.0
-                reason = (
-                    f"功率从 {result.reference_power_w:.6g} W 降至 {reading.power_w:.6g} W，"
-                    f"下降 {drop_percent:.1f}%"
-                )
-                self.automatic_terminal_reason = reason
-                self._automatic_stop.set()
-                self._automatic_resume.set()
-                self._start_emergency_ramp_down(reason)
-                self.notify(
-                    "error",
-                    "功率保护",
-                    f"检测到功率异常下降，正在立即安全下电：{reason}",
-                    code="power_protection",
-                )
-        elif self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}:
-            if reading.stable:
-                self._capture_manual_stable_point(reading)
-            else:
-                current_a = self.recorded_manual_stable_current_a
-                generation = self.recorded_manual_stability_generation
+            manual_mode = self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}
+            if manual_mode and not reading.stable:
+                manual_current_a = self.recorded_manual_stable_current_a
                 if (
-                    current_a is not None
-                    and current_a == self.active_current_a
-                    and generation == reading.stability_generation
-                    and current_a not in self.efficiency_points
+                    manual_current_a is not None
+                    and manual_current_a == current_a
+                    and self.recorded_manual_stability_generation == reading.stability_generation
+                    and manual_current_a not in self.efficiency_points
                 ):
                     self._manual_voltage_timer_generation += 1
+                    self._rollback_manual_stable_power()
                     self.recorded_manual_stable_current_a = None
                     self.recorded_manual_stability_generation = None
-                    self.pending_manual_stable_current_a = current_a
+                    self.pending_manual_stable_current_a = manual_current_a
                     self.pending_manual_stability_generation = (
                         self.power_meter_reader.reset_stability_window()
                         if self.power_meter_reader is not None
                         else None
                     )
-                    self._set_manual_capture("waiting_stable", "功率稳定中断，重新等待稳定", current_a)
+                    self._set_manual_capture("waiting_stable", "功率稳定中断，重新等待稳定", manual_current_a)
+            if (automatic_active and current_a > 0.0 and not self._automatic_stop.is_set()
+                    and self.command_safety.capture() >= 0):
+                result = self.power_drop_protection.observe(reading.power_w, reading.elapsed_s)
+                if result.triggered and result.reference_power_w is not None:
+                    drop_percent = result.drop_w / result.reference_power_w * 100.0
+                    reason = (
+                        f"功率从 {result.reference_power_w:.6g} W 降至 {reading.power_w:.6g} W，"
+                        f"下降 {drop_percent:.1f}%"
+                    )
+                    self.automatic_terminal_reason = reason
+                    self.request_emergency_stop(reason)
+                    self.notify(
+                        "error",
+                        "功率保护",
+                        f"检测到功率异常下降，正在立即安全下电：{reason}",
+                        code="power_protection",
+                    )
+        if manual_mode and reading.stable:
+            self._capture_manual_stable_point(reading)
+
+    def capture_panel_point(self, params: dict[str, Any]) -> None:
+        current_a = finite_number(params.get("currentA"), "面板电流")
+        voltage_v = params.get("voltageV")
+        if voltage_v is not None:
+            voltage_v = finite_number(voltage_v, "面板电压")
+        if current_a <= 0 or voltage_v == 0:
+            raise ValueError("面板电流必须大于零；面板电压可以留空，填写时必须大于零")
+        with self._lock:
+            if self.power_supply_controller is not None:
+                raise ValueError("请先断开软件连接的电源")
+            reader = self.power_meter_reader
+            if reader is None or not reader.is_ready or self._expected_power_meter_stop:
+                raise ValueError("请先开始功率采集")
+            if not str(self.configuration["sn"]).strip():
+                raise ValueError("请填写产品 SN")
+
+            # The operator confirms stability by clicking Record. Commit the
+            # latest live measurements under the station lock.
+            self.command_safety.check()
+            now = time.monotonic()
+            reading = self.latest_power
+            received_at = self.latest_power_received_monotonic_s
+            live_limit_s = max(1.0, float(self.configuration["powerMeterIntervalMs"]) * 3.0 / 1_000)
+            if (reading is None or not math.isfinite(reading.power_w)
+                    or received_at is None or not 0 <= now - received_at <= live_limit_s):
+                raise ValueError("暂无有效的实时功率读数，请检查功率计后重试")
+            frame = None
+            spectrometer = self.spectrometer_reader
+            if spectrometer is not None:
+                if not spectrometer.is_ready or self._expected_spectrometer_stop:
+                    raise ValueError("请等待光谱仪就绪")
+                frame = self.latest_spectrum
+                received_at = self.latest_spectrum_received_monotonic_s
+                interval_s = self.configuration["spectrometerIntervalMs"] / 1_000
+                exposure_us = frame.integration_time_us if frame is not None else None
+                exposure_s = (exposure_us or self.configuration["integrationTimeUs"]) / 1_000_000
+                live_limit_s = max(1.0, 3.0 * (interval_s + exposure_s))
+                if (frame is None or not frame.integration_ready or received_at is None
+                        or not 0 <= now - received_at <= live_limit_s):
+                    raise ValueError("暂无有效的实时光谱，请检查光谱仪后重试")
+            try:
+                self._queue_manual_point(
+                    current_a, reading.power_w, None, frame,
+                    voltage_v if voltage_v is not None else math.nan, math.nan,
+                )
+            except Exception as exc:
+                self._set_manual_capture("failed", f"测试点未暂存：{exc}", current_a, source="panel")
+                raise
 
     def _capture_manual_stable_point(self, reading: PowerMeterReading) -> None:
         with self._lock:
+            if self.latest_power is not reading or self.automatic.state not in {
+                AutomaticTestState.IDLE, AutomaticTestState.COMPLETED,
+            }:
+                return
             current_a = self.pending_manual_stable_current_a
             generation = self.pending_manual_stability_generation
             if current_a is None or current_a <= 0.0 or current_a != self.active_current_a:
@@ -1300,6 +1437,7 @@ class StationRuntime(StationAutomaticMixin):
             if generation is not None and reading.stability_generation != generation:
                 return
             power_w = self._stable_power_w(reading)
+            self._manual_stable_power_before_capture = (current_a, self.stable_power_points.get(current_a))
             self.stable_power_points[current_a] = power_w
             self.efficiency_points.pop(current_a, None)
             self.pending_manual_stable_current_a = None
@@ -1337,11 +1475,12 @@ class StationRuntime(StationAutomaticMixin):
                     self._reserve_power_supply_command(wait=True)
                     raw_voltage_v = float(self._require_power_supply().read_output_voltage())
                     self.latest_power_supply_output_voltage_v = raw_voltage_v
-                self._record_manual_voltage_point(raw_voltage_v)
+                self._record_manual_voltage_point(raw_voltage_v, timer_generation=timer_generation)
             except Exception as exc:
                 with self._lock:
                     if timer_generation != self._manual_voltage_timer_generation:
                         return
+                    self._rollback_manual_stable_power()
                     self._set_manual_capture("failed", f"测试点未暂存：{exc}", current_a)
                 self.notify("error", "手动效率记录", str(exc))
 
@@ -1351,9 +1490,11 @@ class StationRuntime(StationAutomaticMixin):
             daemon=True,
         ).start()
 
-    def _set_manual_capture(self, state: str, detail: str, current_a: float | None) -> None:
+    def _set_manual_capture(
+        self, state: str, detail: str, current_a: float | None, *, source: str = "supply",
+    ) -> None:
         with self._lock:
-            self.manual_capture = {"state": state, "detail": detail, "currentA": current_a}
+            self.manual_capture = {"state": state, "detail": detail, "currentA": current_a, "source": source}
             self._manual_voltage_due_at = None
 
     def _invalidate_manual_power_capture(self, reason: str = "功率采集已停止，未完成的测试点已取消") -> None:
@@ -1362,10 +1503,23 @@ class StationRuntime(StationAutomaticMixin):
             if self.manual_capture["state"] in {"waiting_stable", "waiting_voltage", "reading_voltage", "validating"}:
                 self._set_manual_capture("cancelled", reason, self.manual_capture["currentA"])
             self._manual_voltage_timer_generation += 1
+            self._rollback_manual_stable_power()
             self.pending_manual_stable_current_a = None
             self.pending_manual_stability_generation = None
             self.recorded_manual_stable_current_a = None
             self.recorded_manual_stability_generation = None
+
+    def _rollback_manual_stable_power(self) -> None:
+        """Restore the chart before an unfinished capture. The station lock is held."""
+        if self._manual_stable_power_before_capture is None:
+            return
+        current_a, previous_power_w = self._manual_stable_power_before_capture
+        self._manual_stable_power_before_capture = None
+        if previous_power_w is None:
+            self.stable_power_points.pop(current_a, None)
+        else:
+            self.stable_power_points[current_a] = previous_power_w
+        self.series_revisions["stable"] += 1
 
     def _ensure_manual_recording_session(self) -> None:
         tec_temperature = self.backend.tec.snapshot()["testTemperatureC"]
@@ -1400,10 +1554,12 @@ class StationRuntime(StationAutomaticMixin):
             devices=self._device_snapshots(),
         )
 
-    def _record_manual_voltage_point(self, raw_voltage_v: float) -> None:
+    def _record_manual_voltage_point(self, raw_voltage_v: float, *, timer_generation: int | None = None) -> None:
         # A power failure may arrive after the delayed voltage read began.
         # Validate and commit under the same lock as manual capture invalidation.
         with self._lock:
+            if timer_generation is not None and timer_generation != self._manual_voltage_timer_generation:
+                return
             reader = self.power_meter_reader
             received_at = self.latest_power_received_monotonic_s
             live_limit_s = max(1.0, float(self.configuration["powerMeterIntervalMs"]) * 3.0 / 1_000.0)
@@ -1415,7 +1571,7 @@ class StationRuntime(StationAutomaticMixin):
                 or time.monotonic() - received_at > live_limit_s
             ):
                 if self.recorded_manual_stable_current_a is not None:
-                    self._set_manual_capture("cancelled", "功率数据不可用或已过期，本次测试点已取消", self.recorded_manual_stable_current_a)
+                    self._invalidate_manual_power_capture("功率数据不可用或已过期，本次测试点已取消")
                 return
             self._record_manual_voltage_point_locked(raw_voltage_v)
 
@@ -1441,17 +1597,31 @@ class StationRuntime(StationAutomaticMixin):
         )
         if not math.isfinite(voltage_v) or voltage_v <= 0.0:
             raise RuntimeError("输出电压无效，未记录效率点")
-        self._set_manual_capture("validating", "正在校验光谱并暂存测试点", current_a)
-        frame = self.latest_spectrum
+        self._queue_manual_point(current_a, power_w, reading, self.latest_spectrum, voltage_v, raw_voltage_v)
+
+    def _queue_manual_point(
+        self, current_a: float, power_w: float, stable_reading: PowerMeterReading | None,
+        frame: SpectrumFrame | None, voltage_v: float, raw_voltage_v: float,
+    ) -> None:
+        source = "panel" if stable_reading is None else "supply"
+        self._set_manual_capture("validating", "正在校验光谱并暂存测试点", current_a, source=source)
         try:
             self._validate_automatic_spectrum(frame)
         except _AutomaticPointQualityError as exc:
-            self._set_manual_capture("failed", f"测试点未暂存：{exc}", current_a)
+            if source == "supply":
+                self._rollback_manual_stable_power()
+            self._set_manual_capture("failed", f"测试点未暂存：{exc}", current_a, source=source)
             self.notify("warning", "手动测试点未记录", str(exc))
             return
         efficiency = power_w / current_a / voltage_v
         stats = None if frame is None else frame.stats
         self._ensure_manual_recording_session()
+        stability = {} if stable_reading is None else {
+            "stable_span_w": stable_reading.stable_span_w,
+            "stable_window_s": stable_reading.stable_window_s,
+            "stability_percent": stable_reading.stability_percent,
+            "stability_limit_percent": float(self.configuration["stabilityLimitPercent"]),
+        }
         self.record_store.queue(
             ExcelTestRecord(
                 current_a=current_a,
@@ -1475,21 +1645,25 @@ class StationRuntime(StationAutomaticMixin):
                 intensity=[] if frame is None else list(frame.intensity),
                 smsr_db=math.nan if frame is None or frame.smsr is None else frame.smsr.smsr_db,
                 test_station=str(self.configuration["station"]),
+                current_source="面板手录" if source == "panel" else "",
             ),
-            actual_current_a=float(self.active_current_a or current_a),
+            actual_current_a=current_a,
             voltage_raw_v=raw_voltage_v,
-            stable_span_w=reading.stable_span_w,
-            stable_window_s=reading.stable_window_s,
-            stability_percent=reading.stability_percent,
-            stability_limit_percent=float(self.configuration["stabilityLimitPercent"]),
-            integration_time_us=int(self.configuration["integrationTimeUs"]),
+            integration_time_us=(frame.integration_time_us if frame and frame.integration_time_us
+                                 else int(self.configuration["integrationTimeUs"])),
+            **stability,
         )
         with self._lock:
             self.stable_power_points[current_a] = power_w
-            self.efficiency_points[current_a] = efficiency * 100.0
+            if source == "supply":
+                self._manual_stable_power_before_capture = None
+            if math.isfinite(efficiency):
+                self.efficiency_points[current_a] = efficiency * 100.0
+            else:
+                self.efficiency_points.pop(current_a, None)
             self.series_revisions["stable"] += 1
         self.export_status = "recording"
-        self._set_manual_capture("recorded", f"已暂存 {current_a:g} A 测试点，可保存", current_a)
+        self._set_manual_capture("recorded", f"已暂存 {current_a:g} A 测试点，可保存", current_a, source=source)
         self.notify("info", "手动测试点", f"已暂存 {current_a:g} A 测试点，可保存 Excel")
 
     def save_manual_records(self) -> dict[str, Any]:
@@ -1654,11 +1828,17 @@ class StationRuntime(StationAutomaticMixin):
             device_id_val = None if device_id in {None, ""} else int(device_id)
             if device_id_val is None:
                 raise ValueError("请先选择光谱仪设备")
+            # Automatic testing starts exposure adjustment after the test point's power is stable.
+            continuous_auto_integration = (
+                self.workflow_access.owner != "automatic"
+                and self.manual_controls_allowed()
+                and bool(self.configuration["autoIntegration"])
+            )
             settings = SpectrometerSettings(
                 integration_time_us=int(self.configuration["integrationTimeUs"]),
                 interval_ms=int(self.configuration["spectrometerIntervalMs"]),
                 device_id=device_id_val,
-                auto_integration_enabled=bool(self.configuration["autoIntegration"]),
+                auto_integration_enabled=continuous_auto_integration,
                 average_frames=int(self.configuration["spectrumAverageFrames"]),
                 pib_center_wavelength_nm=float(self.configuration.get("pibCenterWavelengthNm", 976.0)),
                 pib_half_range_nm=float(self.configuration.get("pibHalfRangeNm", 1.5)),
@@ -1722,8 +1902,9 @@ class StationRuntime(StationAutomaticMixin):
                 self.latest_wavelength_stable = False
                 self.latest_wavelength_span_nm = math.inf
             else:
+                captured_at = reading.captured_monotonic_s
                 wavelength_stability = self.wavelength_stability_detector.add_sample(
-                    time.monotonic(),
+                    captured_at if math.isfinite(captured_at) else time.monotonic(),
                     reading.centroid_nm,
                 )
                 self.latest_wavelength_stable = wavelength_stability.stable
@@ -1988,6 +2169,7 @@ class StationRuntime(StationAutomaticMixin):
         with self._lock:
             self.power_points.clear()
             self.stable_power_points.clear()
+            self._manual_stable_power_before_capture = None
             self.efficiency_points.clear()
             self.aging_power_points.clear()
             self.latest_spectrum = None

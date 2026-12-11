@@ -116,7 +116,7 @@ def _calculate_centroid_values(x_values: list[float], y_values: list[float]) -> 
             # The compiled scripts_runner implementation keeps the final
             # quiet-window sample, one position before the scan cursor.
             right_index = (
-                right_start + int(right_noisy[-1]) + move_length
+                min(len(y_values) - 1, right_start + int(right_noisy[-1]) + move_length)
                 if right_noisy.size
                 else peak_index + move_length
             )

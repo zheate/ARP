@@ -13,12 +13,26 @@ export function useConfigurationEditor(snapshot: BackendSnapshot | null, operati
   const store = storeRef.current
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const flight = useRef<Promise<void> | null>(null)
+  const observed = useRef<{ runtimeId?: string; tdkResource: string } | null>(null)
   const deletionAllowed = useRef(false)
   deletionAllowed.current = operational && Boolean(snapshot && ["idle", "completed"].includes(snapshot.automaticTest.state))
 
   useEffect(() => {
-    if (snapshot?.configuration) store.hydrate(snapshot.configuration)
-  }, [snapshot?.configuration, state.dirty, store])
+    const saved = snapshot?.configuration
+    if (!saved) return
+    const runtimeId = snapshot.backend.runtimeId
+    const previous = observed.current
+    const current = store.getSnapshot().value
+    observed.current = { runtimeId, tdkResource: saved.tdkResource }
+    // Discovery can finish before the next configuration acknowledgement is
+    // observed. Accept its port without replacing a different local edit.
+    if (previous && previous.runtimeId === runtimeId && saved.powerSupplyKind === "tdk"
+      && current.powerSupplyKind === "tdk" && current.tdkBaudRate === saved.tdkBaudRate
+      && previous.tdkResource === current.tdkResource && saved.tdkResource && saved.tdkResource !== current.tdkResource) {
+      store.mergeAuthoritative(value => ({ ...value, tdkResource: saved.tdkResource }))
+    }
+    store.hydrate(saved)
+  }, [snapshot?.backend.runtimeId, snapshot?.configuration, state.dirty, store])
 
   const saveConfiguration = useCallback((): Promise<void> => {
     if (flight.current) return flight.current

@@ -1,5 +1,6 @@
 import type { AppConfiguration } from "./backend"
 
+export const TDK_BAUD_RATES = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200]
 export const XFR_BAUD_RATES = [75, 150, 300, 600, 1200, 2400, 4800, 9600]
 export const XFR_MAX_VOLTAGE_V = 150
 

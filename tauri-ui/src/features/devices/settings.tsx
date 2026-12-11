@@ -13,12 +13,37 @@ import { BUILTIN_TEST_SCRIPT_OPTIONS, UpdateConfig, applyTestScript } from "@/fe
 import { NumberField, NumberInput, RunCommand, StatusDot, formatDuration, formatMeasurementAge, formatNumber, formatTrimmedNumber } from "@/features/shared/controls"
 import { type AppConfiguration, type BackendSnapshot, type DeviceSnapshot, type PowerMeterCoefficientLibrary, type PowerMeterCoefficientRevision } from "@/lib/backend"
 import { powerMeterCoefficientLibraryForResource, powerMeterIdentityForResource, powerMeterResourceValue } from "@/lib/power-meter-resource"
-import { serialPowerSupplies, serialPowerSupply, XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
+import { serialPowerSupplies, serialPowerSupply, TDK_BAUD_RATES, XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
 import { ChevronRight, Gauge, Play, Plus, Power, Radio, RotateCcw, Save, Settings, SlidersHorizontal, Square, Trash2, X, type LucideIcon } from "lucide-react"
 import { Tooltip } from "radix-ui"
 import { memo, useEffect, useRef, useState } from "react"
 
 export const I2C_CURRENT_LIMIT_A = 20
+
+export function LpowerOutputControls({ disabled, shutdownUnconfirmed, outputEnabled, onChange }: {
+  disabled: boolean
+  shutdownUnconfirmed: boolean
+  outputEnabled?: boolean | null
+  onChange: (enabled: boolean) => Promise<unknown>
+}) {
+  const [switching, setSwitching] = useState<boolean | null>(null)
+  const busy = useRef(false)
+  const switchOutput = async (enabled: boolean) => {
+    if (busy.current) return
+    busy.current = true
+    setSwitching(enabled)
+    try {
+      await onChange(enabled)
+    } finally {
+      busy.current = false
+      setSwitching(null)
+    }
+  }
+  return <>
+    <Button aria-busy={switching === true} disabled={disabled || switching !== null || outputEnabled === true || shutdownUnconfirmed} onClick={() => void switchOutput(true)} variant="outline">{switching === true ? "开启中…" : "开启输出"}</Button>
+    <Button aria-busy={switching === false} disabled={disabled || switching !== null || (outputEnabled === false && !shutdownUnconfirmed)} onClick={() => void switchOutput(false)} variant="destructive">{switching === false ? "关闭中…" : "关闭输出"}</Button>
+  </>
+}
 
 export const MAX_CUSTOM_CURRENT_POINTS = 50
 
@@ -95,7 +120,7 @@ export const DeviceCard = memo(function DeviceCard({ title, icon: Icon, device, 
     : device?.state === "connected" ? "在线"
     : device?.state === "connecting" ? "连接中"
     : device?.state === "error" ? "异常" : "未连接"
-  const activityLabel = device?.outputEnabled ? "输出中"
+  const activityLabel = device?.connected && device.outputEnabled === null ? "输出状态未确认" : device?.outputEnabled ? "输出中"
     : device?.running ? (title === "功率计" ? "测量中" : "采集中") : ""
   return <Tooltip.Provider delayDuration={250}>
     <Tooltip.Root>
@@ -247,16 +272,18 @@ export function TestScriptSettingsForm({ snapshot, config, update, active, pendi
   )
 }
 
-export function PowerSupplySettingsForm({ snapshot, config, update, active, pending, run, onScriptSelect, mode = "auto" }: {
+type PanelEntryMode = { checked: boolean; onChange: (checked: boolean) => void }
+
+export function PowerSupplySettingsForm({ snapshot, config, update, active, pending, run, onScriptSelect, mode = "auto", panelEntryMode }: {
   snapshot: BackendSnapshot | null; config: AppConfiguration; update: UpdateConfig; active: boolean; pending: boolean; run: RunCommand
-  onScriptSelect?: (id: string) => void; mode?: "auto" | "manual"
+  onScriptSelect?: (id: string) => void; mode?: "auto" | "manual"; panelEntryMode?: PanelEntryMode
 }) {
   const psu = snapshot?.devices.powerSupply
   const resources = psu?.resources ?? []
   const serialSupply = serialPowerSupply(config.powerSupplyKind)
   const ruSupply = config.powerSupplyKind === "ru"
   const xfrSupply = config.powerSupplyKind === "xfr"
-  const shutdownUnconfirmed = serialSupply?.confirmedShutdown && snapshot?.safety.shutdown.requested === true
+  const shutdownUnconfirmed = (!serialSupply || serialSupply.confirmedShutdown) && snapshot?.safety.shutdown.requested === true
     && !snapshot.safety.shutdown.confirmed
   const outputNeedsClosing = Boolean(psu?.outputEnabled || shutdownUnconfirmed)
   const serialLabel = xfrSupply ? "XFR 150-18" : serialSupply?.model
@@ -278,10 +305,17 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
               <option key={kind} value={kind} disabled={agingMode}>{supply.optionLabel}{agingMode ? "（AU 老化测试不可用）" : ""}</option>
             ))}
           </NativeSelect></Field>
+          {config.powerSupplyKind === "tdk" && (
+            <ControlGrid className="power-settings-value-grid">
+              <Field label="波特率"><NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={String(config.tdkBaudRate)} onChange={(value) => update("tdkBaudRate", Number(value))}>
+                {TDK_BAUD_RATES.map((baud) => <option key={baud} value={baud}>{baud}</option>)}
+              </NativeSelect></Field>
+            </ControlGrid>
+          )}
           {serialSupply ? <Field label={`${serialLabel} 串口`}>
             <ControlRow>
               <NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={selectedResource} onChange={(value) => update(resourceKey, value)}>
-                <option value="">请点击识别电源</option>
+                <option value="">{resources.length ? "请选择电源串口" : "请点击识别电源"}</option>
                 {selectedResource && !resources.includes(selectedResource) && <option value={selectedResource}>{selectedResource}</option>}
                 {resources.map((resource) => <option key={resource} value={resource}>{resource}</option>)}
               </NativeSelect>
@@ -365,10 +399,14 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
                   )
                 })()}
                 </div>
+                <ControlGrid className="power-settings-action-grid">
+                  <LpowerOutputControls disabled={!active || pending || !psu?.connected} outputEnabled={psu?.outputEnabled}
+                    shutdownUnconfirmed={Boolean(shutdownUnconfirmed)} onChange={(enabled) => run("powerSupply.setOutput", { enabled })} />
+                </ControlGrid>
                 <Field label="设定电流 (A)">
                   <ControlRow className="gap-2.5">
                     <NumberInput value={config.setCurrentA} onChange={(v) => update("setCurrentA", v)} max={currentInputMaximum(config, snapshot)} step="0.1" />
-                    <Button disabled={!active || pending || !psu?.connected} onClick={() => void run("powerSupply.setCurrent", { currentA: config.setCurrentA }, true)}><span className="device-settings-button__label">设置电流</span></Button>
+                    <Button disabled={!active || pending || !psu?.connected || !psu.outputEnabled || shutdownUnconfirmed} onClick={() => void run("powerSupply.setCurrent", { currentA: config.setCurrentA }, true)}><span className="device-settings-button__label">设置电流</span></Button>
                   </ControlRow>
                 </Field>
                 <ControlGrid className="power-settings-action-grid">
@@ -386,6 +424,16 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
           {mode === "manual" && !serialSupply && <p className="text-xs text-muted-foreground">
             回读：输入 {formatNumber(psu?.inputVoltageV, " V", 2)} · 输出 {formatNumber(psu?.outputVoltageV, " V", 2)} · 电流 {formatNumber(psu?.outputCurrentA, " A", 2)} · 温度 {formatNumber(psu?.temperatureC, " °C", 2)}
           </p>}
+          {mode === "manual" && !psu?.connected && panelEntryMode && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <label className="device-settings-checkbox">
+                <input type="checkbox" checked={panelEntryMode.checked} disabled={!active || pending}
+                  onChange={event => panelEntryMode.onChange(event.target.checked)} />
+                手动录入面板读数
+              </label>
+              <span className="text-xs text-muted-foreground">切换后立即生效</span>
+            </div>
+          )}
         </div>
       </section>
       {mode === "auto" && <TestScriptSettingsForm snapshot={snapshot} config={config} update={update} active={active} pending={pending} onScriptSelect={onScriptSelect} />}
@@ -876,8 +924,9 @@ export function SpectrometerSettingsForm({ snapshot, config, update, active, pen
   )
 }
 
-export function DeviceSettingsDialog({ kind, open, onClose, onSave, onScriptSelect, snapshot, config, update, active, pending, run, mode = "auto" }: {
+export function DeviceSettingsDialog({ kind, open, onClose, onSave, onScriptSelect, snapshot, config, update, active, pending, run, mode = "auto", panelEntryMode }: {
   kind: DeviceSettingsKind; open: boolean; onClose: () => void; onSave: () => Promise<void>; onScriptSelect?: (id: string) => void; snapshot: BackendSnapshot | null; config: AppConfiguration; update: UpdateConfig; active: boolean; pending: boolean; run: RunCommand; mode?: "auto" | "manual"
+  panelEntryMode?: PanelEntryMode
 }) {
   const [saving, setSaving] = useState(false)
   const commandLockRef = useRef(false)
@@ -951,7 +1000,7 @@ export function DeviceSettingsDialog({ kind, open, onClose, onSave, onScriptSele
             <button aria-label="关闭设置弹窗" className="device-settings-dialog__close" onClick={onClose} ref={closeButtonRef} type="button"><X className="size-[18px]" /></button>
           </div>
           <div className="device-settings-dialog__body" {...busyInteraction(() => commandLockRef.current || pending || saving || Boolean(snapshot?.devices[kind]?.detecting))}>
-            {kind === "powerSupply" && <PowerSupplySettingsForm active={active} config={config} mode={mode} onScriptSelect={onScriptSelect} pending={false} run={runDialogCommand} snapshot={snapshot} update={update} />}
+            {kind === "powerSupply" && <PowerSupplySettingsForm active={active} config={config} mode={mode} onScriptSelect={onScriptSelect} panelEntryMode={panelEntryMode} pending={false} run={runDialogCommand} snapshot={snapshot} update={update} />}
             {kind === "powerMeter" && <PowerMeterSettingsForm active={active} config={config} mode={mode} pending={false} run={runDialogCommand} snapshot={snapshot} update={update} />}
             {kind === "spectrometer" && <SpectrometerSettingsForm active={active} config={config} mode={mode} pending={false} run={runDialogCommand} snapshot={snapshot} update={update} />}
           </div>

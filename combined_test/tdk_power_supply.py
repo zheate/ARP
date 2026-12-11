@@ -18,9 +18,10 @@ from tools.visa_session import acquire_visa_resource_manager, release_visa_resou
 
 
 TDK_DEFAULT_TIMEOUT_MS = 1000
-# The installed TDK supply is configured for 115200 baud. Keep this explicit:
-# PyVISA's 9600-baud ASRL default opens COM4 but receives no device response.
+# Retain 115200 for configurations saved before baud selection was added.
+# Legacy Genesys models such as GEN80-42 use lower rates, typically 9600.
 TDK_DEFAULT_BAUD_RATE = 115200
+TDK_BAUD_RATES = (1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200)
 TDK_DEFAULT_ADDRESS = 6
 TDK_COMMAND_RESPONSE_DELAY_S = 0.05
 TDK_PROBE_TIMEOUT_MS = 300
@@ -87,6 +88,7 @@ def _parse_numeric_response(command: str, response: str) -> float:
 def probe_tdk_serial_resource(
     resource: str,
     *,
+    baud_rate: int = TDK_DEFAULT_BAUD_RATE,
     timeout_ms: int = TDK_PROBE_TIMEOUT_MS,
     address: int = TDK_DEFAULT_ADDRESS,
     resource_manager_factory: Callable[[], Any] | None = None,
@@ -105,7 +107,7 @@ def probe_tdk_serial_resource(
         instrument.timeout = int(timeout_ms)
         instrument.read_termination = "\r"
         instrument.write_termination = "\r"
-        instrument.baud_rate = TDK_DEFAULT_BAUD_RATE
+        instrument.baud_rate = int(baud_rate)
 
         instrument.write(f"ADR {int(address)}")
         time.sleep(TDK_COMMAND_RESPONSE_DELAY_S)

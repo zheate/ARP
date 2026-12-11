@@ -20,7 +20,10 @@ from typing import Any
 
 from openpyxl import load_workbook
 
-from .shipping_report import REPORT_WORKBOOK_SCHEMA_VERSION, _parse_session_information, _result_column_key
+from .shipping_report import (
+    REPORT_WORKBOOK_SCHEMA_VERSION, _parse_session_information, _result_column_key,
+    has_percent_header, workbook_ratio,
+)
 from .xlsx_reader import iter_browser_rows
 
 MAX_DIRECTORIES = 4
@@ -215,24 +218,22 @@ def _read_workbook(path: Path, version: str, modified: float, include_spectra: b
         }
 
         points = []
-        for row_index, row in enumerate(
-            iter_browser_rows(
-                sheet,
-                min_row=header_row + 1,
-                max_col=max_col_to_read,
-            ),
-            header_row + 1,
-        ):
+        # Only ambiguous percent-labelled imports need cell format metadata.
+        styled = schema != REPORT_WORKBOOK_SCHEMA_VERSION and any(has_percent_header(headers[col]) for key, col in columns.items()
+                     if key in {"efficiency", "pib"})
+        bounds = dict(min_row=header_row + 1, max_col=max_col_to_read)
+        rows = sheet.iter_rows(**bounds) if styled else iter_browser_rows(sheet, **bounds)
+        for row_index, cells in enumerate(rows, header_row + 1):
+            row = tuple(cell.value for cell in cells) if styled else cells
             current = _number(row[columns["current"]]) if columns["current"] < len(row) else None
             if current is not None:
                 point: dict[str, Any] = {"rowId": row_index, "currentA": current}
                 for column_key, field in _FIELDS.items():
                     col = columns.get(column_key)
                     value = None if col is None or col >= len(row) else _number(row[col])
-                    # Native exports store ratios, like shipping_report. Explicit
-                    # percent headers in imported workbooks already contain percent.
-                    if column_key in {"efficiency", "pib"} and value is not None and "%" not in str(headers[col]):
-                        value *= 100
+                    if column_key in {"efficiency", "pib"} and value is not None:
+                        fmt = cells[col].number_format if styled else None
+                        value = workbook_ratio(value, headers[col], fmt, schema) * 100.0
                     point[field] = value
                 points.append(point)
 

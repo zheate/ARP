@@ -104,6 +104,7 @@ def _run_headless_backend() -> int:
     )
     writer_thread.start()
     regular_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bridge-command")
+    snapshot_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bridge-snapshot")
     safety_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="safety-command")
     file_executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="report-task")
 
@@ -136,6 +137,8 @@ def _run_headless_backend() -> int:
             method = _request_method(line)
             if method in SAFETY_TASK_METHODS:
                 submit_request(safety_executor, line, queued_at)
+            elif method == "app.snapshot":
+                submit_request(snapshot_executor, line, queued_at)
             elif method in BACKGROUND_FILE_TASK_METHODS:
                 submit_request(file_executor, line, queued_at, file_task=True)
             else:
@@ -144,8 +147,10 @@ def _run_headless_backend() -> int:
         pass
     finally:
         safety_executor.shutdown(wait=True, cancel_futures=False)
+        snapshot_executor.shutdown(wait=True, cancel_futures=False)
         regular_executor.shutdown(wait=True, cancel_futures=False)
         file_executor.shutdown(wait=False, cancel_futures=True)
+        backend.export_worker.graceful_stop()
         writer_queue.put(None)
         writer_thread.join(timeout=2.0)
     return 0

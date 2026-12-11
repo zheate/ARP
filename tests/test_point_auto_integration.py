@@ -4,6 +4,7 @@ import math
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -270,6 +271,38 @@ class PointAutoIntegrationWorkflowTests(unittest.TestCase):
             station.latest_spectrum = frame
             result = station._fresh_automatic_measurement(stability_generation=7, spectrum_revision=11, use_spectrometer=True)
             self.assertEqual(result is not None, accepted)
+
+    def test_fresh_measurement_uses_the_spectrum_state_at_lock_release(self):
+        station = self.station
+        station.configuration["autoIntegration"] = True
+        station.latest_power = PowerMeterReading(1, 2, True, 0, 5, 2, stability_generation=7)
+        frame = SpectrumFrame([975, 976, 977], [0, 85, 0], None, acquisition_generation=2)
+        lock = station._lock
+
+        @contextmanager
+        def publish_next_frame_after_snapshot(generation, wavelength_stable):
+            with lock:
+                yield
+            with lock:
+                station.latest_spectrum = replace(frame, acquisition_generation=generation)
+                station.spectrum_revision = 13
+                station.latest_wavelength_stable = wavelength_stable
+                station._automatic_spectrum_generation = generation
+
+        for before, after, accepted in (
+            ((2, False), (2, True), False),
+            ((1, True), (2, True), False),
+            ((2, True), (3, False), True),
+        ):
+            with self.subTest(before=before, after=after):
+                station.latest_spectrum = frame
+                station.spectrum_revision = 12
+                station._automatic_spectrum_generation, station.latest_wavelength_stable = before
+                with patch.object(station, "_lock", publish_next_frame_after_snapshot(*after)):
+                    result = station._fresh_automatic_measurement(
+                        stability_generation=7, spectrum_revision=11, use_spectrometer=True,
+                    )
+                self.assertEqual(result, (station.latest_power, frame) if accepted else None)
 
     def test_calibration_saturation_is_not_mistaken_for_a_fixed_point_failure(self):
         station = self.station

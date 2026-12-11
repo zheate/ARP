@@ -33,6 +33,8 @@ class ExportQueueWorker:
         self._queue: queue.Queue[ExportTask | None] = queue.Queue(maxsize=32)
         self._thread: threading.Thread | None = None
         self._state_lock = threading.Lock()
+        self._idle = threading.Condition(self._state_lock)
+        self._outstanding = 0
         self._accepting = False
         self._sentinel_enqueued = False
 
@@ -54,9 +56,15 @@ class ExportQueueWorker:
                 return False
             try:
                 self._queue.put_nowait(task)
+                self._outstanding += 1
                 return True
             except queue.Full:
                 return False
+
+    def drain(self, timeout_s: float = 30.0) -> bool:
+        """Wait for writers and callbacks without closing a cancellable window."""
+        with self._idle:
+            return self._idle.wait_for(lambda: self._outstanding == 0, timeout_s)
 
     def graceful_stop(self, timeout_s: float = 30.0) -> bool:
         """Stop accepting work, drain accepted tasks, and then stop the worker."""
@@ -110,3 +118,6 @@ class ExportQueueWorker:
                     except Exception:
                         _LOGGER.exception("Excel 导出回调失败")
                 self._queue.task_done()
+                with self._idle:
+                    self._outstanding -= 1
+                    self._idle.notify_all()

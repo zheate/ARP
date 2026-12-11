@@ -1,4 +1,5 @@
 import { CanvasLineChart, type CanvasChartAnnotation, type CanvasChartAnnotationLegendItem, type CanvasChartLine, type CanvasColumnarData } from "@/components/canvas-line-chart"
+import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { sameNumberArray, sameRows } from "@/features/shared/snapshot-equality"
 import { useAppearance } from "@/hooks/use-appearance"
@@ -6,7 +7,7 @@ import { type CurveLineStyle, type LatestPointMarkerStyle } from "@/lib/appearan
 import { type BackendSnapshot } from "@/lib/backend"
 import { formatElapsedMinutesSeconds } from "@/lib/elapsed-time"
 import { spectrumPeakAnnotations, spectrumPeakLegend } from "@/lib/spectrum-annotations"
-import { memo, type ReactNode, useMemo, useRef } from "react"
+import { memo, type ReactNode, useMemo, useRef, useState } from "react"
 
 const EMPTY_CHART_ROWS: Array<Record<string, number | null>> = []
 const EMPTY_SPECTRUM = { wavelengthNm: [], intensity: [] }
@@ -98,12 +99,19 @@ export function stabilizeSpectrumYAxis(
     : { ...current, compactFrameCount }
 }
 
-export function ChartLegend({ lines, stacked = false }: { lines: CanvasChartLine[]; stacked?: boolean }) {
+export function ChartLegend({ lines, stacked = false, toggleableKeys, hiddenKeys, onToggle }: {
+  lines: CanvasChartLine[]
+  stacked?: boolean
+  toggleableKeys?: ReadonlySet<string>
+  hiddenKeys?: ReadonlySet<string>
+  onToggle?: (key: string) => void
+}) {
   return (
-    <div aria-label="图例" className={`flex min-w-0 gap-x-4 gap-y-1 text-sm text-muted-foreground ${stacked ? "flex-col items-start" : "flex-wrap items-center"}`}>
-      {lines.filter((line) => !line.hideLegend).map((line) => (
-        <span className="flex items-center gap-1.5 whitespace-nowrap" key={line.key}>
-          <svg aria-hidden="true" className="h-3.5 w-7 overflow-visible" viewBox="0 0 28 14">
+    <div aria-label="图例" role="group" className={`flex min-w-0 gap-x-4 text-sm text-muted-foreground ${stacked ? "flex-col items-start" : "flex-wrap items-center gap-y-1"}`}>
+      {lines.filter((line) => !line.hideLegend).map((line) => {
+        const shown = !hiddenKeys?.has(line.key)
+        const content = <>
+          <svg aria-hidden="true" className="size-auto h-3.5 w-7 overflow-visible" viewBox="0 0 28 14">
             <line stroke={line.color} strokeDasharray={line.dash?.join(" ")} strokeLinecap="round" strokeWidth="2" x1="1" x2="27" y1="7" y2="7" />
             {line.showPoints && (line.pointShape === "triangle" ? (
               <path
@@ -125,13 +133,19 @@ export function ChartLegend({ lines, stacked = false }: { lines: CanvasChartLine
             ))}
           </svg>
           <span>{line.label}</span>
-        </span>
-      ))}
+        </>
+        return toggleableKeys?.has(line.key) && onToggle ? (
+          <Button aria-pressed={shown} className={`pointer-events-auto justify-start gap-1.5 px-1.5 text-sm font-normal text-muted-foreground ${shown ? "" : "line-through [&_svg]:opacity-50"}`}
+            key={line.key} onClick={() => onToggle(line.key)} size="xs" type="button" variant="ghost">{content}</Button>
+        ) : (
+          <span className={`flex items-center gap-1.5 whitespace-nowrap ${toggleableKeys ? "px-1.5 py-0.5" : ""}`} key={line.key}>{content}</span>
+        )
+      })}
     </div>
   )
 }
 
-export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMPTY_CHART_ROWS, columns, xKey, lines, empty = "暂无实时数据", heightClassName, annotations, annotationLegend, stretch = false, compactHeader = false, hideHeader = false, insetLegend = false, sidebar, headerTrailing, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, preserveAllPoints = false, displayScale, xLabel, xTickSuffix, xValueFormatter, yLabel }: {
+export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMPTY_CHART_ROWS, columns, xKey, lines, empty = "暂无实时数据", heightClassName, annotations, annotationLegend, stretch = false, compactHeader = false, hideHeader = false, insetLegend = false, toggleableLegendKeys, sidebar, headerTrailing, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, preserveAllPoints = false, displayScale, xLabel, xTickSuffix, xValueFormatter, yLabel }: {
   title: string
   subtitle?: string
   data?: Array<Record<string, number | null>>
@@ -146,6 +160,7 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
   compactHeader?: boolean
   hideHeader?: boolean
   insetLegend?: boolean
+  toggleableLegendKeys?: ReadonlySet<string>
   sidebar?: ReactNode
   headerTrailing?: ReactNode
   xDomain?: [number, number]
@@ -160,6 +175,13 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
   xValueFormatter?: (value: number) => string
   yLabel?: string
 }) {
+  const [hiddenKeys, setHiddenKeys] = useState<ReadonlySet<string>>(() => new Set())
+  const toggleLine = (key: string) => setHiddenKeys((previous) => {
+    const next = new Set(previous)
+    if (next.has(key)) next.delete(key)
+    else next.add(key)
+    return next
+  })
   const dataLength = columns
     ? Math.min(...Object.values(columns).map((values) => values.length))
     : data.length
@@ -175,11 +197,11 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
         {dataLength === 0 ? (
           <div className="grid h-full min-h-[120px] place-items-center rounded-lg bg-background/30 px-4 text-center text-base text-muted-foreground/70">{empty}</div>
         ) : (
-          <CanvasLineChart displayScale={displayScale} annotationLegend={annotationLegend} annotations={annotations} ariaLabel={`${title}曲线`} columns={columns} data={data} lines={lines} preserveAllPoints={preserveAllPoints} rightYDomain={rightYDomain} tightInsets={hideHeader && !sidebar} xDomain={xDomain} xKey={xKey} xLabel={xLabel} xTickSuffix={xTickSuffix} xValueFormatter={xValueFormatter} xTicks={xTicks} yDomain={yDomain} yLabel={yLabel} yMinimumLimit={yMinimumLimit} />
+          <CanvasLineChart displayScale={displayScale} annotationLegend={annotationLegend} annotations={annotations} ariaLabel={`${title}曲线`} hiddenLineKeys={hiddenKeys} columns={columns} data={data} lines={lines} preserveAllPoints={preserveAllPoints} rightYDomain={rightYDomain} tightInsets={hideHeader && !sidebar} xDomain={xDomain} xKey={xKey} xLabel={xLabel} xTickSuffix={xTickSuffix} xValueFormatter={xValueFormatter} xTicks={xTicks} yDomain={yDomain} yLabel={yLabel} yMinimumLimit={yMinimumLimit} />
         )}
         {insetLegend && dataLength > 0 && (
           <div className={`chart-inset-legend pointer-events-none absolute isolate top-0 z-[1] px-3 py-2 ${hideHeader ? "left-[70px]" : "left-[88px]"}`}>
-            <ChartLegend lines={lines} stacked />
+            <ChartLegend hiddenKeys={hiddenKeys} lines={lines} onToggle={toggleLine} stacked toggleableKeys={toggleableLegendKeys} />
           </div>
         )}
       </CardContent>
@@ -211,6 +233,8 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
         && line.lineWidth === other.lineWidth
         && line.interpolation === other.interpolation
         && line.hideLegend === other.hideLegend
+        && line.segmentDifferenceUnit === other.segmentDifferenceUnit
+        && line.pointValueUnit === other.pointValueUnit
         && line.trail === other.trail
         && line.animateLatestPoint === other.animateLatestPoint
         && sameNumberArray(line.dash, other.dash)
@@ -241,6 +265,7 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
     && previous.compactHeader === next.compactHeader
     && previous.hideHeader === next.hideHeader
     && previous.insetLegend === next.insetLegend
+    && previous.toggleableLegendKeys === next.toggleableLegendKeys
     && previous.sidebar === next.sidebar
     && previous.headerTrailing === next.headerTrailing
     && previous.preserveAllPoints === next.preserveAllPoints
@@ -357,9 +382,11 @@ export const AgingPowerChart = memo(function AgingPowerChart({ snapshot, smoothi
   && sameRows(previous.snapshot?.measurements?.agingPower, next.snapshot?.measurements?.agingPower, ["elapsedMinutes", "powerW"]))
 
 export const powerEfficiencyLines: CanvasChartLine[] = [
-  { key: "powerW", label: "功率 (W)", color: PLM_CHART_SERIES.accent, axisColor: PLM_CHART_SERIES.accent, showPoints: true, pointShape: "circle", pointStyle: "hollow", pointSize: 8, lineWidth: 2.4, connectNulls: true },
-  { key: "efficiencyPercent", label: "效率 (%)", color: PLM_CHART_SERIES.efficiency, axisColor: PLM_CHART_SERIES.efficiency, yAxisId: "right", showPoints: true, pointShape: "circle", pointStyle: "hollow", pointSize: 8, lineWidth: 2.4, connectNulls: true },
+  { key: "powerW", label: "功率 (W)", color: PLM_CHART_SERIES.accent, axisColor: PLM_CHART_SERIES.accent, showPoints: true, pointShape: "circle", pointStyle: "hollow", pointSize: 8, lineWidth: 2.4, connectNulls: true, segmentDifferenceUnit: "W" },
+  { key: "efficiencyPercent", label: "效率 (%)", color: PLM_CHART_SERIES.efficiency, axisColor: PLM_CHART_SERIES.efficiency, yAxisId: "right", showPoints: true, pointShape: "circle", pointStyle: "hollow", pointSize: 8, lineWidth: 2.4, connectNulls: true, pointValueUnit: "%" },
 ]
+
+const POWER_EFFICIENCY_LEGEND_KEYS = new Set(powerEfficiencyLines.map((line) => line.key))
 
 export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ snapshot, smoothing = true, stretch = false, heightClassName }: { snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; heightClassName?: string }) {
   const stableData = (snapshot?.measurements?.stable ?? []) as Array<Record<string, number | null>>
@@ -415,6 +442,7 @@ export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ snapsho
       empty="完成稳定测试点后显示功率 / 效率"
       hideHeader
       insetLegend
+      toggleableLegendKeys={POWER_EFFICIENCY_LEGEND_KEYS}
       lines={lines}
       stretch={stretch}
       heightClassName={heightClassName}

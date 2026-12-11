@@ -40,7 +40,7 @@ const stability: NonNullable<Automatic["stability"]> = {
 test("confirmation starts only after stability and completes after five seconds", () => {
   const pending = automaticStabilityPresentation(auto({ state: "waiting_stable", stability }))
   assert.equal(pending.label, "判稳中")
-  assert.equal(pending.time, "0.0 / 5.0 秒")
+  assert.equal(pending.time, "3.3 / 5.0 秒")
   assert.match(pending.detail, /判稳后连续保持 5 秒/)
   const holding = automaticStabilityPresentation(auto({ state: "waiting_voltage", stability: { ...stability, powerStable: true, holdElapsedS: 2.3 } }))
   assert.equal(holding.label, "保持中")
@@ -53,6 +53,12 @@ test("confirmation starts only after stability and completes after five seconds"
 test("zero confirmation reads directly while preserving freshness, wavelength and explicit dwell states", () => {
   const immediate = { ...stability, powerStable: true, holdRequiredS: 0, holdElapsedS: 0 }
   const snapshot = auto({ state: "waiting_voltage", stability: immediate })
+  const waiting = { ...immediate, powerStable: false }
+  for (const [metrics, label] of [[{}, "判稳中"], [{ percent: 1 }, "波动超限"], [{ driftExceeded: true }, "功率漂移"]] as const) {
+    const stage = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: { ...waiting, ...metrics } }))
+    assert.equal(stage.label, label)
+    assert.equal(stage.time, "3.3 / 5.0 秒")
+  }
   const ready = automaticStabilityPresentation(snapshot)
   assert.equal(ready.label, "已稳定")
   assert.equal(ready.time, "—")
@@ -71,7 +77,7 @@ test("new points, lost stability and stale readings clear the confirmation clock
   assert.equal(stale.time, "0.0 / 5.0 秒")
   assert.equal(stale.label, "等待采样")
   const excursion = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: { ...held, powerStable: false, spanW: 0.11, percent: 0.3 } }))
-  assert.equal(excursion.time, "0.0 / 5.0 秒")
+  assert.equal(excursion.time, "3.3 / 5.0 秒")
   assert.equal(excursion.label, "波动超限")
   assert.equal(automaticStabilityPresentation(auto({ state: "idle", stability })).time, "—")
 })
@@ -110,7 +116,7 @@ test("all meters report relative deviation and drift with no absolute floor", ()
   assert.match(gathering.detail, /漂移/)
   const drifting = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: { ...noisy, driftW: 0.15, driftExceeded: true } }))
   assert.equal(drifting.label, "功率漂移")
-  assert.equal(drifting.time, "0.0 / 5.0 秒")
+  assert.equal(drifting.time, "3.3 / 5.0 秒")
   const accepted = automaticStabilityPresentation(auto({ state: "waiting_voltage", stability: { ...noisy, powerStable: true } }))
   assert.equal(accepted.label, "保持中")
 })

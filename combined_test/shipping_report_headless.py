@@ -23,6 +23,7 @@ from matplotlib.ticker import FixedLocator
 from PIL import Image
 
 from .shipping_report import (
+    DEFAULT_POLE_SELECTED_FIELD_KEYS,
     SelectedReportField,
     ShippingReportLanguage,
     ShippingReportType,
@@ -50,9 +51,16 @@ TITLE_TOP_MM = 32.5
 SERIAL_NUMBER_TOP_MM = 44.5
 TITLE_DIVIDER_Y_MM = 55.0
 POLE_SUMMARY_TOP_MM = 62.0
+POLE_SUMMARY_TITLE_HEIGHT_MM = 8.0
+POLE_SUMMARY_TITLE_GAP_MM = 3.0
+POLE_SUMMARY_HEADER_HEIGHT_MM = 7.2
+POLE_SUMMARY_ROW_HEIGHT_MM = 7.4
 POLE_TABLE_VALUE_FONT_SIZE = 10.7
+DETAIL_TABLE_TOP_OFFSET_MM = 9.0
+DETAIL_TABLE_ROW_HEIGHT_MM = 6.0
 DETAIL_TABLE_VALUE_FONT_SIZE = POLE_TABLE_VALUE_FONT_SIZE
 SPECTRUM_LEGEND_SINGLE_COLUMN_LIMIT = 10
+POLE_SUMMARY_ROW_ORDER = {key: index for index, key in enumerate(DEFAULT_POLE_SELECTED_FIELD_KEYS)}
 
 
 def _spectrum_legend_column_count(series_count: int) -> int:
@@ -468,27 +476,40 @@ class _HeadlessShippingReportRenderer:
 
     def _render_pole_report(self) -> None:
         fields = self._selected_fields(self._definitions(ShippingReportType.POLE))
+        fields.sort(key=lambda item: POLE_SUMMARY_ROW_ORDER.get(item[0].key, len(POLE_SUMMARY_ROW_ORDER)))
         remaining = list(self.inspection.points)
         figure = self._new_page()
+        content_bottom = FOOTER_TOP_MM - 5.0
+        summary_overhead = POLE_SUMMARY_TITLE_HEIGHT_MM + POLE_SUMMARY_TITLE_GAP_MM + POLE_SUMMARY_HEADER_HEIGHT_MM
+        summary_capacity = int((content_bottom - POLE_SUMMARY_TOP_MM - summary_overhead) / POLE_SUMMARY_ROW_HEIGHT_MM)
+        while len(fields) > summary_capacity:
+            self._draw_pole_summary(figure, POLE_SUMMARY_TOP_MM, fields[:summary_capacity])
+            fields = fields[summary_capacity:]
+            figure = self._new_page()
         summary_height = self._draw_pole_summary(figure, POLE_SUMMARY_TOP_MM, fields)
         chart_top = POLE_SUMMARY_TOP_MM + summary_height + 6.0
         chart_height = 54.0
+        one_detail_row_height = DETAIL_TABLE_TOP_OFFSET_MM + 2 * DETAIL_TABLE_ROW_HEIGHT_MM
+        if chart_top + chart_height + one_detail_row_height > content_bottom:
+            figure = self._new_page()
+            chart_top = POLE_SUMMARY_TOP_MM
         self._draw_power_efficiency_chart(figure, 31.0, chart_top, 148.0, chart_height)
         table_top = chart_top + chart_height
-        room_rows = max(1, min(12, int((FOOTER_TOP_MM - table_top - 5.0) / 6.0) - 1))
+        room_rows = min(12, int((content_bottom - table_top - DETAIL_TABLE_TOP_OFFSET_MM) / DETAIL_TABLE_ROW_HEIGHT_MM) - 1)
         self._draw_detail_table(figure, table_top, remaining[:room_rows])
         remaining = remaining[room_rows:]
+        continued_table_top = 74.0
+        continued_capacity = int((content_bottom - continued_table_top - DETAIL_TABLE_TOP_OFFSET_MM) / DETAIL_TABLE_ROW_HEIGHT_MM) - 1
         while remaining:
             figure = self._new_page(self._localized("Detailed Measurement Data (Continued)", "详细测量数据（续）"))
-            capacity = max(1, int((FOOTER_TOP_MM - 76.0) / 6.0) - 1)
-            self._draw_detail_table(figure, 74.0, remaining[:capacity])
-            remaining = remaining[capacity:]
+            self._draw_detail_table(figure, continued_table_top, remaining[:continued_capacity])
+            remaining = remaining[continued_capacity:]
 
     def _draw_pole_summary(self, figure: Figure, top: float, fields: list[tuple[Any, str]]) -> float:
-        title_height = 8.0
-        title_gap = 3.0
-        header_height = 7.2
-        row_height = 7.4
+        title_height = POLE_SUMMARY_TITLE_HEIGHT_MM
+        title_gap = POLE_SUMMARY_TITLE_GAP_MM
+        header_height = POLE_SUMMARY_HEADER_HEIGHT_MM
+        row_height = POLE_SUMMARY_ROW_HEIGHT_MM
         table_x, table_width = 18.0, 174.0
         parameter_width = table_width * 0.45
         value_width = table_width * 0.30
@@ -736,8 +757,8 @@ class _HeadlessShippingReportRenderer:
 
     def _draw_detail_table(self, figure: Figure, top: float, points: list[Any]) -> None:
         self._draw_section_title(figure, top, self._localized("Detailed Measurement Data", "详细测量数据"))
-        table_top = top + 9.0
-        row_height = 6.0
+        table_top = top + DETAIL_TABLE_TOP_OFFSET_MM
+        row_height = DETAIL_TABLE_ROW_HEIGHT_MM
         column_widths = (43.5, 43.5, 43.5, 43.5)
         headers = (
             ("电流 (A)", "功率 (W)", "电压 (V)", "电光效率 (%)")

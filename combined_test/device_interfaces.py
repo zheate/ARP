@@ -22,7 +22,7 @@ class PowerSupply(Protocol):
     def connected(self) -> bool: ...
 
     @property
-    def output_enabled(self) -> bool: ...
+    def output_enabled(self) -> bool | None: ...
 
     def set_current(self, current_a: float) -> None: ...
 
@@ -106,8 +106,8 @@ class ControllerPowerSupply:
         return bool(getattr(self.controller, "is_connected", False))
 
     @property
-    def output_enabled(self) -> bool:
-        return bool(getattr(self.controller, "output_enabled", True))
+    def output_enabled(self) -> bool | None:
+        return getattr(self.controller, "output_enabled", None)
 
     def set_current(self, current_a: float) -> None:
         setter = getattr(self.controller, "set_output_current", None)
@@ -129,9 +129,18 @@ class ControllerPowerSupply:
 
     def set_output_enabled(self, enabled: bool) -> None:
         setter = getattr(self.controller, "set_output_enabled", None)
-        if not callable(setter):
-            raise RuntimeError("当前电源不支持切换输出")
-        setter(bool(enabled))
+        if callable(setter):
+            setter(bool(enabled))
+            return
+        # LPOWER does not report the output switch state. A failed transfer
+        # can leave either state active, even if the previous write succeeded.
+        self.controller.output_enabled = None
+        success, detail = self.controller.i2c_write(
+            self.address, [0xB4, 0x01, 0x80 if enabled else 0x00, 0x00],
+        )
+        if not success:
+            raise RuntimeError(f"LPOWER 输出切换失败：{detail}")
+        self.controller.output_enabled = enabled
 
     def read_output_voltage(self) -> float:
         reader = getattr(self.controller, "read_output_voltage", None)

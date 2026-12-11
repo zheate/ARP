@@ -43,7 +43,7 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $realtimeDll)) {
 }
 
 $pyInstallerArgs = @(
-    "run", "-n", "sth_eb314", "pyinstaller",
+    "run", "-n", "sth_eb314", "python", "-m", "PyInstaller",
     "--noconfirm", "--clean", "--onefile", "--console",
     "--name", $sidecarName,
     "--paths", $projectRoot,
@@ -68,8 +68,7 @@ $pyInstallerArgs = @(
     "--hidden-import", "pythoncom",
     "--hidden-import", "pywintypes",
     "--add-binary", "$realtimeDll;.",
-    "--add-data", "$(Join-Path $projectRoot 'tools\spectrometer_mvp.py');tools",
-    "--add-data", "$(Join-Path $projectRoot 'tools\legacy_ch341_control.py');tools"
+    "--add-data", "$(Join-Path $projectRoot 'tools\spectrometer_mvp.py');tools"
 )
 
 $assetsRoot = Join-Path $projectRoot "assets"

@@ -160,7 +160,8 @@ class _AbsoluteWindowStabilityDetector:
         span = max(powers) - min(powers) if powers else math.inf
         median_w = median(powers) if powers else math.nan
         covered_s = self._samples[-1][0] - self._samples[0][0] if len(self._samples) >= 2 else 0.0
-        if covered_s < self.window_s or len(filtered_samples) < self.MIN_SAMPLE_COUNT:
+        window_margin = max(1e-12, self.window_s * 1e-12)
+        if covered_s + window_margin < self.window_s or len(filtered_samples) < self.MIN_SAMPLE_COUNT:
             return self._unstable_result(span, covered_s, median_w)
 
         gaps = [
@@ -216,6 +217,7 @@ class PowerStabilityDetector:
 
     MIN_SAMPLE_COUNT = 5
     MAX_SAMPLE_GAP_FRACTION = 0.5
+    PROGRESS_JUMP_LIMIT_MULTIPLIER = 1.75
 
     def __init__(
         self,
@@ -245,26 +247,43 @@ class PowerStabilityDetector:
         self.noise_jump_w = float(noise_jump_w)
         self._samples: Deque[tuple[float, float]] = deque()
 
-    def _is_repeated_noise(self, powers: list[float]) -> bool:
-        """Ignore repeated up/down jumps, allowing one window-boundary step."""
+    def _repeated_noise_length(self, powers: Iterable[float]) -> int:
+        """Length of the leading lit two-level trace with two round trips."""
         if self.noise_jump_w <= 0:
-            return False
+            return 0
         epsilon = max(1e-12, self.noise_jump_w * 1e-6)
-        upward = downward = 0
-        for a, b in zip(powers, powers[1:]):
-            change = b - a
-            if abs(change) <= epsilon:
-                continue
-            if abs(abs(change) - self.noise_jump_w) > epsilon:
-                return False
-            upward += change > 0
-            downward += change < 0
-        # Odd/even sample counts can cut the final pair at the window edge.
-        # More than one accumulated step or a one-way trace is not exempt.
-        return min(upward, downward) > 0 and abs(upward - downward) <= 1
+        values = iter(powers)
+        previous = next(values, None)
+        if previous is None or previous <= epsilon:
+            return 0
+        low = high = previous
+        total = previous
+        upward = downward = length = 0
+        for count, power in enumerate(values, 2):
+            low, high = min(low, power), max(high, power)
+            change = power - previous
+            if low <= epsilon or high - low > self.noise_jump_w + epsilon:
+                break
+            if abs(change) > epsilon:
+                if abs(abs(change) - self.noise_jump_w) > epsilon:
+                    break
+                upward += change > 0
+                downward += change < 0
+            total += power
+            if (
+                min(upward, downward) >= 2
+                and abs(upward - downward) <= 1
+                and total / count > self.noise_jump_w
+            ):
+                length = count
+            previous = power
+        return length
+
+    def _is_repeated_noise(self, powers: list[float]) -> bool:
+        return bool(powers) and self._repeated_noise_length(powers) == len(powers)
 
     def _relative_limits(self, mean_w: float) -> tuple[float, float]:
-        relative_w = mean_w * self.stability_limit_percent / 100.0
+        relative_w = mean_w * self.stability_limit_percent / 100.0 if mean_w > 0 else math.nan
         return relative_w, relative_w
 
     @staticmethod
@@ -285,14 +304,26 @@ class PowerStabilityDetector:
             return 0.0
         newest = self._samples[-1][0]
         previous = newest
-        mean = variance_sum = duration = 0.0
-        mean_time = time_variance_sum = covariance_sum = 0.0
-        count = 0
+        recent = []
         for elapsed, power in reversed(self._samples):
             if previous - elapsed > self.window_s * self.MAX_SAMPLE_GAP_FRACTION:
                 break
+            recent.append((elapsed, power))
             previous = elapsed
-            count += 1
+        # Look ahead for repeated jumps within this continuous trace.
+        noise_count = self._repeated_noise_length(power for _, power in recent)
+        mean = variance_sum = duration = 0.0
+        mean_time = time_variance_sum = covariance_sum = 0.0
+        previous_power = recent[0][1]
+        for count, (elapsed, power) in enumerate(recent, 1):
+            if count > 1 and count > noise_count:
+                # A clear adjacent jump bounds progress immediately. Ordinary
+                # noise needs enough samples for the variance and drift tests.
+                pair_mean = (previous_power + power) / 2.0
+                limit_w, _ = self._relative_limits(pair_mean)
+                if not self._within(abs(power - previous_power), limit_w * self.PROGRESS_JUMP_LIMIT_MULTIPLIER):
+                    break
+            previous_power = power
             delta = power - mean
             mean += delta / count
             variance_sum += delta * (power - mean)
@@ -303,13 +334,12 @@ class PowerStabilityDetector:
             mean_time += delta_time / count
             time_variance_sum += delta_time * (time_offset - mean_time)
             covariance_sum += delta_time * (power - mean)
-            two_sigma = (
-                2.0 * math.sqrt(max(0.0, variance_sum) / (count - 1))
-                if count > 1 else math.inf
-            )
-            drift = abs(covariance_sum / time_variance_sum) * (newest - elapsed) if time_variance_sum > 0 else 0.0
-            qualifies = self._relative_stable(mean, two_sigma, drift)
-            if qualifies:
+            if count >= self.MIN_SAMPLE_COUNT and count > noise_count:
+                two_sigma = 2.0 * math.sqrt(max(0.0, variance_sum) / (count - 1))
+                drift = abs(covariance_sum / time_variance_sum) * (newest - elapsed) if time_variance_sum > 0 else 0.0
+                if not self._relative_stable(mean, two_sigma, drift):
+                    break
+            if count > 1 and mean > 0:
                 duration = newest - elapsed
         return min(self.window_s, max(0.0, duration))
 
@@ -364,7 +394,8 @@ class PowerStabilityDetector:
         span_w = max(powers) - min(powers) if powers else math.inf
         median_w = median(powers) if powers else math.nan
         covered_s = samples[-1][0] - samples[0][0] if len(samples) >= 2 else 0.0
-        if covered_s < self.window_s or len(samples) < self.MIN_SAMPLE_COUNT:
+        window_margin = max(1e-12, self.window_s * 1e-12)
+        if covered_s + window_margin < self.window_s or len(samples) < self.MIN_SAMPLE_COUNT:
             return self._result(
                 stable=False,
                 span_w=span_w,
@@ -391,18 +422,15 @@ class PowerStabilityDetector:
             )
             two_sigma_w = 2.0 * math.sqrt(sample_variance)
             stability_percent = two_sigma_w / mean_w * 100.0
-        effective_limit_w = drift_w = drift_limit_w = math.nan
-        drift_exceeded = False
-        effective_limit_w, relative_limit_w = self._relative_limits(mean_w)
+        effective_limit_w, drift_limit_w = self._relative_limits(mean_w)
         offsets = [sample[0] - samples[0][0] for sample in samples]
         mean_time = math.fsum(offsets) / len(offsets)
         time_variance = math.fsum((offset - mean_time) ** 2 for offset in offsets)
         covariance = math.fsum((offset - mean_time) * (power - mean_w) for offset, power in zip(offsets, powers))
         drift_w = abs(covariance / time_variance) * covered_s if time_variance > 0 else math.inf
-        drift_limit_w = relative_limit_w
-        drift_exceeded = not self._within(drift_w, drift_limit_w)
+        drift_exceeded = mean_w > 0 and not self._within(drift_w, drift_limit_w)
         stable = self._relative_stable(mean_w, two_sigma_w, drift_w)
-        if self._is_repeated_noise(powers) and mean_w > 0:
+        if self._is_repeated_noise(powers):
             stable = True
             drift_exceeded = False
         return self._result(

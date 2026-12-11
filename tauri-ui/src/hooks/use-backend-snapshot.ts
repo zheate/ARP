@@ -344,7 +344,7 @@ export function useBackendSnapshot(view: SnapshotView) {
             ...base,
             devices: {
               ...base.devices,
-              powerSupply: { ...base.devices.powerSupply, connected, state: connected ? "connected" : "disconnected", outputEnabled: connected ? base.devices.powerSupply.outputEnabled : false },
+              powerSupply: { ...base.devices.powerSupply, connected, state: connected ? "connected" : "disconnected", outputEnabled: connected ? (base.configuration?.powerSupplyKind === "ch341" ? null : base.devices.powerSupply.outputEnabled) : false },
             },
           })
         }
@@ -361,13 +361,14 @@ export function useBackendSnapshot(view: SnapshotView) {
         }
         if (method === "powerSupply.setOutput" || method === "powerSupply.safeRampDown") {
           const enabled = method === "powerSupply.setOutput" && params.enabled === true
+          const directEnable = enabled && base.configuration?.powerSupplyKind === "ch341"
           return publishDemo({
             ...base,
-            configuration: { ...base.configuration!, setCurrentA: 0 },
-            devices: { ...base.devices, powerSupply: { ...base.devices.powerSupply, outputEnabled: enabled, activeCurrentA: 0, outputCurrentA: 0 } },
+            configuration: directEnable ? base.configuration : { ...base.configuration!, setCurrentA: 0 },
+            devices: { ...base.devices, powerSupply: { ...base.devices.powerSupply, outputEnabled: enabled, activeCurrentA: directEnable ? null : 0, outputCurrentA: directEnable ? null : 0, outputVoltageV: directEnable ? null : base.devices.powerSupply.outputVoltageV } },
             manualTest: { pendingCount: base.manualTest?.pendingCount ?? 0, exportStatus: base.manualTest?.exportStatus ?? "idle", exportPath: "", exportError: "",
-              capture: { state: "cancelled", detail: enabled ? "开启输出前已归零（示例）" : "安全下电，未完成的测试点已取消（示例）", currentA: null, remainingS: null } },
-            safety: { ...base.safety, shutdown: { requested: !enabled, confirmed: !enabled, measuredCurrentA: 0, outputOffConfirmed: !enabled, reason: enabled ? "" : "示例数据已确认安全下电" } },
+              capture: { state: "cancelled", detail: directEnable ? "已发送开机命令（示例）" : enabled ? "开启输出前已归零（示例）" : "安全下电，未完成的测试点已取消（示例）", currentA: null, remainingS: null } },
+            safety: { ...base.safety, shutdown: { requested: !enabled, confirmed: !enabled, measuredCurrentA: directEnable ? null : 0, outputOffConfirmed: !enabled, reason: enabled ? "" : "示例数据已确认安全下电" } },
           })
         }
         if (method === "automatic.start") {

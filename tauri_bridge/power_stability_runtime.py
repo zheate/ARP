@@ -25,6 +25,7 @@ class PowerStabilityRuntime:
         self.accept_after = math.inf
         self.learning_sn = ""
         self.learning_reader = None
+        self.learning_gain = math.nan
         self.configure()
 
     def identity(self) -> str:
@@ -35,6 +36,17 @@ class PowerStabilityRuntime:
 
     def noise_jump_w(self) -> float:
         return self.model.recurrent_jump_w if self.model and self.model.identity == self.identity() else 0.0
+
+    def _reader_gain(self, reader: Any) -> float:
+        try:
+            gain = float(reader.settings.software_gain)
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            gain = math.nan
+        if not math.isfinite(gain) or gain <= 0:
+            gain = float(self.station.configuration["softwareGain"])
+        if not math.isfinite(gain) or gain <= 0:
+            raise ValueError("功率计软件增益必须是正数且有限")
+        return gain
 
     def configure(self) -> None:
         sn = self.identity()
@@ -75,7 +87,8 @@ class PowerStabilityRuntime:
         self.state = f"SN {sn}：已记住反复跳动量" if self.model else "尚未学习跳动量"
         reader = getattr(self.station, "power_meter_reader", None)
         if reader is not None:
-            reader.update_noise_jump(self.noise_jump_w())
+            # A running reader keeps its acquisition gain until it restarts.
+            reader.update_noise_jump(float(record["rawJumpW"]) * self._reader_gain(reader) if self.model else 0.0)
 
     def start_background(self, params: dict) -> None:
         st = self.station
@@ -97,11 +110,14 @@ class PowerStabilityRuntime:
                         or st.latest_power_supply_output_current_a is None
                         or abs(st.latest_power_supply_output_current_a) > 0.005):
                     raise ValueError("电源实际电流尚未确认归零")
+            reader = st.power_meter_reader
+            gain = self._reader_gain(reader)
             self.job_epoch += 1
             self.job = "learn"
             self.samples = []
             self.learning_sn = self.identity()
-            self.learning_reader = st.power_meter_reader
+            self.learning_reader = reader
+            self.learning_gain = gain
             self.accept_after = time.monotonic()
             self.state = "学习跳动量 0.0 / 20 秒"
 
@@ -136,14 +152,13 @@ class PowerStabilityRuntime:
             self.job = "saving"
             self.state = "正在记住跳动量"
             threading.Thread(target=self._finish_learning,
-                             args=(self.job_epoch, list(self.samples), self.learning_sn, self.policy()),
+                             args=(self.job_epoch, list(self.samples), self.learning_sn, self.policy(), self.learning_gain),
                              name="power-meter-noise-learning", daemon=True).start()
 
-    def _finish_learning(self, epoch: int, samples: list, identity: str, policy: NoiseLearningSettings) -> None:
+    def _finish_learning(self, epoch: int, samples: list, identity: str, policy: NoiseLearningSettings, gain: float) -> None:
         try:
             model = learn_background(samples, identity=identity, model_id=str(uuid.uuid4()),
                                      created_at=datetime.now(timezone.utc).isoformat(), policy=policy)
-            gain = float(self.station.configuration["softwareGain"])
             if model.recurrent_jump_w <= 0:
                 raise ValueError("未观察到可靠的反复跳动量")
             with self.station._lock:

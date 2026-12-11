@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import threading
 import time
 import unittest
@@ -100,6 +101,23 @@ class FakeDll:
             if int(index) in self._path_cstrings:
                 return ctypes.cast(self._path_cstrings[int(index)], ctypes.c_void_p).value
             return 0
+
+
+class HeadlessCH341Test(unittest.TestCase):
+    def test_scan_and_connect_with_no_tkinter(self):
+        fake_dll = FakeDll(available_indices=[1])
+        with (
+            patch.dict(sys.modules, {"tkinter": None, "_tkinter": None}),
+            patch.object(ctypes, "WinDLL", return_value=fake_dll, create=True),
+            patch("combined_test.devices.get_location_path_from_interface_path", return_value="location-1"),
+        ):
+            detected = scan_ch341_devices(max_devices=2)
+            self.assertEqual([item.device_index for item in detected], [1])
+            self.assertEqual(detected[0].location_path, "location-1")
+            controller = create_ch341_controller(detected[0].device_index)
+            connected, _ = controller.connect_device()
+            self.assertTrue(connected)
+            self.assertTrue(controller.disconnect_device())
 
 
 class MultiCH341Test(unittest.TestCase):

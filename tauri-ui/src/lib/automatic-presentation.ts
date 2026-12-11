@@ -123,16 +123,22 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
     return result(live ? meter.stable ? "已稳定" : "未稳定" : "等待采样", live ? meter.stable ? "success" : "warning" : "normal", "—", "当前后端未提供判稳累计时间。")
   }
 
-  const required = stability.holdRequiredS
-  const holdElapsed = stability.holdElapsedS
-  if (typeof required !== "number" || !Number.isFinite(required) || required < 0 || typeof holdElapsed !== "number" || !Number.isFinite(holdElapsed)) {
-    return result(stability.powerStable ? "已稳定" : "判稳中", stability.powerStable ? "success" : "warning", "—", "当前后端未提供稳定后的保持计时。")
-  }
   const preparing = ["starting", "setting_current"].includes(state)
   const sampling = ["waiting_stable", "waiting_voltage"].includes(state)
   const usable = stability.hasReading && (!sampling || stability.quality === "live") && !preparing
+  const waitingForPower = usable && !stability.powerStable
+  const { elapsedS, requiredS } = stability
+  const windowTime = Number.isFinite(requiredS) && requiredS > 0 && Number.isFinite(elapsedS)
+    ? `${Math.min(requiredS, Math.max(0, elapsedS)).toFixed(1)} / ${requiredS.toFixed(1)} 秒`
+    : "—"
+  const required = stability.holdRequiredS
+  const holdElapsed = stability.holdElapsedS
+  if (typeof required !== "number" || !Number.isFinite(required) || required < 0 || typeof holdElapsed !== "number" || !Number.isFinite(holdElapsed)) {
+    return result(stability.powerStable ? "已稳定" : "判稳中", stability.powerStable ? "success" : "warning", waitingForPower ? windowTime : "—", "当前后端未提供稳定后的保持计时。")
+  }
   const elapsed = usable && stability.powerStable ? Math.min(required, Math.max(0, holdElapsed)) : 0
-  const time = required === 0 ? "—" : `${elapsed.toFixed(1)} / ${required.toFixed(1)} 秒`
+  const holdTime = required === 0 ? "—" : `${elapsed.toFixed(1)} / ${required.toFixed(1)} 秒`
+  const time = waitingForPower ? windowTime : holdTime
   const criterion = `2σ / 平均功率 ≤ ${stability.limitPercent}%，窗口内线性漂移 / 平均功率 ≤ ${stability.limitPercent}%`
   const detail = required === 0
     ? `已学习的同幅往返跳动按噪声忽略；功率${criterion}，满足稳定条件后直接读取最终电压。`
@@ -153,7 +159,7 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
   }
   if (stability.driftExceeded) return result("功率漂移", "warning", time, detail)
   const exceeds = stability.percent !== null && stability.percent > stability.limitPercent
-  return result(elapsed === 0 && exceeds ? "波动超限" : "判稳中", "warning", time, detail)
+  return result(exceeds ? "波动超限" : "判稳中", "warning", time, detail)
 }
 
 export function formatTestDuration(seconds: number | null | undefined): string {

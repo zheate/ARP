@@ -16,6 +16,7 @@ from typing import Any, Iterable
 import numpy as np
 
 from openpyxl import Workbook as OpenpyxlWorkbook, load_workbook
+from openpyxl.comments import Comment
 from openpyxl.styles import Alignment, Font
 from openpyxl.worksheet.worksheet import Worksheet as OpenpyxlWorksheet
 from xlsxwriter import Workbook as XlsxWriterWorkbook
@@ -65,6 +66,7 @@ class ExcelTestRecord:
     intensity: Iterable[float]
     smsr_db: float = math.nan
     test_station: str = ""
+    current_source: str = ""
 
 
 def sanitize_sn(sn: str) -> str:
@@ -416,6 +418,8 @@ def _write_xlsx_test_data_sheet(
             )
             for column, (value, cell_format) in enumerate(zip(values, result_formats)):
                 _write_xlsx_number(sheet, row, column, value, cell_format)
+            if record.current_source:
+                sheet.write_comment(row, 0, f"电流来源：{record.current_source}")
         for spectrum_index, (_current, wavelengths, intensities) in enumerate(spectra):
             if data_index >= len(wavelengths):
                 continue
@@ -787,9 +791,11 @@ def append_test_record(path: Path, record: ExcelTestRecord) -> None:
     _write_test_station(sheet, record_station or existing_station)
 
     result_by_current: dict[float, tuple[float | None, ...]] = {}
+    current_comments = {}
     row = 3
     while sheet.cell(row=row, column=1).value is not None:
         current = float(sheet.cell(row=row, column=1).value)
+        current_comments[current] = sheet.cell(row=row, column=1).comment
         result_by_current[current] = tuple(sheet.cell(row=row, column=column).value for column in range(1, 10))
         row += 1
     previous_result_end_row = row - 1
@@ -805,10 +811,15 @@ def append_test_record(path: Path, record: ExcelTestRecord) -> None:
         record.smsr_db,
     )
 
+    current_comments[float(record.current_a)] = (
+        Comment(f"电流来源：{record.current_source}", "Power Test") if record.current_source else None
+    )
     for clear_row in range(3, previous_result_end_row + 1):
+        sheet.cell(row=clear_row, column=1).comment = None
         for column in range(1, 10):
             sheet.cell(row=clear_row, column=column).value = None
     for result_row, current in enumerate(sorted(result_by_current), start=3):
+        sheet.cell(row=result_row, column=1).comment = current_comments[current]
         for column, value in enumerate(result_by_current[current], start=1):
             sheet.cell(row=result_row, column=column, value=_finite_or_none(value) if value is not None else None)
         for column in (1, 2, 3, 5, 6, 7):

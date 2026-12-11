@@ -531,8 +531,8 @@ class HeadlessBackend:
             self._stop_all(close_tec=True)
         except Exception as exc:
             stop_error = str(exc)
-        finally:
-            exports_drained = self.export_worker.graceful_stop()
+        # The operator may cancel closing even after hardware shutdown succeeds.
+        exports_drained = self.export_worker.drain()
 
         shutdown = self.runtime.shutdown_snapshot()
         if stop_error:

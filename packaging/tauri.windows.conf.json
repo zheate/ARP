@@ -3,6 +3,11 @@
     "targets": ["msi", "nsis"],
     "externalBin": [
       "binaries/arp-python"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   }
 }
