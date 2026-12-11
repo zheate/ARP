@@ -720,6 +720,9 @@ class StationRuntime(StationAutomaticMixin):
                 return
             kind = self.power_supply_kind
             if kind in SERIAL_SUPPLY_KINDS:
+                # Changing baud rate can clear the displayed scan kind mid-probe.
+                if kind == "tdk" and self.backend.power_supply_detect_thread is not None:
+                    raise RuntimeError("电源正在识别，请等待识别完成后再连接 TDK")
                 resource = str(self.configuration[f"{kind}Resource"]).strip()
                 if not resource:
                     raise ValueError("请选择电源串口资源")

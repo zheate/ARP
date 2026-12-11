@@ -1045,6 +1045,11 @@ class StationRuntimeTests(unittest.TestCase):
             scanning = self.backend.snapshot({"stationId": "1"})["devices"]["powerSupply"]
             self.assertTrue(scanning["detecting"])
             self.assertEqual(scanning["detail"], "正在枚举 TDK RS232 串口")
+            with patch("tauri_bridge.station_runtime.TdkLambdaPowerSupply") as driver:
+                for workflow in ("manual", "automatic"):
+                    with self.subTest(workflow=workflow), self.assertRaisesRegex(RuntimeError, "正在识别"):
+                        self.backend.dispatch("powerSupply.connect", {"workflow": workflow})
+                driver.assert_not_called()
 
             release.set()
             deadline = time.monotonic() + 1
@@ -1059,11 +1064,62 @@ class StationRuntimeTests(unittest.TestCase):
         self.assertEqual(snapshot["configuration"]["tdkResource"], "ASRL7::INSTR")
         self.assertEqual(self.backend.settings.get("runtime/configuration")["tdkResource"], "ASRL7::INSTR")
 
+    def test_tdk_scan_keeps_port_reserved_after_baud_change_until_thread_finishes(self) -> None:
+        self.backend.dispatch("app.configure", {
+            "powerSupplyKind": "tdk", "tdkBaudRate": 9600, "tdkResource": "ASRL9::INSTR",
+        })
+        started = threading.Event()
+        release = threading.Event()
+
+        def probe(*args, **kwargs):
+            started.set()
+            release.wait(2)
+            return True
+
+        with (
+            patch("tauri_bridge.device_discovery.list_tdk_serial_resources", return_value=["ASRL7::INSTR"]),
+            patch("tauri_bridge.device_discovery.probe_tdk_serial_resource", side_effect=probe),
+            patch("tauri_bridge.station_runtime.TdkLambdaPowerSupply") as driver,
+        ):
+            self.backend.dispatch("device.refresh", {"device": "powerSupply"})
+            thread = self.backend.power_supply_detect_thread
+            try:
+                self.assertTrue(started.wait(1))
+                self.backend.dispatch("app.configure", {"tdkBaudRate": 115200})
+                with self.assertRaisesRegex(RuntimeError, "正在识别"):
+                    self.backend.dispatch("powerSupply.connect", {})
+                driver.assert_not_called()
+            finally:
+                release.set()
+                self.assertTrue(thread.wait(1000))
+            driver.return_value.connect_device.return_value = (True, "TDK")
+            driver.return_value.read_output_current.return_value = 0.0
+            self.backend.dispatch("powerSupply.connect", {})
+            driver.assert_called_once_with("ASRL9::INSTR", baud_rate=115200)
+            driver.return_value.set_output_enabled.assert_not_called()
+
+    def test_tdk_failed_scan_start_releases_port(self) -> None:
+        self.backend.dispatch("app.configure", {"powerSupplyKind": "tdk", "tdkResource": "ASRL7::INSTR"})
+        with patch("tauri_bridge.device_discovery._DeviceDiscoveryThread.start", side_effect=RuntimeError("start failed")):
+            with self.assertRaisesRegex(RuntimeError, "start failed"):
+                self.backend.dispatch("device.refresh", {"device": "powerSupply"})
+        self.assertIsNone(self.backend.power_supply_detect_thread)
+        with patch("tauri_bridge.station_runtime.TdkLambdaPowerSupply") as driver:
+            driver.return_value.connect_device.return_value = (True, "TDK")
+            driver.return_value.read_output_current.return_value = 0.0
+            self.backend.dispatch("powerSupply.connect", {})
+            driver.assert_called_once()
+
     def test_tdk_discovery_keeps_selected_port_when_multiple_supplies_answer(self) -> None:
-        ports = ["ASRL7::INSTR", "ASRL9::INSTR"]
-        for selected in ["", "ASRL9::INSTR"]:
+        multiple = ["ASRL7::INSTR", "ASRL9::INSTR"]
+        for ports, selected in (
+            (multiple, ""),
+            (multiple, "ASRL9::INSTR"),
+            (multiple, "ASRL5::INSTR"),
+            ([], "ASRL9::INSTR"),
+        ):
             with (
-                self.subTest(selected=selected),
+                self.subTest(ports=ports, selected=selected),
                 patch("tauri_bridge.device_discovery.list_tdk_serial_resources", return_value=ports),
                 patch("tauri_bridge.device_discovery.probe_tdk_serial_resource", return_value=True),
             ):

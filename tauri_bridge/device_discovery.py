@@ -266,19 +266,6 @@ class DeviceDiscoveryService:
 
     def _refresh_power_supply(self, station: StationRuntime) -> None:
         backend = self._backend
-        if station.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and station.power_supply_controller is not None:
-            raise ValueError("请先安全断开电源，再执行识别")
-        with backend._lock:
-            if backend.power_supply_detect_thread is not None:
-                return
-            controller_kind = station.power_supply_kind
-            tdk_baud = station.configuration["tdkBaudRate"]
-            tdk_resource = station.configuration["tdkResource"]
-            ru_baud = station.configuration["ruBaudRate"]
-            ru_address = station.configuration["ruAddress"]
-            xfr_baud = station.configuration["xfrBaudRate"]
-            backend.power_supply_detection_detail = "正在准备电源识别"
-            backend.power_supply_detection_kind = controller_kind
 
         def discover(report: Callable[[str], None]) -> tuple[str, list[Any]]:
             if controller_kind in SERIAL_SUPPLY_KINDS:
@@ -312,10 +299,6 @@ class DeviceDiscoveryService:
                 return controller_kind, verified
             report("正在扫描 CH341 设备")
             return controller_kind, scan_ch341_devices()
-
-        thread = _DeviceDiscoveryThread(discover)
-        with backend._lock:
-            backend.power_supply_detect_thread = thread
 
         def on_completed(result: tuple[str, list[Any]]) -> None:
             kind, devices = result
@@ -395,11 +378,34 @@ class DeviceDiscoveryService:
                 if backend.power_supply_detect_thread is thread:
                     backend.power_supply_detect_thread = None
 
+        thread = _DeviceDiscoveryThread(discover)
         thread.completed.connect(on_completed)
         thread.status.connect(on_status)
         thread.failed.connect(on_failed)
         thread.finished.connect(on_finished)
-        thread.start()
+        # Reserve the scan under the same station lock used to open a supply.
+        with station._lock, backend._lock:
+            controller_kind = station.power_supply_kind
+            if controller_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and station.power_supply_controller is not None:
+                raise ValueError("请先安全断开电源，再执行识别")
+            if backend.power_supply_detect_thread is not None:
+                return
+            tdk_baud = station.configuration["tdkBaudRate"]
+            tdk_resource = station.configuration["tdkResource"]
+            ru_baud = station.configuration["ruBaudRate"]
+            ru_address = station.configuration["ruAddress"]
+            xfr_baud = station.configuration["xfrBaudRate"]
+            backend.power_supply_detection_detail = "正在准备电源识别"
+            backend.power_supply_detection_kind = controller_kind
+            backend.power_supply_detect_thread = thread
+        try:
+            thread.start()
+        except Exception as exc:
+            try:
+                on_failed(str(exc))
+            finally:
+                on_finished()
+            raise
 
     def _refresh_power_meter(self, params: dict[str, Any]) -> None:
         backend = self._backend
