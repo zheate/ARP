@@ -117,6 +117,7 @@ class SpectrometerReading:
     peak_wavelength_nm: float
     centroid_nm: float
     fwhm_nm: float
+    captured_monotonic_s: float = math.nan
 
 
 @dataclass(frozen=True, eq=False)

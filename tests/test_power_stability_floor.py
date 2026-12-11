@@ -88,6 +88,7 @@ class UnifiedPowerStabilityTests(unittest.TestCase):
         meter.read_power_w.side_effect = before_disconnect + [drivers.pyvisa.errors.VisaIOError(-1073807360)] + raw_values
         reader = PowerMeterReaderThread(PowerMeterSettings("ASRL1::INSTR", 974, 1.04, 100, 5, 0.2, driver_kind="laserpoint", absolute_floor_w=0.2, noise_jump_w=0.104))
         readings, failures = [], []
+        point_generation = reader.reset_stability_window()
 
         def receive(reading):
             readings.append(reading)
@@ -101,6 +102,9 @@ class UnifiedPowerStabilityTests(unittest.TestCase):
             reader.run()
         self.assertEqual(failures, [])
         self.assertEqual([reading.power_w for reading in readings], [value * 1.04 for value in before_disconnect + raw_values])
+        self.assertEqual({r.stability_generation for r in readings}, {point_generation})
+        self.assertEqual([r.connection_generation for r in readings],
+                         [0] * len(before_disconnect) + [1] * len(raw_values))
         self.assertFalse(readings[len(before_disconnect)].stable)
         self.assertEqual(readings[len(before_disconnect)].stable_window_s, 0)
         self.assertTrue(readings[-1].stable)

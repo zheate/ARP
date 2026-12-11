@@ -89,7 +89,7 @@ test("both automatic layouts show five seconds of confirmation after acceptance"
     props.snapshot.automaticTest.stability = { ...stability }
     Object.assign(props.snapshot.devices.powerMeter, { stable: false, stableElapsedS: null, quality: "live" })
     let html = renderToStaticMarkup(createElement(AutomaticPage, props))
-    assert.match(html, /功率稳定状态：判稳中，0.0 \/ 5\.0 秒/)
+    assert.match(html, /功率稳定状态：波动超限，6\.3 \/ 10\.0 秒/)
     props.snapshot.automaticTest.state = "waiting_voltage"
     Object.assign(props.snapshot.automaticTest.stability, { powerStable: true, elapsedS: 10, holdElapsedS: 2.3 })
     Object.assign(props.snapshot.devices.powerMeter, { stable: true, stableElapsedS: 97 })

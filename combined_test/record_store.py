@@ -15,7 +15,7 @@ from .session_journal import SessionJournal
 
 
 APP_VERSION = "1.0.0"
-CALCULATION_VERSION = "2026-08"
+CALCULATION_VERSION = "2026-12-11"
 
 
 class SessionStatus(str, Enum):
@@ -164,6 +164,7 @@ class SessionRecordStore:
         self.exported_currents: set[float] = set()
         self.current_session: TestSession | None = None
         self.planned_currents: tuple[float, ...] = ()
+        self._unplanned_indices: dict[float, int] = {}
         self._attempts: list[MeasurementAttempt] = []
         self._journal = None if journal_root is None else SessionJournal(journal_root)
 
@@ -210,6 +211,7 @@ class SessionRecordStore:
             self.recorded_currents.clear()
             self.exported_currents.clear()
             self._attempts.clear()
+            self._unplanned_indices.clear()
             self.planned_currents = ()
         self.journal_path = None if self._journal is None else self._journal.begin(session)
         self.current_session = session
@@ -292,10 +294,7 @@ class SessionRecordStore:
         for index, planned in enumerate(self.planned_currents):
             if math.isclose(current, planned, rel_tol=0.0, abs_tol=1e-9):
                 return index
-        existing = sorted(self.pending_records)
-        if current in existing:
-            return existing.index(current)
-        return len(existing)
+        return self._unplanned_indices.setdefault(current, len(self.planned_currents) + len(self._unplanned_indices))
 
     def _next_attempt_number(self, point_id: str) -> int:
         return 1 + sum(attempt.point_id == point_id for attempt in self._attempts)

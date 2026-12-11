@@ -42,7 +42,7 @@ class FakeController:
         values = {0x88: 24.68, 0x8B: 12.34, 0x8C: 4.56, 0x8D: 37.25}
         value = values[command[1]]
         integer = int(value)
-        return True, [0, 0, integer, round((value - integer) * 100)]
+        return True, [0x5A, 0x28 if command[1] == 0x8C else 0, integer, round((value - integer) * 100)]
 
     def disconnect_device(self) -> bool:
         self.is_connected = False

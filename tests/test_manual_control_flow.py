@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from combined_test.automation import AutomaticTestState
-from combined_test.models import PowerMeterReading
+from combined_test.models import PowerMeterReading, SpectrumFrame, SpectrumSaturationResult
 from combined_test.record_store import AttemptValidity
 from tauri_bridge.headless_backend import HeadlessBackend
 from tauri_bridge.service import SAFETY_TASK_METHODS
@@ -190,6 +190,96 @@ class ManualControlFlowTests(unittest.TestCase):
             with self.subTest(current=current_a), self.assertRaises(ValueError):
                 self.backend.dispatch("powerSupply.setCurrent", {"currentA": current_a})
             self.assertIsNone(self.station.manual_current_request_a)
+        self.assertEqual(self.controller.writes, [])
+
+    def test_panel_readings_record_immediately_and_export_optional_voltage_and_source(self):
+        from openpyxl import load_workbook
+
+        self.station.power_supply_controller = None
+        self.tdk()
+        reader = self.station.power_meter_reader
+        with patch.object(self.station, "_require_power_supply", side_effect=AssertionError("unexpected supply I/O")):
+            for count, (current, voltage) in enumerate([(5.02, 8.0), (2.5, None)], start=1):
+                self.station._on_power_reading(replace(self.reading(stable=False), stable_median_w=1.0))
+                result = self.backend.dispatch("manual.capturePanelPoint", {"currentA": current, "voltageV": voltage})
+                self.assertEqual(result["manualTest"]["capture"]["state"], "recorded")
+                self.assertEqual(result["manualTest"]["pendingCount"], count)
+            reader.reset_stability_window.assert_not_called()
+            saved = self.backend.dispatch("manual.saveExcel", {})
+            self.assertEqual(saved["manualTest"]["pendingCount"], 0)
+            self.assertEqual(saved["manualTest"]["exportStatus"], "completed")
+            path = saved["outputPath"]
+        self.assertEqual(self.station.active_current_a, 0)
+        self.assertEqual(self.station.configuration["setCurrentA"], 0)
+        book = load_workbook(path)
+        self.addCleanup(book.close)
+        sheet = book["测试数据"]
+        self.assertEqual([cell.value for cell in sheet["A3":"D3"][0]], [2.5, None, 4, None])
+        self.assertEqual([cell.value for cell in sheet["A4":"C4"][0]], [5.02, 8, 4])
+        self.assertAlmostEqual(sheet["D4"].value, 4 / 5.02 / 8)
+        self.assertIn("面板手录", sheet["A3"].comment.text)
+        self.assertIn("面板手录", sheet["A4"].comment.text)
+        self.assertIsNone(book["测量尝试"]["R2"].value)
+        self.assertEqual(len(self.station.record_store.list_attempts(self.station.record_store.current_session.session_id)), 2)
+
+    def test_panel_point_requires_fresh_complete_spectrum_and_rejects_saturation(self):
+        self.station.power_supply_controller = None
+        self.station.spectrometer_reader = SimpleNamespace(is_ready=True)
+        self.station._on_power_reading(self.reading(stable=False))
+        frame = SpectrumFrame([974, 976, 978], [10, 50, 10], None, peak_intensity=50)
+        params = {"currentA": 5.02}
+        for invalid_frame, received_at in [
+            (None, None),
+            (frame, time.monotonic() - 10),
+            (replace(frame, integration_ready=False), time.monotonic()),
+        ]:
+            self.station.latest_spectrum = invalid_frame
+            self.station.latest_spectrum_received_monotonic_s = received_at
+            with self.assertRaisesRegex(ValueError, "实时光谱"):
+                self.backend.dispatch("manual.capturePanelPoint", params)
+            self.assertEqual(self.station.record_store.snapshot(), ())
+
+        self.station.latest_spectrum_received_monotonic_s = time.monotonic()
+        self.station.latest_spectrum = replace(frame, saturation=SpectrumSaturationResult(True, 50, 3))
+        rejected = self.backend.dispatch("manual.capturePanelPoint", params)
+        self.assertEqual(rejected["manualTest"]["capture"]["state"], "failed")
+        self.assertEqual(self.station.record_store.snapshot(), ())
+
+        self.station.latest_spectrum = frame
+        result = self.backend.dispatch("manual.capturePanelPoint", params)
+        self.assertEqual(result["manualTest"]["capture"]["state"], "recorded")
+        record, = self.station.record_store.snapshot()
+        self.assertEqual(record.wavelength, [974, 976, 978])
+        self.assertEqual(record.intensity, [10, 50, 10])
+
+    def test_panel_point_rejects_invalid_parameters_and_missing_or_stale_power(self):
+        cmd = "manual.capturePanelPoint"
+        params = {"currentA": 21.23}
+        with self.assertRaisesRegex(ValueError, "断开"):
+            self.backend.dispatch(cmd, params)
+        self.station.power_supply_controller = None
+        for key in ["currentA", "voltageV"]:
+            for bad in [True, 0, -1, "1", float("nan"), float("inf")]:
+                with self.subTest(key=key, bad=bad), self.assertRaises(ValueError):
+                    self.backend.dispatch(cmd, {**params, key: bad})
+        self.station.automatic.state = AutomaticTestState.WAITING_STABLE
+        with self.assertRaisesRegex(RuntimeError, "自动测试"):
+            self.backend.dispatch(cmd, params)
+        self.station.automatic.state = AutomaticTestState.IDLE
+        self.station.power_meter_reader.is_ready = False
+        with self.assertRaisesRegex(ValueError, "功率采集"):
+            self.backend.dispatch(cmd, params)
+        self.station.power_meter_reader.is_ready = True
+        with self.assertRaisesRegex(ValueError, "实时功率读数"):
+            self.backend.dispatch(cmd, params)
+        self.station._on_power_reading(self.reading(stable=False))
+        self.station.latest_power_received_monotonic_s = time.monotonic() - 10
+        with self.assertRaisesRegex(ValueError, "实时功率读数"):
+            self.backend.dispatch(cmd, params)
+        self.station._on_power_reading(replace(self.reading(stable=False), power_w=float("nan")))
+        with self.assertRaisesRegex(ValueError, "实时功率读数"):
+            self.backend.dispatch(cmd, params)
+        self.assertEqual(self.station.record_store.snapshot(), ())
         self.assertEqual(self.controller.writes, [])
 
     def test_tdk_stable_capture_reads_immediately_then_validates_and_records(self):

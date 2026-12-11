@@ -169,18 +169,10 @@ class AutoIntegrationSearch:
         return next_us, False, False
 
 
-@lru_cache(maxsize=1)
 def load_legacy_ch341_controller_class() -> type:
-    path = TOOLS_ROOT / "legacy_ch341_control.py"
-    spec = importlib.util.spec_from_file_location("legacy_ch341_control", path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"无法加载旧版 CH341 控制器：{path}")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    controller_class = getattr(module, "CH341I2CController", None)
-    if controller_class is None:
-        raise RuntimeError(f"在 {path} 中未找到 CH341I2CController")
-    return controller_class
+    from tools.ch341_i2c_controller import CH341I2CController
+
+    return CH341I2CController
 
 
 from .ch341_ports import Ch341DeviceDescriptor, get_location_path_from_interface_path
@@ -337,6 +329,8 @@ def read_power_status_value(ch341_controller: Any, i2c_address: int, command: li
     if not success:
         raw_command = " ".join(f"{item:02X}" for item in command)
         raise RuntimeError(f"I2C 命令 {raw_command} 读取失败：{result}")
+    if command[1] == 0x8C and (len(result) != 4 or list(result[:2]) != [0x5A, 0x28] or result[3] > 99):
+        raise RuntimeError(f"LPOWER 输出电流回读帧无效：{result}")
     return decode_i2c_value(result)
 
 
@@ -811,14 +805,9 @@ class PowerMeterReaderThread(WorkerThread):
                             continue
                         self.status.emit("功率计自动重连成功，继续采集")
                         connection_generation += 1
-                        self.reset_stability_window()
-                        detector = PowerStabilityDetector(
-                            stable_window_s,
-                            stability_limit_percent,
-                            absolute_span_limit_w,
-                            absolute_floor_w=absolute_floor_w,
-                            noise_jump_w=noise_jump_w,
-                        )
+                        # A reconnect discards detector history but keeps the active
+                        # setpoint token. The next loop rebuilds from current settings.
+                        self._stability_reset_requested.set()
                         next_poll_at = time.monotonic()
                         break
                     else:
@@ -1134,6 +1123,8 @@ class SpectrometerReaderThread(WorkerThread):
         self,
         wavelength: Any,
         intensity: Any,
+        *,
+        captured_monotonic_s: float = math.nan,
     ) -> tuple[list[float], list[float]] | None:
         averaged = self._spectrum_averager.add(
             wavelength,
@@ -1150,6 +1141,7 @@ class SpectrometerReaderThread(WorkerThread):
                 averaged[1],
                 calculate_stats(averaged[0], averaged[1]),
                 source_saturation=self._spectrum_averager.source_saturation,
+                captured_monotonic_s=captured_monotonic_s,
             )
         return averaged
 
@@ -1160,6 +1152,7 @@ class SpectrometerReaderThread(WorkerThread):
         stats: Any,
         *,
         source_saturation: SpectrumSaturationResult | None = None,
+        captured_monotonic_s: float = math.nan,
     ) -> None:
         """Analyze an averaged frame on the reader thread and publish it.
 
@@ -1219,6 +1212,7 @@ class SpectrometerReaderThread(WorkerThread):
                 peak_wavelength_nm=stats.peak_wavelength_nm,
                 centroid_nm=stats.centroid_nm,
                 fwhm_nm=stats.fwhm_nm,
+                captured_monotonic_s=captured_monotonic_s,
             )
         )
 
@@ -1386,6 +1380,7 @@ class SpectrometerReaderThread(WorkerThread):
                         self._active_integration_time_us = current_integration_us
                         self.integration_time_changed.emit(current_integration_us)
                 wavelength, intensity = spectrometer.read_spectrum()
+                captured_monotonic_s = time.monotonic()
                 if self._stop_requested.is_set():
                     break
                 # A fixed-time request may arrive while the native read is in
@@ -1402,7 +1397,9 @@ class SpectrometerReaderThread(WorkerThread):
                         self._point_integration_ready = True
                         auto_integration_waiting_for_operator = False
                     if auto_integration_waiting_for_operator:
-                        self._publish_averaged_spectrum(wavelength, intensity)
+                        self._publish_averaged_spectrum(
+                            wavelength, intensity, captured_monotonic_s=captured_monotonic_s,
+                        )
                         self._stop_requested.wait(self.settings.interval_ms / 1000.0)
                         continue
                     try:
@@ -1418,7 +1415,9 @@ class SpectrometerReaderThread(WorkerThread):
                                 "waiting_center", current_integration_us, peak_counts,
                                 integration_search.adjustment_count,
                             )
-                            self._publish_analyzed_spectrum(wavelength, intensity, stats)
+                            self._publish_analyzed_spectrum(
+                                wavelength, intensity, stats, captured_monotonic_s=captured_monotonic_s,
+                            )
                             self._stop_requested.wait(self.settings.interval_ms / 1000.0)
                             continue
                     (
@@ -1431,7 +1430,9 @@ class SpectrometerReaderThread(WorkerThread):
                             "failed", current_integration_us, peak_counts, integration_search.adjustment_count,
                         )
                         auto_integration_waiting_for_operator = True
-                        self._publish_averaged_spectrum(wavelength, intensity)
+                        self._publish_averaged_spectrum(
+                            wavelength, intensity, captured_monotonic_s=captured_monotonic_s,
+                        )
                         self.auto_integration_failed.emit(
                             {
                                 "peak_counts": peak_counts,
@@ -1464,7 +1465,9 @@ class SpectrometerReaderThread(WorkerThread):
                             # At a device limit there is no newer setting to wait
                             # for; keep the live spectrum visible so the operator
                             # can adjust the receiver position.
-                            self._publish_averaged_spectrum(wavelength, intensity)
+                            self._publish_averaged_spectrum(
+                                wavelength, intensity, captured_monotonic_s=captured_monotonic_s,
+                            )
                         self._stop_requested.wait(self.settings.interval_ms / 1000.0)
                         continue
                     if self._point_generation:
@@ -1487,7 +1490,7 @@ class SpectrometerReaderThread(WorkerThread):
                     except (TypeError, ValueError):
                         peak_counts = math.nan
                     self._report_point_integration("locked", current_integration_us, peak_counts, 0)
-                self._publish_averaged_spectrum(wavelength, intensity)
+                self._publish_averaged_spectrum(wavelength, intensity, captured_monotonic_s=captured_monotonic_s)
                 self._stop_requested.wait(self.settings.interval_ms / 1000.0)
         except Exception as exc:
             _LOGGER.exception("光谱仪采集线程失败")

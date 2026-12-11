@@ -14,6 +14,7 @@ from combined_test.devices import (
 from combined_test.models import PowerMeterOption
 from combined_test.tdk_power_supply import (
     list_tdk_serial_resources,
+    TDK_DEFAULT_ADDRESS,
     probe_tdk_serial_resource,
 )
 from combined_test.ru_power_supply import probe_ru_serial_resource
@@ -271,6 +272,8 @@ class DeviceDiscoveryService:
             if backend.power_supply_detect_thread is not None:
                 return
             controller_kind = station.power_supply_kind
+            tdk_baud = station.configuration["tdkBaudRate"]
+            tdk_resource = station.configuration["tdkResource"]
             ru_baud = station.configuration["ruBaudRate"]
             ru_address = station.configuration["ruAddress"]
             xfr_baud = station.configuration["xfrBaudRate"]
@@ -303,7 +306,7 @@ class DeviceDiscoveryService:
                     elif controller_kind == "ru":
                         matched = probe_ru_serial_resource(resource, baud_rate=ru_baud, address=ru_address)
                     else:
-                        matched = probe_tdk_serial_resource(resource)
+                        matched = probe_tdk_serial_resource(resource, baud_rate=tdk_baud)
                     if matched:
                         verified.append(str(resource))
                 return controller_kind, verified
@@ -317,20 +320,27 @@ class DeviceDiscoveryService:
         def on_completed(result: tuple[str, list[Any]]) -> None:
             kind, devices = result
             with backend._lock:
-                if kind == "xfr" and (station.power_supply_kind != kind or station.configuration["xfrBaudRate"] != xfr_baud):
+                if (
+                    kind == "tdk" and (station.power_supply_kind != kind or station.configuration["tdkBaudRate"] != tdk_baud)
+                    or kind == "xfr" and (station.power_supply_kind != kind or station.configuration["xfrBaudRate"] != xfr_baud)
+                ):
                     backend.power_supply_detection_detail = ""
                     return
                 if kind in SERIAL_SUPPLY_KINDS:
                     label = SUPPLY_LABELS["xfr"] if kind == "xfr" else kind.upper()
                     backend.power_supply_resources = [str(resource) for resource in devices]
                     backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 {label} 串口"
+                    if kind == "tdk" and not devices:
+                        backend.power_supply_detection_detail += (
+                            f"（{tdk_baud} baud，地址 {TDK_DEFAULT_ADDRESS}）"
+                        )
                 else:
                     backend.ch341_descriptors = list(devices)
                     backend.ch341_discovery_state = "ready" if devices else "empty"
                     backend.ch341_scan_error = ""
                     self._select_ch341_after_scan(station, devices)
                     backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 CH341 设备"
-            if kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS:
+            if kind in {"ru", "xfr"}:
                 with station._lock:
                     baud = xfr_baud if kind == "xfr" else ru_baud
                     if (station.power_supply_kind == kind and station.power_supply_controller is None
@@ -341,6 +351,24 @@ class DeviceDiscoveryService:
                         if devices and selected not in devices:
                             station.configuration[resource_key] = str(devices[0])
                             backend._persist_configuration()
+            if kind == "tdk":
+                with station._lock:
+                    if (
+                        len(devices) == 1
+                        and station.power_supply_kind == kind
+                        and station.power_supply_controller is None
+                        and station.configuration["tdkBaudRate"] == tdk_baud
+                        and station.configuration["tdkResource"] == tdk_resource
+                        and tdk_resource != devices[0]
+                    ):
+                        station.configuration["tdkResource"] = str(devices[0])
+                        try:
+                            backend._persist_configuration()
+                        except Exception as exc:
+                            station.configuration["tdkResource"] = tdk_resource
+                            backend.notify("error", "TDK 串口保存失败", str(exc))
+                            return
+                backend.notify("info" if devices else "warning", "TDK 识别", backend.power_supply_detection_detail)
             if kind == "ch341":
                 backend.notify(
                     "info",

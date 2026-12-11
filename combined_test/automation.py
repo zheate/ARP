@@ -378,10 +378,10 @@ def build_test_dwells(settings: AutomaticTestSettings) -> tuple[float, ...]:
     if str(settings.current_plan_mode).strip().lower() != "custom":
         return (0.0,) * len(currents)
     holds = {
-        round(float(point.current_a), 2): float(point.dwell_s)
+        _to_centiampere(point.current_a, "指定停留点"): float(point.dwell_s)
         for point in settings.custom_current_points
     }
-    return tuple(holds.get(round(current, 2), 0.0) for current in currents)
+    return tuple(holds.get(_to_centiampere(current, "测试点"), 0.0) for current in currents)
 
 
 def automatic_post_stable_delay_s(index: int, point_count: int) -> float:
@@ -452,6 +452,7 @@ def validate_automatic_test_settings(
     stable_window_s: float,
     post_stable_delay_s: float,
     minimum_ramp_down_interval_s: float = MIN_POWER_SUPPLY_COMMAND_INTERVAL_S,
+    auto_integration: bool = False,
 ) -> AutomaticTestSettings:
     """Validate settings shared by the UI and automatic runner."""
     currents = build_test_currents(settings)
@@ -474,7 +475,8 @@ def validate_automatic_test_settings(
         raise ValueError("稳定窗口必须大于 0 s")
     if not math.isfinite(post_stable_delay) or post_stable_delay < 0.0:
         raise ValueError("稳定后等待时间必须大于或等于 0 s")
-    minimum_timeout_s = stable_window + post_stable_delay
+    stability_time_s = 2 * stable_window if settings.use_spectrometer and auto_integration else stable_window
+    minimum_timeout_s = stability_time_s + post_stable_delay
     if not math.isfinite(settings.point_timeout_s) or settings.point_timeout_s < minimum_timeout_s:
         raise ValueError(f"单点超时不能小于 {minimum_timeout_s:.1f} s")
     if not math.isfinite(settings.pause_ramp_down_timeout_s) or settings.pause_ramp_down_timeout_s < 0.0:

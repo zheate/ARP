@@ -202,8 +202,8 @@ export function ShippingReportWorkflow({ disabled }: { disabled: boolean }) {
     setFields(nextFields)
     setCustomFields(nextCustomFields)
     setReportLanguage(preference.reportLanguage ?? "en")
+    setEncircledEnergyNa(preference.encircledEnergyNa ?? DEFAULT_ENCIRCLED_ENERGY_NA)
     if (nextType === "spectrum") {
-      setEncircledEnergyNa(preference.encircledEnergyNa ?? DEFAULT_ENCIRCLED_ENERGY_NA)
       const axis = preferredSpectrumAxis(nextInspection, currentA)
       setAxisMode(axis.mode)
       setAxisMinimum(axis.minimum)
@@ -286,7 +286,6 @@ export function ShippingReportWorkflow({ disabled }: { disabled: boolean }) {
   const changeReportType = (nextType: ShippingReportType) => {
     if (!inspection) return
     setReportType(nextType)
-    initializeFields(inspection, nextType, operatingCurrentA)
     setError("")
   }
 
@@ -298,7 +297,7 @@ export function ShippingReportWorkflow({ disabled }: { disabled: boolean }) {
   const changeOperatingCurrent = (currentA: number) => {
     if (!inspection) return
     setOperatingCurrentA(currentA)
-    if (reportType === "spectrum" && axisMode === "counts" && !axisMaximumEditedRef.current) {
+    if (inspection.allowedReportTypes.includes("spectrum") && axisMode === "counts" && !axisMaximumEditedRef.current) {
       setAxisMaximum(suggestedSpectrumAxisMaximum(inspection.points, currentA))
     }
     const point = inspection.points.find((item) => Math.abs(item.currentA - currentA) < 1e-9)
@@ -663,6 +662,16 @@ export function BatchShippingReportWorkflow({ disabled }: { disabled: boolean })
   const [generating, setGenerating] = useState(false)
   const previewRequestRef = useRef(0)
 
+  const initializeSpectrumAxis = useCallback((inspection: ShippingWorkbookInspection, currentA: number) => {
+    const axis = preferredSpectrumAxis(inspection, currentA)
+    setAxisMode(axis.mode)
+    setAxisMinimum(axis.minimum)
+    setAxisMaximum(axis.maximum)
+    axisMaximumEditedRef.current = false
+    setWavelengthMinimum(Number(axis.wavelengthMinimum.toFixed(2)))
+    setWavelengthMaximum(Number(axis.wavelengthMaximum.toFixed(2)))
+  }, [])
+
   const initializeFields = useCallback((inspection: ShippingWorkbookInspection, nextType: ShippingReportType, currentA: number) => {
     const point = Number.isFinite(currentA)
       ? inspection.points.find((item) => Math.abs(item.currentA - currentA) < 1e-9)
@@ -682,17 +691,11 @@ export function BatchShippingReportWorkflow({ disabled }: { disabled: boolean })
     ])))
     setCustomFields(nextCustomFields)
     setReportLanguage(preference.reportLanguage ?? "en")
-    if (nextType === "spectrum") {
-      setEncircledEnergyNa(preference.encircledEnergyNa ?? DEFAULT_ENCIRCLED_ENERGY_NA)
-      const axis = preferredSpectrumAxis(inspection, currentA)
-      setAxisMode(axis.mode)
-      setAxisMinimum(axis.minimum)
-      setAxisMaximum(axis.maximum)
-      axisMaximumEditedRef.current = false
-      setWavelengthMinimum(Number(axis.wavelengthMinimum.toFixed(2)))
-      setWavelengthMaximum(Number(axis.wavelengthMaximum.toFixed(2)))
+    setEncircledEnergyNa(preference.encircledEnergyNa ?? DEFAULT_ENCIRCLED_ENERGY_NA)
+    if (inspection.allowedReportTypes.includes("spectrum")) {
+      initializeSpectrumAxis(inspection, currentA)
     }
-  }, [])
+  }, [initializeSpectrumAxis])
 
   const updateMeasuredFields = useCallback((inspection: ShippingWorkbookInspection, nextType: ShippingReportType, currentA: number) => {
     const point = inspection.points.find((item) => Math.abs(item.currentA - currentA) < 1e-9)
@@ -709,7 +712,7 @@ export function BatchShippingReportWorkflow({ disabled }: { disabled: boolean })
     if (resetFields) initializeFields(inspection, nextType, currentA)
     else if (Number.isFinite(currentA)) {
       updateMeasuredFields(inspection, nextType, currentA)
-      if (nextType === "spectrum" && axisMode === "counts" && !axisMaximumEditedRef.current) {
+      if (inspection.allowedReportTypes.includes("spectrum") && axisMode === "counts" && !axisMaximumEditedRef.current) {
         setAxisMaximum(suggestedSpectrumAxisMaximum(inspection.points, currentA))
       }
     }
@@ -822,14 +825,26 @@ export function BatchShippingReportWorkflow({ disabled }: { disabled: boolean })
   }
 
   const changeReportType = async (nextType: ShippingReportType) => {
-    if (!batch || busy) return
-    setReportType(nextType)
+    if (!batch || busyRef.current) return
     setOutcomes({})
-    const item = batch.items.find((candidate) => candidate.status === "ready" && candidate.allowedReportTypes.includes(nextType) && (!Number.isFinite(operatingCurrentA) || candidate.currents.includes(operatingCurrentA)))
-    if (!item) return
+    const compatible = (candidate: ShippingReportBatchItem) => candidate.status === "ready"
+      && candidate.allowedReportTypes.includes(nextType)
+      && (!Number.isFinite(operatingCurrentA) || candidate.currents.includes(operatingCurrentA))
+    const item = batch.items.find((candidate) => candidate.sourcePath === representative?.sourcePath && compatible(candidate))
+      ?? batch.items.find(compatible)
+    if (!item || item.sourcePath === representative?.sourcePath) {
+      setReportType(nextType)
+      if (!item) setPreviewPages([])
+      setError("")
+      return
+    }
     try {
       setBusy(true)
-      await inspectRepresentative(item, nextType, operatingCurrentA, true)
+      const inspection = await inspectRepresentative(item, nextType, operatingCurrentA, false)
+      if (nextType === "spectrum" && !representative?.allowedReportTypes.includes("spectrum")) {
+        initializeSpectrumAxis(inspection, operatingCurrentA)
+      }
+      setReportType(nextType)
       setError("")
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))

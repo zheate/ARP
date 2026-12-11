@@ -146,7 +146,7 @@ class StationRuntimeTests(unittest.TestCase):
         self.assertTrue(progress["powerStable"])
         self.assertEqual(progress["elapsedS"], 5.0)
 
-    def _simulate_stable_hold(self, *, stable=lambda _t: True, samples=lambda _t: True, wave=lambda _t: True, spectral=False, dwell=0.0, pause=False, stop_at=None, full_point=False, point_count=2, index=0, power_supply_kind="ch341"):
+    def _simulate_stable_hold(self, *, stable=lambda _t: True, samples=lambda _t: True, wave=lambda _t: True, power=lambda _t: 1.3, spectral=False, dwell=0.0, pause=False, stop_at=None, full_point=False, point_count=2, index=0, power_supply_kind="ch341"):
         station = self.backend.runtime
         station.power_supply_kind = power_supply_kind
         station.configuration["powerSupplyKind"] = power_supply_kind
@@ -168,7 +168,7 @@ class StationRuntimeTests(unittest.TestCase):
         def publish():
             now = clock[0]
             if samples(now):
-                station._on_power_reading(PowerMeterReading(now, 1.3, stable(now), 0.01, 10.0, 1.3))
+                station._on_power_reading(PowerMeterReading(now, power(now), stable(now), 0.01, 10.0, 1.3))
             if spectral:
                 station.latest_spectrum = SimpleNamespace(
                     saturation=SimpleNamespace(saturated=False), stats=None, smsr=None,
@@ -238,6 +238,8 @@ class StationRuntimeTests(unittest.TestCase):
         cases = (
             ({"dwell": 4.0}, 4.0),
             ({"dwell": 4.0, "pause": True}, 7.0),
+            ({"dwell": 4.0, "stable": lambda t: not 1.0 <= t < 3.0}, 4.0),
+            ({"dwell": 4.0, "stable": lambda t: not 3.0 <= t < 6.0}, 6.0),
             ({"stable": lambda t: t >= 2.0}, 2.0),
             ({"samples": lambda t: t >= 2.0}, 2.0),
             ({"spectral": True, "wave": lambda t: t >= 2.0}, 2.0),
@@ -257,6 +259,19 @@ class StationRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(TimeoutError, "等待稳定超时"):
             self._simulate_stable_hold(power_supply_kind="tdk", stable=lambda _t: False)
 
+    def test_custom_dwell_records_measured_power_each_second_during_excursion(self) -> None:
+        recorder = MagicMock()
+        self.backend.runtime.automatic_sample_recorder = recorder
+        elapsed, _, _ = self._simulate_stable_hold(
+            power_supply_kind="tdk", full_point=True, dwell=4.0,
+            stable=lambda t: not 1 <= t < 3,
+            power=lambda t: 0.8 if 1 <= t < 3 else 1.3,
+        )
+        self.assertEqual(elapsed, 4.0)
+        rows = [call.args[0] for call in recorder.write.call_args_list]
+        self.assertEqual([(row.point_elapsed_s, row.optical_power_w) for row in rows],
+                         [(1, 0.8), (2, 0.8), (3, 1.3), (4, 1.3)])
+
     def test_tdk_timeout_validation_no_longer_includes_removed_confirmation(self) -> None:
         station = self.backend.runtime
         station.power_supply_kind = "tdk"
@@ -265,6 +280,81 @@ class StationRuntimeTests(unittest.TestCase):
         station.power_supply_kind = "ch341"
         with self.assertRaisesRegex(ValueError, "单点超时"):
             station._automatic_settings()
+
+    def test_auto_integration_timeout_requires_two_windows_only_with_active_spectrum(self) -> None:
+        station = self.backend.runtime
+        station.configuration.update(autoIntegration=True)
+        for supply, base, minimum in (("tdk", 5.0, 10.0), ("ch341", 15.0, 20.0)):
+            with self.subTest(supply=supply):
+                station.power_supply_kind = supply
+                station.spectrometer_reader = None
+                station.configuration["pointTimeoutS"] = base
+                self.assertEqual(station._automatic_settings().point_timeout_s, base)
+                station.spectrometer_reader = MagicMock(is_ready=True)
+                with self.assertRaisesRegex(ValueError, f"单点超时不能小于 {minimum:.1f} s"):
+                    station._automatic_settings()
+                station.configuration["pointTimeoutS"] = minimum
+                self.assertEqual(station._automatic_settings().point_timeout_s, minimum)
+                station.configuration.update(autoIntegration=False, pointTimeoutS=base)
+                self.assertEqual(station._automatic_settings().point_timeout_s, base)
+                station.configuration["autoIntegration"] = True
+
+    def test_automatic_point_shares_timeout_across_stability_and_hold(self) -> None:
+        station = self.backend.runtime
+        station.power_supply_kind = "ch341"
+        settings = AutomaticTestSettings(use_spectrometer=False, point_timeout_s=6.0)
+        station.automatic.settings = settings
+        station.automatic.currents = (2.0,)
+        station.automatic.current_index = 0
+        reading = PowerMeterReading(4.0, 4.0, True, 0.0, 4.0, 4.0)
+
+        for dwell in (0.0, 3.0):
+            with self.subTest(dwell=dwell):
+                station.automatic.dwell_times_s = (dwell,)
+                clock = 0.0
+                pauses = iter(((1.0, 3.0), (8.0, 2.0)))
+                next_pause = next(pauses)
+                first_stable = False
+
+                def advance(seconds):
+                    nonlocal clock
+                    clock = round(clock + seconds, 6)
+                    return False
+
+                def resume():
+                    nonlocal clock, next_pause
+                    if next_pause is not None and clock >= next_pause[0]:
+                        duration = next_pause[1]
+                        clock += duration
+                        next_pause = next(pauses, None)
+                        return duration
+                    return 0.0
+
+                def measure(**_kwargs):
+                    nonlocal first_stable
+                    if clock >= 7.0 and not first_stable:
+                        first_stable = True
+                        return reading, None
+                    return None
+
+                with (
+                    patch("tauri_bridge.station_automatic.time.monotonic", side_effect=lambda: clock),
+                    patch("tauri_bridge.station_automatic.time.sleep", side_effect=advance),
+                    patch.object(station._automatic_stop, "wait", side_effect=advance),
+                    patch.object(station, "_await_automatic_resume", side_effect=resume),
+                    patch.object(station, "_wait_for_automatic_acquisition"),
+                    patch.object(station, "_set_automatic_current"),
+                    patch.object(station, "_begin_automatic_measurement_window", return_value=(0, 0)),
+                    patch.object(station, "_fresh_automatic_measurement", side_effect=measure),
+                    patch.object(station, "_require_power_supply") as supply,
+                ):
+                    with self.assertRaisesRegex(TimeoutError, "未能连续保持稳定"):
+                        station._run_automatic_point(0, 2.0, settings)
+
+                self.assertTrue(first_stable)
+                self.assertIsNone(next_pause)
+                self.assertEqual(clock, 6.0 + 3.0 + 2.0 + dwell)
+                supply.assert_not_called()
 
     def test_final_point_waits_ten_seconds_and_reports_the_matching_target(self) -> None:
         for point_count, index in ((1, 0), (2, 1)):
@@ -382,7 +472,58 @@ class StationRuntimeTests(unittest.TestCase):
         self.assertFalse(normal_result.stable)
         self.assertEqual(low_current_detector.tolerance, 0.5)
         self.assertEqual(normal_current_detector.tolerance, 0.2)
-        self.assertEqual(automatic_wavelength_stability_tolerance_nm(1.0), 0.2)
+        for current in (0.1, 1.0, 2.0, 2.0 + 1e-9):
+            self.assertEqual(automatic_wavelength_stability_tolerance_nm(current), 0.5)
+        for current in (None, -1, 0, 2.0 + 2e-9):
+            self.assertEqual(automatic_wavelength_stability_tolerance_nm(current), 0.2)
+
+    def test_automatic_exit_restores_configured_manual_window_and_limit(self) -> None:
+        station = self.backend.runtime
+        reader = MagicMock()
+        station.power_meter_reader = reader
+        station.configuration.update(stableWindowS=3.25, stabilityLimitPercent=0.35)
+        for failure in (None, RuntimeError("自动测试已停止")):
+            with (
+                self.subTest(failure=failure),
+                patch.object(station, "safe_ramp_down"),
+                patch.object(station, "_queue_automatic_export"),
+                patch.object(station, "record_store"),
+                patch.object(station, "_run_automatic_point", side_effect=failure),
+            ):
+                station.automatic.settings = AutomaticTestSettings()
+                station.automatic.currents = (1.0,)
+                station._begin_automatic_measurement_window(1.0)
+                reader.update_stability_settings.assert_called_with(5.0, 0.35, None)
+                if failure:
+                    station._automatic_stop.set()
+                station._run_automatic()
+                reader.update_stability_settings.assert_called_with(3.25, 0.35)
+
+    def test_automatic_start_and_point_reset_wavelength_under_the_reading_lock(self) -> None:
+        station = self.backend.runtime
+        station.power_supply_controller = _FakeController()
+        station.configuration["powerMeterResource"] = "ASRL3::INSTR"
+        station.power_meter_reader = MagicMock(is_ready=True)
+        resets = []
+
+        def detector(window_s, tolerance):
+            self.assertTrue(station._lock._is_owned())
+            resets.append((window_s, tolerance))
+            return WavelengthStabilityDetector(window_s, tolerance)
+
+        with (
+            patch("tauri_bridge.station_automatic.WavelengthStabilityDetector", side_effect=detector),
+            patch("tauri_bridge.station_automatic.threading.Thread"),
+            patch.object(station, "_begin_recording_session"),
+            patch.object(station, "_fresh_automatic_measurement", return_value=(MagicMock(), None)),
+        ):
+            station.start_automatic({"sn": "LOCK-TEST"})
+            station.latest_wavelength_stable = True
+            station.latest_wavelength_span_nm = 0.01
+            station._wait_for_automatic_stability(station.automatic.settings, 1.0)
+        self.assertEqual(resets, [(5.0, 0.2), (5.0, 0.5)])
+        self.assertFalse(station.latest_wavelength_stable)
+        self.assertEqual(station.latest_wavelength_span_nm, math.inf)
 
     def test_standard_test_requires_five_seconds_of_power_and_wavelength_stability(self) -> None:
         window_s = automatic_stability_window_s("standard", 3.0)
@@ -600,6 +741,56 @@ class StationRuntimeTests(unittest.TestCase):
             now[0] += seconds
         return SimpleNamespace(monotonic=lambda: now[0], sleep=sleep), now, sleeps
 
+    def test_ch341_output_off_rechecks_residual_current_once_at_bus_cadence(self) -> None:
+        station = self.backend.runtime
+        station.power_supply_kind = station.configuration["powerSupplyKind"] = "ch341"
+        cases = (
+            ((0.07,), None),
+            ((0.08,), None),
+            ((0.10,), None),
+            ((0.11, 0.10), None),
+            ((0.11, 0.12), "0.120 A（两次回读均超出 ±0.100 A）"),
+            ((0.11, RuntimeError("read failed")), "read failed"),
+        )
+        for automatic in (False, True):
+            for readings, error in cases:
+                with self.subTest(automatic=automatic, readings=readings):
+                    station._clear_shutdown_result()
+                    station._last_power_supply_command_at = None
+                    station.active_current_a = 0
+                    station.latest_power_supply_output_voltage_v = 19.94
+                    controller = _FakeController()
+                    station.power_supply_controller = controller
+                    clock, now, _ = self.shutdown_clock()
+                    read_times = []
+
+                    def read_current():
+                        value = readings[len(read_times)]
+                        read_times.append(now[0])
+                        if isinstance(value, Exception):
+                            raise value
+                        return value
+
+                    close = station.safe_ramp_down if automatic else lambda: station.set_output({"enabled": False})
+                    with patch("tauri_bridge.station_runtime.time", clock), \
+                            patch.object(controller, "read_output_current", read_current), \
+                            patch.object(controller, "set_output_enabled", wraps=controller.set_output_enabled) as switch:
+                        if error is None:
+                            close()
+                            self.assertTrue(station.shutdown_output_off_confirmed)
+                        else:
+                            with self.assertRaises(RuntimeError) as rejected:
+                                close()
+                            self.assertIn(error, str(rejected.exception))
+                            self.assertFalse(station.shutdown_confirmed)
+                            with self.assertRaisesRegex(Exception, "下电尚未确认"):
+                                station._require_output_safety()
+                    switch.assert_called_once_with(False)
+                    self.assertEqual(read_times, [1.1, 2.2][:len(readings)])
+                    expected = readings[0] if isinstance(readings[-1], Exception) else readings[-1]
+                    self.assertEqual(station.shutdown_measured_current_a, expected)
+                    self.assertIsNone(station.latest_power_supply_output_voltage_v)
+
     def test_ramp_down_waits_for_current_to_settle_after_one_output_off(self) -> None:
         station = self.backend.runtime
         for kind in ("ru", "tdk"):
@@ -674,13 +865,13 @@ class StationRuntimeTests(unittest.TestCase):
         station.active_current_a = 0
         clock, _, sleeps = self.shutdown_clock()
         with patch("tauri_bridge.station_runtime.time", clock), \
-                patch.object(controller, "set_output_current", side_effect=RuntimeError("write failed")) as set_current, \
+                patch.object(controller, "set_output_current", side_effect=[RuntimeError("write failed"), None]) as set_current, \
                 patch.object(controller, "read_output_current", side_effect=[0.4, 0.0]) as read_current, \
                 patch.object(controller, "set_output_enabled", wraps=controller.set_output_enabled) as set_output:
             # Start with a nonzero target to exercise the ramp's write-failure branch.
             station.active_current_a = 0.5
             station.safe_ramp_down()
-        set_current.assert_called_once_with(0.0)
+        self.assertEqual([call.args for call in set_current.call_args_list], [(0.0,), (0.0,)])
         set_output.assert_called_once_with(False)
         self.assertEqual(read_current.call_count, 2)
         self.assertEqual(sleeps, [0.05])
@@ -860,12 +1051,35 @@ class StationRuntimeTests(unittest.TestCase):
             while self.backend.snapshot({"stationId": "1"})["devices"]["powerSupply"]["detecting"] and time.monotonic() < deadline:
                 time.sleep(0.01)
 
-        completed = self.backend.snapshot({"stationId": "1"})["devices"]["powerSupply"]
+        snapshot = self.backend.snapshot({"stationId": "1"})
+        completed = snapshot["devices"]["powerSupply"]
         self.assertFalse(completed["detecting"])
         self.assertEqual(completed["detail"], "识别完成：发现 1 个 TDK 串口")
+        self.assertFalse(completed["connected"])
+        self.assertEqual(snapshot["configuration"]["tdkResource"], "ASRL7::INSTR")
+        self.assertEqual(self.backend.settings.get("runtime/configuration")["tdkResource"], "ASRL7::INSTR")
+
+    def test_tdk_discovery_keeps_selected_port_when_multiple_supplies_answer(self) -> None:
+        ports = ["ASRL7::INSTR", "ASRL9::INSTR"]
+        for selected in ["", "ASRL9::INSTR"]:
+            with (
+                self.subTest(selected=selected),
+                patch("tauri_bridge.device_discovery.list_tdk_serial_resources", return_value=ports),
+                patch("tauri_bridge.device_discovery.probe_tdk_serial_resource", return_value=True),
+            ):
+                self.backend.dispatch("app.configure", {"powerSupplyKind": "tdk", "tdkResource": selected})
+                self.backend.dispatch("device.refresh", {"device": "powerSupply"})
+                deadline = time.monotonic() + 1
+                while self.backend.power_supply_detect_thread is not None and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                snapshot = self.backend.snapshot()
+                self.assertEqual(snapshot["devices"]["powerSupply"]["resources"], ports)
+                self.assertEqual(snapshot["configuration"]["tdkResource"], selected)
 
     def test_tdk_discovery_excludes_power_meter_and_keeps_only_verified_supply(self) -> None:
-        self.backend.dispatch("app.configure", {"stationId": "1", "powerSupplyKind": "tdk"})
+        self.backend.dispatch("app.configure", {
+            "stationId": "1", "powerSupplyKind": "tdk", "tdkBaudRate": 9600, "tdkResource": "ASRL9::INSTR",
+        })
         self.backend.power_meter_options = [
             PowerMeterOption(
                 resource="ASRL3::INSTR",
@@ -875,8 +1089,8 @@ class StationRuntimeTests(unittest.TestCase):
             )
         ]
 
-        def probe(resource: str) -> bool:
-            return resource == "ASRL9::INSTR"
+        def probe(resource: str, *, baud_rate: int = 115200) -> bool:
+            return resource == "ASRL9::INSTR" and baud_rate == 9600
 
         with (
             patch(
@@ -899,9 +1113,19 @@ class StationRuntimeTests(unittest.TestCase):
         supply = self.backend.snapshot({"stationId": "1"})["devices"]["powerSupply"]
         self.assertEqual(supply["resources"], ["ASRL9::INSTR"])
         self.assertEqual(
-            [call.args[0] for call in probe_resource.call_args_list],
-            ["ASRL7::INSTR", "ASRL9::INSTR"],
+            [(call.args[0], call.kwargs["baud_rate"]) for call in probe_resource.call_args_list],
+            [("ASRL7::INSTR", 9600), ("ASRL9::INSTR", 9600)],
         )
+        with patch("tauri_bridge.station_runtime.TdkLambdaPowerSupply") as driver:
+            driver.return_value.connect_device.return_value = (True, "TDK GEN80-42")
+            driver.return_value.read_output_current.return_value = 0.0
+            connected = self.backend.dispatch("powerSupply.connect", {})
+            driver.assert_called_once_with("ASRL9::INSTR", baud_rate=9600)
+            driver.return_value.set_output_enabled.assert_not_called()
+            self.assertTrue(connected["devices"]["powerSupply"]["connected"])
+            with self.assertRaisesRegex(ValueError, "断开电源"):
+                self.backend.dispatch("app.configure", {"tdkBaudRate": 19200})
+        self.backend.runtime.power_supply_controller = None
 
     def test_test_stage_label_is_metadata_including_numeric_labels(self) -> None:
         for label in ("熔接前", "2"):
@@ -1373,6 +1597,7 @@ class StationRuntimeTests(unittest.TestCase):
         controller = MagicMock()
         controller.is_connected = True
         controller.disconnect_device.return_value = False
+        controller.read_output_current.return_value = 0.0
         station.power_supply_controller = controller
 
         with self.assertRaisesRegex(RuntimeError, "无法确认设备已经断开"):
@@ -1594,7 +1819,7 @@ class StationRuntimeTests(unittest.TestCase):
                     (
                         [0, 0, 24, 68],
                         [0, 0, 12, 34],
-                        [0, 0, 4, 56],
+                        [0x5A, 0x28, 4, 56],
                         [0, 0, 37, 25],
                     )
                 )

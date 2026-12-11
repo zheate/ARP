@@ -856,9 +856,70 @@ class ShippingReportTests(unittest.TestCase):
 
             self.assertEqual(
                 preferences["pole"]["selectedFields"],
-                [definition.key for definition in POLE_FIELD_DEFINITIONS],
+                ["power", "operatingCurrent", "operatingVoltage", "slopeEfficiency",
+                 "electroOpticalEfficiency", "coolingTemperature"],
             )
             self.assertEqual(preferences["spectrum"]["encircledEnergyNa"], "0.17")
+
+    def test_pole_report_includes_available_parameters_without_spectrum_curves(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "source.xlsx"
+            records = [replace(self._record(current), wavelength=[], intensity=[]) for current in (1.0, 2.0, 3.0)]
+            save_test_records(source, records, session=self._session())
+            inspection = inspect_shipping_workbook(source)
+            self.assertEqual(inspection.allowed_report_types, ("pole",))
+            definitions = inspection.to_payload()["fieldDefinitions"]["pole"]
+            self.assertEqual([field["key"] for field in definitions], [field.key for field in SPECTRUM_FIELD_DEFINITIONS])
+            suggestions = suggested_field_values(inspection, ShippingReportType.POLE, 3.0)
+            self.assertEqual(suggestions["centerWavelength"], "976.03")
+            self.assertEqual(suggestions["fwhm"], "0.3")
+            self.assertEqual(suggestions["wavelengthCurrentCoefficient"], "0.01")
+
+            request = replace(
+                self._request(ShippingReportType.POLE),
+                fields={key: SelectedReportField(True, value) for key, value in {
+                    **suggestions, "na017Energy": "95.5", "powerFluctuation": "0",
+                }.items()},
+                encircled_energy_na="0.175",
+            )
+            batch_request = build_batch_shipping_report_request(inspection, self._request_payload(request))
+            validate_shipping_report_request(inspection, batch_request)
+            figures = _HeadlessShippingReportRenderer(inspection, batch_request).build()
+            labels = {artist.get_text() for figure in figures for artist in figure.texts}
+            self.assertTrue({"Center Wavelength", "Spectral Width (FWHM)", "NA 0.175 Encircled Energy", "95.5"} <= labels)
+            output = generate_shipping_report(source, Path(temp_dir) / "pole.pdf", batch_request)
+            self.assertGreater(output.stat().st_size, 10_000)
+
+            settings = JsonSettings(Path(temp_dir) / "report.json")
+            save_shipping_report_preferences(settings, batch_request)
+            preference = load_shipping_report_preferences(settings)["pole"]
+            self.assertEqual(preference["encircledEnergyNa"], "0.175")
+            self.assertEqual(preference["manualValues"]["powerFluctuation"], "0")
+
+    def test_long_pole_summary_paginates_with_all_selected_parameters(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "source.xlsx"
+            self._write(source)
+            inspection = inspect_shipping_workbook(source)
+            custom_fields = tuple(
+                ReportFieldDefinition(f"custom-{index}", f"Custom parameter {index}", "", "single")
+                for index in range(30)
+            )
+            request = replace(
+                self._request(ShippingReportType.POLE),
+                custom_fields=custom_fields,
+                fields={
+                    **{field.key: SelectedReportField(True, "1") for field in POLE_FIELD_DEFINITIONS},
+                    **{field.key: SelectedReportField(True, "value") for field in custom_fields},
+                },
+            )
+            validate_shipping_report_request(inspection, request)
+            figures = _HeadlessShippingReportRenderer(inspection, request).build()
+            self.assertGreater(len(figures), 1)
+            summary_labels = [artist.get_text() for figure in figures for artist in figure.texts]
+            for field in custom_fields:
+                self.assertEqual(summary_labels.count(field.label), 1)
+            self.assertIn("Detailed Measurement Data", summary_labels)
 
     def test_custom_report_fields_are_validated_rendered_and_remembered(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

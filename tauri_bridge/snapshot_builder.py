@@ -365,7 +365,10 @@ class SnapshotBuilder:
                     "detail": power_supply_detection_detail if power_supply_detecting or (supply is None and power_supply_detection_detail) else power_supply_detail,
                     "connected": supply is not None,
                     "detecting": power_supply_detecting,
-                    "outputEnabled": bool(supply and supply.output_enabled),
+                    "outputEnabled": (
+                        None if active_st._lpower_switching or (supply and active_st.power_supply_kind == "ch341"
+                        and active_st.shutdown_requested and not active_st.shutdown_confirmed) else supply.output_enabled if supply else False
+                    ),
                     "activeCurrentA": finite(active_st.active_current_a),
                     "inputVoltageV": finite(active_st.latest_power_supply_input_voltage_v),
                     "outputVoltageV": finite(active_st.latest_power_supply_output_voltage_v),

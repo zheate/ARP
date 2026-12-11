@@ -1,4 +1,6 @@
 import math
+import random
+import statistics
 import unittest
 
 from combined_test.core import (
@@ -46,6 +48,88 @@ class PowerStabilityDetectorTests(unittest.TestCase):
         self.assertAlmostEqual(result.stable_duration_s, 4.2)
         self.assertFalse(result.stable)
         self.assertEqual(detector.add_sample(4.3, 12.0).stable_duration_s, 0.0)
+
+    def test_duration_does_not_dilute_a_recent_excursion_with_older_samples(self) -> None:
+        detector = PowerStabilityDetector(5.0, 0.2)
+        for i in range(40):
+            detector.add_sample(i / 10, 100.0)
+        self.assertEqual(detector.add_sample(4.0, 100.4).stable_duration_s, 0.0)
+        self.assertAlmostEqual(detector.add_sample(4.1, 100.4).stable_duration_s, 0.1)
+
+    def test_qualifying_duration_does_not_grow_back_across_an_earlier_step(self) -> None:
+        detector = PowerStabilityDetector(10.0, 0.2)
+        for i in range(40):
+            detector.add_sample(i / 10, 100.0)
+        for i in range(40, 66):
+            result = detector.add_sample(i / 10, 100.4)
+        self.assertFalse(result.stable)
+        self.assertAlmostEqual(result.stable_duration_s, 2.5)
+
+    def test_qualifying_duration_does_not_reset_on_two_sample_noise(self) -> None:
+        detector = PowerStabilityDetector(5.0, 0.2)
+        rng = random.Random(13)
+        powers = [rng.gauss(10.0, 0.008) for _ in range(51)]
+        relative_two_sigma = 200 * statistics.stdev(powers) / statistics.mean(powers)
+        self.assertGreater(relative_two_sigma, 0.15)
+        self.assertLess(relative_two_sigma, 0.17)
+        detector.add_sample(0, powers[0])
+        for i, power in enumerate(powers[1:], 1):
+            with self.subTest(sample=i):
+                result = detector.add_sample(i / 10, power)
+                self.assertGreater(result.stable_duration_s, 0.0)
+                self.assertEqual(result.stable, i == 50)
+
+    def test_qualifying_duration_stops_at_a_persistently_unstable_suffix(self) -> None:
+        detector = PowerStabilityDetector(5.0, 0.2)
+        for i in range(20):
+            detector.add_sample(i / 10, 10.0)
+        for i in range(20, 51):
+            result = detector.add_sample(i / 10, 10.0 + (i % 2) * 0.024)
+        self.assertFalse(result.stable)
+        self.assertLess(result.stable_duration_s, 0.4)
+
+    def test_noise_progress_requires_two_round_trips_in_the_contiguous_trace(self) -> None:
+        detector = PowerStabilityDetector(5.0, 0.2, noise_jump_w=0.1)
+        for i in range(50):
+            result = detector.add_sample(i / 10, 1.0 + (i % 2) * 0.1)
+            self.assertFalse(result.stable)
+            self.assertAlmostEqual(result.stable_duration_s, i / 10 if i >= 4 else 0)
+        self.assertTrue(detector.add_sample(5.0, 1.0).stable)
+        self.assertEqual(detector.add_sample(8.0, 1.1).stable_duration_s, 0.0)
+        self.assertEqual(detector.add_sample(8.1, 1.0).stable_duration_s, 0.0)
+        self.assertEqual(detector.add_sample(8.2, 1.1).stable_duration_s, 0.0)
+        self.assertEqual(detector.add_sample(8.3, 1.0).stable_duration_s, 0.0)
+        self.assertAlmostEqual(detector.add_sample(8.4, 1.1).stable_duration_s, 0.4)
+
+    def test_dark_and_substep_mean_noise_are_not_exempt(self) -> None:
+        for low in (-0.03, 0.0, 0.03):
+            with self.subTest(low=low):
+                detector = PowerStabilityDetector(5.0, 0.2, noise_jump_w=0.104)
+                for i in range(51):
+                    result = detector.add_sample(i / 10, low + (i % 2) * 0.104)
+                    self.assertFalse(result.stable)
+                    self.assertEqual(result.stable_duration_s, 0.0)
+
+    def test_single_long_square_step_is_not_exempt(self) -> None:
+        detector = PowerStabilityDetector(5.0, 0.2, noise_jump_w=0.104)
+        for i, power in enumerate([10.0] * 15 + [10.104] * 20 + [10.0] * 16):
+            result = detector.add_sample(i / 10, power)
+            if i in (15, 35):
+                self.assertEqual(result.stable_duration_s, 0.0)
+        self.assertFalse(result.stable)
+        self.assertAlmostEqual(result.stable_duration_s, 1.5)
+
+    def test_balanced_multilevel_jumps_are_not_exempt(self) -> None:
+        for direction in (-1, 1):
+            with self.subTest(direction=direction):
+                detector = PowerStabilityDetector(4.0, 0.2, noise_jump_w=0.1)
+                raw = PowerStabilityDetector(4.0, 0.2)
+                for t, level in enumerate((0, 1, 2, 1, 0)):
+                    power = 1.0 + direction * level * 0.1
+                    result = detector.add_sample(t, power)
+                    baseline = raw.add_sample(t, power)
+                self.assertFalse(result.stable)
+                self.assertEqual(result, baseline)
 
     def test_historical_span_argument_does_not_override_relative_limits(self) -> None:
         detector = PowerStabilityDetector(
@@ -142,11 +226,15 @@ class PowerStabilityDetectorTests(unittest.TestCase):
         self.assertFalse(result.stable)
 
     def test_non_positive_mean_never_reports_stable(self) -> None:
-        detector = PowerStabilityDetector(window_s=3.0, stability_limit_percent=0.2)
-        for elapsed_s in (0.0, 0.75, 1.5, 2.25, 3.0):
-            result = detector.add_sample(elapsed_s, 0.0)
-        self.assertFalse(result.stable)
-        self.assertTrue(math.isinf(result.stability_percent))
+        for power in (-1.0, 0.0):
+            detector = PowerStabilityDetector(window_s=3.0, stability_limit_percent=0.2)
+            for elapsed_s in (0.0, 0.75, 1.5, 2.25, 3.0):
+                result = detector.add_sample(elapsed_s, power)
+            self.assertFalse(result.stable)
+            self.assertTrue(math.isinf(result.stability_percent))
+            self.assertTrue(math.isnan(result.effective_limit_w))
+            self.assertTrue(math.isnan(result.drift_limit_w))
+            self.assertFalse(result.drift_exceeded)
 
     def test_non_finite_reading_never_reports_stable(self) -> None:
         detector = PowerStabilityDetector(window_s=3.0, stability_limit_percent=0.2)
@@ -165,6 +253,14 @@ class PowerStabilityDetectorTests(unittest.TestCase):
 
 
 class WavelengthStabilityDetectorTests(unittest.TestCase):
+    def test_window_margin_accepts_only_roundoff_for_both_detectors(self) -> None:
+        for detector in (WavelengthStabilityDetector(3, 0.2), PowerStabilityDetector(3, 0.2)):
+            for elapsed in (0, 0.75, 1.5, 2.25, 2.95, 2.99):
+                self.assertFalse(detector.add_sample(elapsed, 976).stable)
+            result = detector.add_sample(math.nextafter(3.0, 0.0), 976)
+            self.assertTrue(result.stable)
+            self.assertLess(result.window_s, 3.0)
+
     def test_uses_absolute_nm_window_rule(self) -> None:
         detector = WavelengthStabilityDetector(window_s=3.0, tolerance=0.2)
         for elapsed_s, wavelength_nm in zip(

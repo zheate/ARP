@@ -291,8 +291,13 @@ class RuProductTests(unittest.TestCase):
         self.backend.dispatch("powerSupply.setOutput", {"enabled": True})
         self.backend.dispatch("powerSupply.setCurrent", {"currentA": 4})
         self.port.fail_register = (6, 150)
-        self.station.disconnect_power_supply()
+        with self.assertRaisesRegex(RuntimeError, "Modbus"):
+            self.station.disconnect_power_supply()
         self.assertFalse(self.port.output)
+        self.assertFalse(self.station.shutdown_confirmed)
+        self.assertFalse(self.port.closed)
+        self.port.fail_register = None
+        self.station.disconnect_power_supply()
         self.assertTrue(self.port.closed)
         self.assertIsNone(self.station.power_supply_controller)
 

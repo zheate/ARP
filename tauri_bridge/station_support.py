@@ -10,6 +10,7 @@ from combined_test.devices import extract_power_resource_name
 from combined_test.models import PowerMeterOption
 from combined_test.record_store import AttemptValidity
 from combined_test.runtime_logging import get_runtime_logger
+from combined_test.tdk_power_supply import TDK_DEFAULT_BAUD_RATE
 
 
 _LOGGER = get_runtime_logger("station_support")
@@ -30,6 +31,7 @@ MANUAL_CONTROL_METHODS = frozenset(
         "powerMeter.setRelativeZero",
         "powerMeter.background.learn",
         "powerMeter.background.cancel",
+        "manual.capturePanelPoint",
         "manual.saveExcel",
         "spectrometer.start",
         "spectrometer.stop",
@@ -85,7 +87,7 @@ class AutomaticPointQualityError(RuntimeError):
 
 
 SERIAL_SUPPLY_KINDS = frozenset({"tdk", "ru", "xfr"})
-VERIFIED_SHUTDOWN_SUPPLY_KINDS = frozenset({"ru", "xfr"})
+VERIFIED_SHUTDOWN_SUPPLY_KINDS = SERIAL_SUPPLY_KINDS | {"ch341"}
 SUPPLY_LABELS = {"ch341": "CH341 I²C", "tdk": "TDK RS232", "ru": "VARIED RU RS232", "xfr": "Sorensen XFR 150-18"}
 
 DEFAULT_CONFIGURATION: dict[str, Any] = {
@@ -99,6 +101,7 @@ DEFAULT_CONFIGURATION: dict[str, Any] = {
     "ch341SelectedLocationPath": "",
     "ch341PortBindings": [],
     "tdkResource": "",
+    "tdkBaudRate": TDK_DEFAULT_BAUD_RATE,
     "ruResource": "",
     "ruBaudRate": 9600,
     "ruAddress": 1,

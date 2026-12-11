@@ -24,7 +24,7 @@ class BackendDispatcher:
         st = self._backend.runtime
         guarded = method in {
             "app.configure", "powerSupply.connect", "powerSupply.setCurrent", "powerSupply.setVoltage",
-            "tec.connect", "tec.setTemperature", "tec.setEnabled",
+            "manual.capturePanelPoint", "tec.connect", "tec.setTemperature", "tec.setEnabled",
             "automatic.start", "automatic.resume", "automatic.retryPoint", "automatic.recoverPowerMeter",
             "automatic.recoverSpectrometer", "automatic.adjustSpectrum", "automatic.retryPersist",
         } or method.startswith("powerMeter.profile.") or (method == "powerSupply.setOutput" and params.get("enabled", False) is not False)
@@ -41,7 +41,7 @@ class BackendDispatcher:
 
         if st.power_stability.job and (
             method == "automatic.start" or method.startswith("powerMeter.profile.")
-            or method in {"powerSupply.setCurrent", "powerSupply.setVoltage", "powerMeter.setRelativeZero"}
+            or method in {"manual.capturePanelPoint", "powerSupply.setCurrent", "powerSupply.setVoltage", "powerMeter.setRelativeZero"}
             or (method == "powerSupply.setOutput" and params.get("enabled") is True)
         ):
             raise CommandRejected("control_conflict", "本底任务进行中，请先完成或取消")
@@ -72,6 +72,7 @@ class BackendDispatcher:
             "powerMeter.setRelativeZero": lambda p: st.set_relative_zero(p),
             "powerMeter.background.learn": lambda p: st.power_stability.start_background(p),
             "powerMeter.background.cancel": lambda _p: st.power_stability.cancel_background(),
+            "manual.capturePanelPoint": st.capture_panel_point,
             "manual.saveExcel": lambda _p: st.save_manual_records(),
             "spectrometer.start": lambda _p: st.start_spectrometer(),
             "spectrometer.stop": lambda _p: st.stop_spectrometer(),
@@ -111,6 +112,8 @@ class BackendDispatcher:
         if action is None:
             raise KeyError(method)
         result = action(params)
+        if method == "manual.saveExcel":
+            return {**backend.snapshot(params), **result}
         if method in {
             "device.refresh", "powerSupply.connect", "powerSupply.disconnect",
             "powerSupply.setCurrent", "powerSupply.setVoltage", "powerSupply.setOutput",
@@ -188,6 +191,7 @@ class BackendDispatcher:
         backend.validate_runtime_target(params)
         target_station = backend.runtime
         previous_kind = target_station.power_supply_kind
+        previous_tdk_baud = target_station.configuration["tdkBaudRate"]
         previous_xfr_baud = target_station.configuration["xfrBaudRate"]
         target_station.configure(params)
 
@@ -212,7 +216,9 @@ class BackendDispatcher:
                 backend.ch341_scan_error = ""
                 backend.ch341_descriptors = []
         if (
-            previous_kind != current_kind and {previous_kind, current_kind} & VERIFIED_SHUTDOWN_SUPPLY_KINDS
+            previous_kind != current_kind
+            and {previous_kind, current_kind} & VERIFIED_SHUTDOWN_SUPPLY_KINDS
+            or current_kind == "tdk" and previous_tdk_baud != target_station.configuration["tdkBaudRate"]
             or current_kind == "xfr" and previous_xfr_baud != target_station.configuration["xfrBaudRate"]
         ):
             with backend._lock:

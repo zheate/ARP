@@ -45,6 +45,7 @@ export interface CommandMap {
   "spectrometer.start": Entry<{}>
   "spectrometer.stop": Entry<{}>
   "spectrometer.saveCsv": Entry<{ path?: string }>
+  "manual.capturePanelPoint": Entry<{ currentA: number; voltageV: number | null }>
   "manual.saveExcel": Entry<{}>
   "automatic.start": Entry<Partial<AppConfiguration>>
   "automatic.pause": Entry<{}>

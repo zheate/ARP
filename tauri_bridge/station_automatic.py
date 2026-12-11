@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -29,6 +30,7 @@ from combined_test.automatic_samples import (
     automatic_sample_path,
 )
 from combined_test.core import WavelengthStabilityDetector
+from combined_test.device_interfaces import PowerSupply
 from combined_test.excel_export import ExcelTestRecord, save_test_records
 from combined_test.models import PowerMeterReading, SpectrumFrame
 from combined_test.record_store import AttemptValidity, SessionStatus
@@ -60,19 +62,19 @@ RELAXED_STABILITY_CURRENT_A = 2.0
 RELAXED_WAVELENGTH_STABILITY_TOLERANCE_NM = 0.5
 
 
+@dataclass
+class _AutomaticPointBudget:
+    deadline: float
+
+
 def automatic_voltage_read_delay_s(power_supply_kind: str, index: int, point_count: int) -> float:
     """Serial supplies read immediately after stability."""
     return 0.0 if power_supply_kind in SERIAL_SUPPLY_KINDS else automatic_post_stable_delay_s(index, point_count)
 
 
 def automatic_wavelength_stability_tolerance_nm(current_a: float | None) -> float:
-    """Use a wider centroid window only for the 2 A automatic point."""
-    if current_a is not None and math.isclose(
-        float(current_a),
-        RELAXED_STABILITY_CURRENT_A,
-        rel_tol=0.0,
-        abs_tol=1e-9,
-    ):
+    """Use a wider centroid tolerance for positive points through 2 A."""
+    if current_a is not None and 0.0 < float(current_a) <= RELAXED_STABILITY_CURRENT_A + 1e-9:
         return RELAXED_WAVELENGTH_STABILITY_TOLERANCE_NM
     return STANDARD_WAVELENGTH_STABILITY_TOLERANCE_NM
 
@@ -167,24 +169,20 @@ class StationAutomaticMixin:
     def _schedule_pause_safety_timeout(self) -> None:
         settings = self.automatic.settings
         timeout_s = 0.0 if settings is None else settings.pause_ramp_down_timeout_s
-        if timeout_s <= 0.0 or self._automatic_pause_holds_current:
+        if timeout_s <= 0.0:
             return
-        self._automatic_pause_generation += 1
         generation = self._automatic_pause_generation
 
         def wait_for_timeout() -> None:
             if self._automatic_resume.wait(timeout_s):
                 return
-            if (
-                generation != self._automatic_pause_generation
-                or self.automatic.state != AutomaticTestState.PAUSED
-                or self._automatic_pause_holds_current
-            ):
-                return
-            self.automatic_terminal_reason = self.automatic.pause_reason or "暂停等待超时"
-            self._automatic_stop.set()
-            self._automatic_resume.set()
-            self._start_emergency_ramp_down("暂停等待超时")
+            with self._automatic_pause_lock:
+                if (generation != self._automatic_pause_generation
+                        or self.automatic.state != AutomaticTestState.PAUSED
+                        or self._automatic_stop.is_set()):
+                    return
+                self.automatic_terminal_reason = "暂停等待超时"
+                self.request_emergency_stop(self.automatic_terminal_reason)
 
         threading.Thread(
             target=wait_for_timeout,
@@ -200,29 +198,33 @@ class StationAutomaticMixin:
         hold_current: bool,
         retry_point: bool,
     ) -> None:
-        now = datetime.now(timezone.utc)
-        settings = self.automatic.settings
-        timeout_s = 0.0 if settings is None else settings.pause_ramp_down_timeout_s
-        self.automatic_pause_kind = kind
-        self.automatic_pause_started_at_utc = now.isoformat(timespec="milliseconds")
-        self.automatic_pause_deadline_at_utc = (
-            None
-            if hold_current or timeout_s <= 0.0
-            else datetime.fromtimestamp(now.timestamp() + timeout_s, timezone.utc).isoformat(
-                timespec="milliseconds"
+        with self._automatic_pause_lock:
+            if self._automatic_stop.is_set() or self.automatic.state == AutomaticTestState.RAMPING_DOWN:
+                return
+            self._automatic_pause_generation += 1
+            now = datetime.now(timezone.utc)
+            settings = self.automatic.settings
+            timeout_s = 0.0 if settings is None else settings.pause_ramp_down_timeout_s
+            self.automatic_pause_kind = kind
+            self.automatic_pause_started_at_utc = now.isoformat(timespec="milliseconds")
+            self.automatic_pause_deadline_at_utc = (
+                None
+                if timeout_s <= 0.0
+                else datetime.fromtimestamp(now.timestamp() + timeout_s, timezone.utc).isoformat(
+                    timespec="milliseconds"
+                )
             )
-        )
-        self.automatic_pause_actions = AUTOMATIC_PAUSE_ACTIONS.get(
-            kind,
-            ("retry_point", "safe_end"),
-        )
-        self._automatic_retry_requested = retry_point
-        self._automatic_retry_reason = str(reason)
-        self._automatic_pause_holds_current = bool(hold_current)
-        self.automatic.pause(reason)
-        self.automatic_detail = f"已暂停：{reason}"
-        self._automatic_resume.clear()
-        self._schedule_pause_safety_timeout()
+            self.automatic_pause_actions = AUTOMATIC_PAUSE_ACTIONS.get(
+                kind,
+                ("retry_point", "safe_end"),
+            )
+            self._automatic_retry_requested = retry_point
+            self._automatic_retry_reason = str(reason)
+            self._automatic_pause_holds_current = bool(hold_current)
+            self.automatic.pause(reason)
+            self.automatic_detail = f"已暂停：{reason}"
+            self._automatic_resume.clear()
+            self._schedule_pause_safety_timeout()
 
     def _clear_automatic_pause(self) -> None:
         self.automatic_pause_kind = None
@@ -600,8 +602,9 @@ class StationAutomaticMixin:
             minimum_ramp_down_interval_s=(
                 0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else MIN_POWER_SUPPLY_COMMAND_INTERVAL_S
             ),
+            auto_integration=bool(self.configuration["autoIntegration"]),
         )
-        if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and self.power_supply_controller is not None:
+        if self.power_supply_kind in {"ru", "xfr"} and self.power_supply_controller is not None:
             currents = build_test_currents(validated)
             previous = 0.0
             for current in currents:
@@ -653,7 +656,7 @@ class StationAutomaticMixin:
             block("power_supply_not_connected", "请先连接电源控制器")
         if self.power_supply_identity_error:
             block("power_supply_identity_error", f"电源状态异常：{self.power_supply_identity_error}")
-        if float(self.active_current_a or 0.0) > 0.005:
+        if self.power_supply_kind != "ch341" and float(self.active_current_a or 0.0) > 0.005:
             block("output_current_not_zero", "开始自动测试前必须先将输出电流归零")
         if supply is not None and self.power_supply_kind in SERIAL_SUPPLY_KINDS and not supply.output_enabled:
             block(f"{self.power_supply_kind}_output_disabled", "请先开启电源输出")
@@ -712,15 +715,7 @@ class StationAutomaticMixin:
         self.automatic_terminal_reason = ""
         self._clear_shutdown_result()
         self.power_drop_protection.reset()
-        self.wavelength_stability_detector = WavelengthStabilityDetector(
-            automatic_stability_window_s(
-                self.configuration.get("selectedScriptId", "standard"),
-                self.configuration["stableWindowS"],
-            ),
-            STANDARD_WAVELENGTH_STABILITY_TOLERANCE_NM,
-        )
-        self.latest_wavelength_stable = False
-        self.latest_wavelength_span_nm = math.inf
+        self._reset_automatic_wavelength_stability(None)
         self.export_status = "recording"
         self.export_path = ""
         self.export_error = ""
@@ -769,6 +764,8 @@ class StationAutomaticMixin:
         except Exception as exc:
             if started_power_reader:
                 self.stop_power_meter()
+            else:
+                self._restore_manual_power_stability()
             if started_spectrum_reader:
                 self.stop_spectrometer()
             self._close_automatic_sample_recorder()
@@ -793,11 +790,21 @@ class StationAutomaticMixin:
                 self._automatic_thread.start()
         except Exception:
             self._automatic_stop.set()
+            self._restore_manual_power_stability()
             self.automatic.complete()
             self.automatic_finished_at = time.monotonic()
             self.automatic_detail = "启动已取消，请等待安全停止完成"
             self._close_automatic_sample_recorder()
             raise
+
+    def _restore_manual_power_stability(self) -> None:
+        with self._lock:
+            reader = self.power_meter_reader
+            if reader is not None:
+                reader.update_stability_settings(
+                    float(self.configuration["stableWindowS"]),
+                    float(self.configuration["stabilityLimitPercent"]),
+                )
 
     def _begin_automatic_measurement_window(
         self,
@@ -840,6 +847,9 @@ class StationAutomaticMixin:
             reading = self.latest_power
             frame = self.latest_spectrum
             current_spectrum_revision = self.spectrum_revision
+            wavelength_stable = self.latest_wavelength_stable
+            automatic_spectrum_generation = self._automatic_spectrum_generation
+            auto_integration = bool(self.configuration["autoIntegration"])
             power_received_at = self.latest_power_received_monotonic_s
             spectrum_received_at = self.latest_spectrum_received_monotonic_s
             if require_live:
@@ -871,10 +881,10 @@ class StationAutomaticMixin:
             return None
         if not use_spectrometer:
             return reading, None
-        if self.configuration["autoIntegration"] and (
-            self._automatic_spectrum_generation is None
+        if auto_integration and (
+            automatic_spectrum_generation is None
             or frame is None
-            or frame.acquisition_generation != self._automatic_spectrum_generation
+            or frame.acquisition_generation != automatic_spectrum_generation
             or not frame.integration_ready
         ):
             return None
@@ -890,9 +900,21 @@ class StationAutomaticMixin:
             return None
         if bool(getattr(frame.saturation, "saturated", False)):
             return None
-        if not self.latest_wavelength_stable:
+        if not wavelength_stable:
             return None
         return reading, frame
+
+    def _reset_automatic_wavelength_stability(self, current_a: float | None) -> None:
+        with self._lock:
+            self.wavelength_stability_detector = WavelengthStabilityDetector(
+                automatic_stability_window_s(
+                    self.configuration.get("selectedScriptId", "standard"),
+                    self.configuration["stableWindowS"],
+                ),
+                automatic_wavelength_stability_tolerance_nm(current_a),
+            )
+            self.latest_wavelength_stable = False
+            self.latest_wavelength_span_nm = math.inf
 
     def _wait_for_automatic_stability(
         self,
@@ -900,17 +922,10 @@ class StationAutomaticMixin:
         current_a: float,
         *,
         retry_reason: str = "",
+        budget: _AutomaticPointBudget | None = None,
     ) -> tuple[PowerMeterReading, Any, int, int]:
         """Wait for a fresh joint-stability latch for the active setpoint."""
-        self.wavelength_stability_detector = WavelengthStabilityDetector(
-            automatic_stability_window_s(
-                self.configuration.get("selectedScriptId", "standard"),
-                self.configuration["stableWindowS"],
-            ),
-            automatic_wavelength_stability_tolerance_nm(current_a),
-        )
-        self.latest_wavelength_stable = False
-        self.latest_wavelength_span_nm = math.inf
+        self._reset_automatic_wavelength_stability(current_a)
         stability_generation, spectrum_revision = self._begin_automatic_measurement_window(current_a)
         auto_integration = settings.use_spectrometer and bool(self.configuration["autoIntegration"])
         if auto_integration:
@@ -926,14 +941,17 @@ class StationAutomaticMixin:
         self.automatic_detail = (
             f"{retry_reason}，正在重新判稳" if retry_reason else f"正在等待 {current_a:g} A 稳定"
         )
-        point_deadline = time.monotonic() + settings.point_timeout_s
-        while time.monotonic() < point_deadline:
+        if budget is None:
+            budget = _AutomaticPointBudget(time.monotonic() + settings.point_timeout_s)
+        while True:
             if self._automatic_stop.is_set():
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
             paused_duration = self._await_automatic_resume()
             if paused_duration is None:
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
-            point_deadline += paused_duration
+            budget.deadline += paused_duration
+            if time.monotonic() > budget.deadline:
+                break
             if auto_integration and self._automatic_spectrum_generation is None:
                 power_measurement = self._fresh_automatic_measurement(
                     stability_generation=stability_generation,
@@ -954,10 +972,13 @@ class StationAutomaticMixin:
                 use_spectrometer=settings.use_spectrometer,
                 require_live=True,
             )
-            if measurement is not None:
+            remaining_s = budget.deadline - time.monotonic()
+            if measurement is not None and remaining_s >= 0.0:
                 reading, frame = measurement
                 return reading, frame, stability_generation, spectrum_revision
-            time.sleep(0.05)
+            if remaining_s <= 0.0:
+                break
+            time.sleep(min(0.05, remaining_s))
         raise TimeoutError(f"{current_a:g} A 测试点等待稳定超时")
 
     def _wait_for_automatic_stable_hold(
@@ -967,6 +988,8 @@ class StationAutomaticMixin:
         index: int,
         stability_generation: int,
         spectrum_revision: int,
+        *,
+        budget: _AutomaticPointBudget | None = None,
     ) -> tuple[PowerMeterReading, Any]:
         """Respect explicit dwell and controller-specific confirmation before reading."""
         required_s = automatic_voltage_read_delay_s(self.power_supply_kind, index, len(self.automatic.currents))
@@ -974,7 +997,7 @@ class StationAutomaticMixin:
         timer = StableHoldTimer(required_s, max(1.0, float(self.configuration["powerMeterIntervalMs"]) * 3.0 / 1000.0))
         started_at = time.monotonic()
         self.automatic_hold_started_at = started_at
-        deadline = started_at + dwell_s + settings.point_timeout_s
+        deadline = (budget.deadline if budget is not None else started_at + settings.point_timeout_s) + dwell_s
         next_sample_s = 1.0
         while True:
             paused_s = self._await_automatic_resume()
@@ -989,6 +1012,8 @@ class StationAutomaticMixin:
                 now = time.monotonic()
                 if self._automatic_stop.is_set():
                     raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+                if now > deadline:
+                    break
                 if self.automatic.state == AutomaticTestState.PAUSED:
                     continue
                 measurement = self._fresh_automatic_measurement(
@@ -1025,15 +1050,19 @@ class StationAutomaticMixin:
                     if elapsed_s >= required_s and now - started_at >= dwell_s:
                         return reading, frame
             if now >= deadline:
-                raise TimeoutError(
-                    f"{current_a:g} A 测试点未能连续保持稳定 {required_s:g} 秒"
-                    if required_s else f"{current_a:g} A 测试点等待稳定超时"
-                )
+                break
             while self.automatic_sample_recorder is not None and dwell_s > 0 and next_sample_s <= min(dwell_s, now - started_at):
                 self._write_automatic_second_sample(point_index=index + 1, elapsed_s=next_sample_s, target_current_a=current_a)
                 next_sample_s += 1.0
-            if self._automatic_stop.wait(0.05):
+            remaining_s = deadline - time.monotonic()
+            if remaining_s <= 0.0:
+                break
+            if self._automatic_stop.wait(min(0.05, remaining_s)):
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+        raise TimeoutError(
+            f"{current_a:g} A 测试点未能连续保持稳定 {required_s:g} 秒"
+            if required_s else f"{current_a:g} A 测试点等待稳定超时"
+        )
 
     @staticmethod
     def _stable_power_w(reading: PowerMeterReading) -> float:
@@ -1089,6 +1118,8 @@ class StationAutomaticMixin:
     def _set_automatic_current(self, current_a: float) -> None:
         generation = getattr(self, "_automatic_command_generation", self.command_safety.token())
         with self.command_safety.command(generation):
+            if self._automatic_stop.is_set():
+                raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
             self._set_automatic_current_impl(current_a)
 
     def _set_automatic_current_impl(self, current_a: float) -> None:
@@ -1127,7 +1158,10 @@ class StationAutomaticMixin:
         settings: AutomaticTestSettings,
     ) -> None:
         self._wait_for_automatic_acquisition()
-        self.automatic.set_state(AutomaticTestState.SETTING_CURRENT)
+        with self._lock:
+            if self._automatic_stop.is_set():
+                raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+            self.automatic.set_state(AutomaticTestState.SETTING_CURRENT)
         self._automatic_integration_progress = None
         self.automatic_detail = f"正在设置 {current_a:g} A"
         if settings.custom_hold_ramp_enabled:
@@ -1142,16 +1176,17 @@ class StationAutomaticMixin:
         else:
             self._set_automatic_current(current_a)
 
+        budget = _AutomaticPointBudget(time.monotonic() + settings.point_timeout_s)
         (
             stable_reading,
             stable_frame,
             stability_generation,
             spectrum_revision,
-        ) = self._wait_for_automatic_stability(settings, current_a)
+        ) = self._wait_for_automatic_stability(settings, current_a, budget=budget)
 
         dwell_s = self.automatic.current_dwell_s
         stable_reading, stable_frame = self._wait_for_automatic_stable_hold(
-            settings, current_a, index, stability_generation, spectrum_revision,
+            settings, current_a, index, stability_generation, spectrum_revision, budget=budget,
         )
 
         self._validate_automatic_spectrum(stable_frame)
@@ -1202,10 +1237,14 @@ class StationAutomaticMixin:
             smsr_db=math.nan if frame is None or frame.smsr is None else frame.smsr.smsr_db,
             test_station=str(self.configuration["station"]),
         )
-        self.automatic.set_state(AutomaticTestState.SAVING_POINT)
         with self._lock:
+            if self._automatic_stop.is_set():
+                raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+            self.automatic.set_state(AutomaticTestState.SAVING_POINT)
             self.automatic_stability_reading = stable_reading
         while True:
+            if self._automatic_stop.is_set():
+                raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
             try:
                 self.record_store.queue(
                     record,
@@ -1277,6 +1316,10 @@ class StationAutomaticMixin:
             if settings is None:
                 raise RuntimeError("自动测试配置不可用")
 
+            if self.power_supply_kind == "ch341":
+                with self.command_safety.command(self._automatic_command_generation):
+                    self.set_output({"enabled": True})
+
             if self._aging_test_selected():
                 self._run_aging_cycle()
                 self.safe_ramp_down()
@@ -1291,6 +1334,8 @@ class StationAutomaticMixin:
             for index, current_a in enumerate(self.automatic.currents):
                 self.automatic.current_index = index
                 while True:
+                    if self._automatic_stop.is_set():
+                        raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
                     try:
                         self._run_automatic_point(index, current_a, settings)
                         break
@@ -1309,7 +1354,8 @@ class StationAutomaticMixin:
                             raise
                         self._request_automatic_point_retry(AttemptValidity.DEVICE_ERROR, str(exc))
                     try:
-                        self._await_automatic_resume()
+                        if self._await_automatic_resume() is None:
+                            raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
                     except AutomaticPointRetry:
                         continue
 
@@ -1381,12 +1427,14 @@ class StationAutomaticMixin:
             self._clear_automatic_pause()
 
         finally:
+            self._restore_manual_power_stability()
             self.automatic_finished_at = time.monotonic()
 
     def safe_ramp_down(self) -> None:
         with self.command_safety.stopping(), self._safe_ramp_lock:
             self._tdk_voltage_burst_stop.set()
             self._shutdown_measurement_candidate = None
+            self._shutdown_off_acknowledged = False
             try:
                 with self._supply_io_lock:
                     measured_current_a, output_off_confirmed = self._safe_ramp_down_impl()
@@ -1394,7 +1442,7 @@ class StationAutomaticMixin:
                 self._record_shutdown_result(
                     confirmed=False,
                     measured_current_a=self._shutdown_measurement_candidate,
-                    output_off_confirmed=False,
+                    output_off_confirmed=self._shutdown_off_acknowledged,
                     reason=str(exc),
                 )
                 raise
@@ -1405,21 +1453,30 @@ class StationAutomaticMixin:
                 reason="电源输出已确认关闭" if output_off_confirmed else "电流已确认归零",
             )
 
+    def _finish_serial_shutdown(self, supply: PowerSupply, *, clear_setpoint: bool) -> tuple[float, bool]:
+        # Never infer OFF from a cached flag or from a zero-current reading.
+        supply.set_output_enabled(False)
+        self._shutdown_off_acknowledged = True
+        try:
+            if clear_setpoint:
+                supply.set_current(0.0)
+        finally:
+            measured = self._wait_for_zero_output_current(supply)
+        self.active_current_a = self.configuration["setCurrentA"] = 0.0
+        return measured, True
+
     def _safe_ramp_down_impl(self) -> tuple[float | None, bool]:
         if self.power_supply_identity_error:
             raise RuntimeError("CH341 端口身份校验失败，禁止下发电流指令；请先安全断开")
         supply = self._power_supply()
         if supply is None:
             return None, True
-        if self.power_supply_kind == "xfr" and self.shutdown_requested and not self.shutdown_confirmed:
+        if self.power_supply_kind == "ch341" and self.shutdown_requested and not self.shutdown_confirmed:
+            return self._switch_off_lpower(supply), True
+        if self.power_supply_kind in SERIAL_SUPPLY_KINDS and self.shutdown_requested and not self.shutdown_confirmed:
             # A write may have succeeded while its acknowledgement was lost.
             # Intermediate setpoints based on cached current could raise output.
-            supply.set_output_enabled(False)
-            supply.set_current(0.0)
-            measured_current_a = self._wait_for_zero_output_current(supply)
-            self.active_current_a = 0.0
-            self.configuration["setCurrentA"] = 0.0
-            return measured_current_a, True
+            return self._finish_serial_shutdown(supply, clear_setpoint=True)
         settings = self.automatic.settings
         if settings is None:
             try:
@@ -1457,24 +1514,17 @@ class StationAutomaticMixin:
             maximum_current_a=settings.maximum_current_a,
         )
         read_current_during_ramp = self.power_supply_kind in SERIAL_SUPPLY_KINDS
+        if not ramp_currents and self.power_supply_kind in SERIAL_SUPPLY_KINDS:
+            ramp_currents = (0.0,)
         for current_a in ramp_currents:
-            if self.power_supply_kind == "ch341":
-                previous = self._last_power_supply_command_at
-                if previous is not None:
-                    remaining = MIN_POWER_SUPPLY_COMMAND_INTERVAL_S - (time.monotonic() - previous)
-                    if remaining > 0.0:
-                        time.sleep(remaining)
-                self._last_power_supply_command_at = time.monotonic()
+            self._reserve_power_supply_command(wait=True, stopping=True)
             try:
                 supply.set_current(current_a)
             except Exception:
+                if self.power_supply_kind == "ch341":
+                    break  # Try module OFF even when a ramp write fails.
                 if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
-                    supply.set_output_enabled(False)
-                    measured_current_a = self._wait_for_zero_output_current(supply)
-                    self.active_current_a = 0.0
-                    self.configuration["setCurrentA"] = 0.0
-                    self.latest_power_supply_output_current_a = measured_current_a
-                    return measured_current_a, True
+                    return self._finish_serial_shutdown(supply, clear_setpoint=True)
                 raise
             self.active_current_a = current_a
             self.latest_power_supply_output_current_a = None
@@ -1482,22 +1532,22 @@ class StationAutomaticMixin:
                 if read_current_during_ramp:
                     read_current_during_ramp = self._refresh_live_power_supply_current(force=True)
                 time.sleep(settings.ramp_down_interval_s)
+        if self.power_supply_kind == "ch341":
+            return self._switch_off_lpower(supply), True
+        if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
+            return self._finish_serial_shutdown(supply, clear_setpoint=False)
         if not ramp_currents or ramp_currents[-1] != 0.0:
             supply.set_current(0.0)
         self.active_current_a = 0.0
         self.latest_power_supply_output_current_a = None
         self.configuration["setCurrentA"] = 0.0
-        if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
-            # Always send OUT 0; the cached flag cannot prove the physical
-            # state immediately after connecting to an already-running supply.
-            supply.set_output_enabled(False)
-        if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
-            measured_current_a = self._wait_for_zero_output_current(supply)
-            return measured_current_a, True
         return None, True
 
     def pause_automatic(self) -> None:
-        if self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED, AutomaticTestState.PAUSED}:
+        if self._automatic_stop.is_set() or self.automatic.state in {
+            AutomaticTestState.IDLE, AutomaticTestState.COMPLETED,
+            AutomaticTestState.PAUSED, AutomaticTestState.RAMPING_DOWN,
+        }:
             raise ValueError("当前状态不能暂停")
         if self.automatic.state == AutomaticTestState.SAVING_POINT:
             self.automatic_detail = "当前测试点正在保存，保存完成后再暂停"
@@ -1514,8 +1564,10 @@ class StationAutomaticMixin:
         action: str = "retry_point",
         params: dict[str, Any] | None = None,
     ) -> None:
-        if self.automatic.state != AutomaticTestState.PAUSED:
-            raise ValueError("当前状态不能重试")
+        with self._automatic_pause_lock:
+            if self.automatic.state != AutomaticTestState.PAUSED or self._automatic_stop.is_set():
+                raise ValueError("当前状态不能重试")
+            pause_generation = self._automatic_pause_generation
         action_name = str(action)
         if action_name not in self.automatic_pause_actions:
             raise ValueError(f"当前暂停状态不允许执行：{action_name}")
@@ -1557,13 +1609,17 @@ class StationAutomaticMixin:
                 self.spectrometer_reader.use_fixed_integration_time(
                     int(self.configuration["integrationTimeUs"])
                 )
-        self.automatic.set_state(self.automatic.paused_from_state)
-        self.automatic.pause_reason = ""
-        self._automatic_pause_holds_current = False
-        self._automatic_pause_generation += 1
-        self._clear_automatic_pause()
-        self._automatic_command_generation = self.command_safety.token()
-        self._automatic_resume.set()
+        with self._automatic_pause_lock:
+            if (self._automatic_stop.is_set() or self.automatic.state != AutomaticTestState.PAUSED
+                    or pause_generation != self._automatic_pause_generation):
+                raise RuntimeError("暂停状态已改变，不能恢复测试")
+            self.automatic.set_state(self.automatic.paused_from_state)
+            self.automatic.pause_reason = ""
+            self._automatic_pause_holds_current = False
+            self._automatic_pause_generation += 1
+            self._clear_automatic_pause()
+            self._automatic_command_generation = self.command_safety.token()
+            self._automatic_resume.set()
 
     def request_emergency_stop(self, reason: str = "操作者提前结束测试") -> None:
         self.command_safety.invalidate()

@@ -6,8 +6,8 @@
   gap: 0.5rem;
 }
 
-.manual-power-actions[data-serial="false"] {
-  grid-template-columns: minmax(0, 1fr);
+.manual-power-actions[data-serial="false"] > :first-child {
+  grid-column: 1 / -1;
 }
 
 .manual-power-parameters[data-serial="false"] { grid-template-columns: minmax(0, 1fr); }
@@ -52,6 +52,19 @@
 }
 
 .manual-device-card--power .manual-power-readouts { margin-top: 0.75rem; }
+
+.manual-panel-point input[type="number"] {
+  appearance: textfield;
+}
+
+.manual-panel-point input::-webkit-inner-spin-button,
+.manual-panel-point input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.manual-panel-point__status[data-tone="success"] > svg { color: var(--app-success); }
+.manual-panel-point__status[data-tone="error"] > svg { color: var(--app-danger); }
 
 .manual-device-grid .manual-device-card .manual-device-card__footer {
   margin-top: auto;

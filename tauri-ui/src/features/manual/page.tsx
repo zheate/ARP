@@ -1,3 +1,4 @@
+import { PanelPointControls } from "./panel-point-controls"
 import { Button } from "@/components/ui/button"
 import { PowerMeterZeroStatus } from "@/features/devices/power-meter-zero-status"
 import { TecDeviceCard } from "@/features/devices/tec-control"
@@ -7,7 +8,7 @@ import { NumericReadout } from "@/components/numeric-readout"
 import { CouplingCurrentControls, PowerCouplingView } from "@/components/power-coupling-view"
 import { PowerEfficiencyChart, PowerRealtimeChart, SpectrumRealtimeChart } from "@/features/charts/realtime"
 import { configurationsEqual, UpdateConfig } from "@/features/configuration/model"
-import { currentInputMaximum, DeviceSettingsDialog, DeviceSettingsKind, selectedPowerMeterRevision } from "@/features/devices/settings"
+import { currentInputMaximum, LpowerOutputControls, DeviceSettingsDialog, DeviceSettingsKind, selectedPowerMeterRevision } from "@/features/devices/settings"
 import { formatFixedNumber, formatNumber, formatTrimmedNumber, NumberInput, RealtimeMetricCards, RealtimePowerReadout, RunCommand, StatusDot } from "@/features/shared/controls"
 import { sameDeviceSnapshot, sameMeasurements, sameTecSnapshot } from "@/features/shared/snapshot-equality"
 import { type AppConfiguration, type BackendSnapshot } from "@/lib/backend"
@@ -65,6 +66,9 @@ export const ManualPage = memo(function ManualPage({
   const selectedSpectrometerResourceAvailable = spectrometerResources.includes(config.spectrometerResource)
   const displayedSpectrometerResource = selectedSpectrometerResourceAvailable ? config.spectrometerResource : ""
   const manualControlsAllowed = snapshot?.safety.manualControlsAllowed === true
+  const capture = snapshot?.manualTest?.capture
+  const [panelMode, setPanelMode] = useState<boolean | null>(null)
+  const showPanelInputs = !psu?.connected && (panelMode ?? (capture?.source === "panel"))
   const commandLockRef = useRef(false)
   const [applyingCurrent, setApplyingCurrent] = useState(false)
   const [applyingVoltage, setApplyingVoltage] = useState(false)
@@ -79,11 +83,11 @@ export const ManualPage = memo(function ManualPage({
   const setTargetCurrentA = (value: number) => setTargetDraft({ key: targetKey, value })
   const currentCommand = snapshot?.manualTest?.currentCommand
   const powerStopping = currentCommand?.stopping === true
-  const shutdownUnconfirmed = serial?.confirmedShutdown
+  const shutdownUnconfirmed = (!serial || serial.confirmedShutdown)
     && snapshot?.safety.shutdown.requested === true && !snapshot.safety.shutdown.confirmed
   const outputNeedsClosing = Boolean(psu?.outputEnabled || shutdownUnconfirmed)
   const currentControlReady = Boolean(active && manualControlsAllowed && psu?.connected && !psu.detecting &&
-    !closingOutput && !powerStopping && !shutdownUnconfirmed && (config.powerSupplyKind === "ch341" || psu.outputEnabled))
+    !closingOutput && !powerStopping && !shutdownUnconfirmed && psu.outputEnabled)
   const canApplyCurrent = currentControlReady && !applyingCurrent
   const maximumCurrentA = currentInputMaximum(config, snapshot)
   const voltageKey = serial?.voltageKey ?? "tdkVoltageV"
@@ -100,7 +104,7 @@ export const ManualPage = memo(function ManualPage({
     // its unavailable style. Hardware/workflow readiness still disables them.
     if (!manualControlsAllowed || powerStopping || commandLockRef.current || pending) return
     commandLockRef.current = true
-    if (args[0] === "powerSupply.setOutput") setTargetCurrentA(0)
+    if (args[0] === "powerSupply.setOutput" && (config.powerSupplyKind !== "ch341" || !args[1]?.enabled)) setTargetCurrentA(0)
     try {
       return await run(...args)
     } finally {
@@ -210,7 +214,7 @@ export const ManualPage = memo(function ManualPage({
               </span>
               <span className="manual-device-card__state shrink-0 flex items-center gap-1.5 text-xs text-muted-foreground">
                 <StatusDot state={shutdownUnconfirmed ? "error" : psu?.detecting ? "connecting" : psu?.connected ? "connected" : "disconnected"} />
-                {shutdownUnconfirmed ? "输出未确认" : psu?.detecting ? "识别中" : psu?.outputEnabled ? "输出中" : psu?.connected ? "已连接" : "未连接"}
+                {shutdownUnconfirmed || (psu?.connected && psu.outputEnabled === null) ? "输出状态未确认" : psu?.detecting ? "识别中" : psu?.outputEnabled ? "输出中" : psu?.connected ? "已连接" : "未连接"}
               </span>
             </div>
             <ChevronRight className="manual-device-card__chevron size-4" />
@@ -218,6 +222,13 @@ export const ManualPage = memo(function ManualPage({
           <CardContent className="manual-control-content manual-device-card__content">
 
             <div className="manual-device-card__body">
+              {showPanelInputs ? <PanelPointControls
+                capture={capture}
+                enabled={active && manualControlsAllowed && !pending && !powerStopping && !shutdownUnconfirmed}
+                meterRunning={Boolean(meter?.running && meter.ready !== false)}
+                hasSn={Boolean(config.sn.trim())}
+                run={runManualCommand}
+              /> : <>
               <div className="manual-tdk-actions manual-power-parameters" data-serial={config.powerSupplyKind !== "ch341"}>
                 {config.powerSupplyKind !== "ch341" && <div className="manual-power-setpoint">
                   <Label className="text-xs font-normal text-muted-foreground" htmlFor="manual-psu-voltage">设置电压 (V)</Label>
@@ -256,12 +267,16 @@ export const ManualPage = memo(function ManualPage({
                     : port?.online ? `连接 Device ${port.deviceIndex}` : "连接电源"
                   return <Button
                     className={`manual-action-button manual-action-button--disconnect h-9 text-sm font-medium ${psu?.connected ? "power-settings-disconnect" : ""}`}
-                    disabled={!active || psu?.detecting || powerStopping || (serialSupply ? psu?.outputEnabled : !psu?.connected && !ch341Ready)}
+                    disabled={!active || psu?.detecting || powerStopping || (serialSupply ? Boolean(psu?.outputEnabled) : !psu?.connected && !ch341Ready)}
                     onClick={() => void runManualCommand(psu?.connected ? "powerSupply.disconnect" : "powerSupply.connect", {}, true)}
                     variant={psu?.connected ? "destructive" : "default"}
                   ><span className="manual-device-button__label">{label}</span></Button>
                 })()}
-                {config.powerSupplyKind !== "ch341" && <>
+                {config.powerSupplyKind === "ch341" ? (
+                  <LpowerOutputControls disabled={!active || !psu?.connected || powerStopping || closingOutput}
+                    shutdownUnconfirmed={Boolean(shutdownUnconfirmed)} outputEnabled={psu?.outputEnabled}
+                    onChange={(enabled) => enabled ? runManualCommand("powerSupply.setOutput", { enabled }) : closeOutput()} />
+                ) : <>
                   <Button
                     className="manual-action-button manual-action-button--output h-9 text-sm font-medium"
                     disabled={!active || psu?.detecting || !psu?.connected || powerStopping || closingOutput}
@@ -274,6 +289,7 @@ export const ManualPage = memo(function ManualPage({
                 <span>输出电压： <span data-measurement="outputVoltageV" data-available={measuredVoltageV != null && Number.isFinite(measuredVoltageV)}><NumericReadout value={formatNumber(measuredVoltageV, "", 2)} /></span> V</span>
                 <span className={shutdownUnconfirmed ? "manual-power-measurement--unconfirmed" : undefined}>输出电流： <span data-measurement="outputCurrentA" data-available={measuredCurrentA != null && Number.isFinite(measuredCurrentA)}><NumericReadout value={config.powerSupplyKind === "ch341" ? formatNumber(measuredCurrentA, "", 2) : formatFixedNumber(measuredCurrentA, shutdownUnconfirmed ? 3 : 1)} /></span> A</span>
               </div>
+              </>}
             </div>
           </CardContent>
         </Card>
@@ -423,6 +439,7 @@ export const ManualPage = memo(function ManualPage({
           config={config}
           kind={openSettings}
           mode="manual"
+          panelEntryMode={{ checked: showPanelInputs, onChange: setPanelMode }}
           onClose={() => setOpenSettings(null)}
           onSave={handleSaveSettings}
           open={Boolean(openSettings)}

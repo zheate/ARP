@@ -29,7 +29,8 @@ class DiagnosticExportTests(unittest.TestCase):
         self.station.configuration["powerMeterSerialNumber"] = "EXPORT-PROBE"
         self.manager = self.station.power_stability
         self.samples = [(i * 0.1, (i % 2) * 0.15) for i in range(1801)]
-        self.manager._finish_learning(self.manager.job_epoch, self.samples, self.manager.identity(), self.manager.policy())
+        self.manager._finish_learning(self.manager.job_epoch, self.samples, self.manager.identity(), self.manager.policy(),
+                                      self.station.configuration["softwareGain"])
         self.frozen = self.manager.model
         self.assertIsNotNone(self.frozen)
         store = self.station.record_store
@@ -88,7 +89,7 @@ class DiagnosticExportTests(unittest.TestCase):
     def test_relearning_after_the_run_never_replaces_the_frozen_learning_trace(self):
         old_id = self.frozen.model_id
         self.manager._finish_learning(self.manager.job_epoch, [(t, p * 2) for t, p in self.samples],
-                                       self.manager.identity(), self.manager.policy())
+                                      self.manager.identity(), self.manager.policy(), self.station.configuration["softwareGain"])
         self.assertNotEqual(self.manager.model.model_id, old_id)
         with ZipFile(self.export()["path"]) as archive:
             bg = json.loads(archive.read("background.json"))

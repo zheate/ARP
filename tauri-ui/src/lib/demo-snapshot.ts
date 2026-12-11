@@ -67,6 +67,7 @@ export const DEMO_SNAPSHOT: BackendSnapshot = {
     xfrBaudRate: 9600,
     xfrVoltageV: 0,
     tdkResource: "TDK RS232",
+    tdkBaudRate: 115200,
     setCurrentA: 8,
     tdkVoltageV: 12,
     powerMeterResource: "ASRL3::INSTR",

@@ -102,13 +102,14 @@ SPECTRUM_FIELD_DEFINITIONS = (
     ReportFieldDefinition("fiberNa", "Fiber NA", "", "right"),
 )
 
-POLE_FIELD_DEFINITIONS = (
-    ReportFieldDefinition("power", "Output Power", "W", "single", "powerW"),
-    ReportFieldDefinition("operatingCurrent", "Operating Current", "A", "single", "currentA"),
-    ReportFieldDefinition("operatingVoltage", "Operating Voltage", "V", "single", "voltageV"),
-    ReportFieldDefinition("slopeEfficiency", "Slope Efficiency", "W/A", "single", "slopeEfficiencyWPerA"),
-    ReportFieldDefinition("electroOpticalEfficiency", "E-O efficiency", "%", "single", "efficiencyPercent"),
-    ReportFieldDefinition("coolingTemperature", "Cooling Temperature", "°C", "single"),
+# Keep the approved six-row Pole summary as the first-use selection.
+DEFAULT_POLE_SELECTED_FIELD_KEYS = (
+    "power", "operatingCurrent", "operatingVoltage", "slopeEfficiency",
+    "electroOpticalEfficiency", "coolingTemperature",
+)
+POLE_FIELD_DEFINITIONS = tuple(
+    replace(field, side="single", label="Output Power" if field.key == "power" else field.label)
+    for field in SPECTRUM_FIELD_DEFINITIONS
 )
 
 _CHINESE_REPORT_FIELD_LABELS = {
@@ -126,11 +127,6 @@ _CHINESE_REPORT_FIELD_LABELS = {
     "fiberCoreDiameter": "光纤芯径",
     "fiberNa": "光纤 NA",
 }
-
-# The approved Pole report sample presents this complete six-row summary.
-# Keep it as the first-use default while preserving any explicit user choice
-# (including an intentionally saved empty selection) in the JSON settings store.
-DEFAULT_POLE_SELECTED_FIELD_KEYS = tuple(field.key for field in POLE_FIELD_DEFINITIONS)
 
 
 @dataclass(frozen=True)
@@ -514,6 +510,20 @@ def _finite_or_none(value: Any) -> float | None:
     return result if math.isfinite(result) else None
 
 
+def has_percent_header(header: Any) -> bool:
+    return "%" in str(header).replace("％", "%")
+
+
+def workbook_ratio(value: float, header: Any, number_format: str | None, schema_version: str) -> float:
+    """Return a ratio. Excel percentage formats already store fractional values."""
+    if schema_version != REPORT_WORKBOOK_SCHEMA_VERSION and has_percent_header(header):
+        # Quoted or escaped percent signs are literals, not scaling operators.
+        fmt = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]|_.|\*.', "", number_format or "")
+        if "%" not in fmt:
+            return value / 100.0
+    return value
+
+
 def _required_number(value: Any, name: str) -> float:
     result = _finite_or_none(value)
     if result is None:
@@ -721,7 +731,14 @@ def inspect_shipping_workbook(path: Path | str) -> WorkbookInspection:
 
         def cell_value(row: int, key: str) -> Any:
             column = columns.get(key)
-            return None if column is None else sheet.cell(row=row, column=column).value
+            if column is None:
+                return None
+            cell = sheet.cell(row=row, column=column)
+            if key in {"efficiency", "pib"} and layout.detected_from_headers:
+                value = _finite_or_none(cell.value)
+                if value is not None:
+                    return workbook_ratio(value, sheet.cell(layout.header_row, column).value, cell.number_format, schema_version)
+            return cell.value
 
         points_by_current: dict[float, ReportPoint] = {}
         for row in range(layout.header_row + 1, sheet.max_row + 1):
@@ -925,7 +942,8 @@ def validate_shipping_report_request(inspection: WorkbookInspection, request: Sh
         raise ValueError("SN 不能为空")
     if request.report_type.value not in inspection.allowed_report_types:
         raise ValueError("该 Excel 的光谱数据不完整，只能生成 Pole 无光谱报告")
-    if request.report_type is ShippingReportType.SPECTRUM:
+    encircled_energy = request.fields.get("na017Energy")
+    if request.report_type is ShippingReportType.SPECTRUM or (encircled_energy and encircled_energy.include):
         encircled_energy_na = _required_number(request.encircled_energy_na, "Encircled Energy NA")
         if not 0 < encircled_energy_na <= 1:
             raise ValueError("Encircled Energy NA 必须大于 0 且不大于 1")
@@ -1132,12 +1150,12 @@ def load_shipping_report_preferences(settings: Any) -> dict[str, Any]:
             "manualValues": {str(key): str(value) for key, value in manual_values.items()},
             "customFields": normalized_custom_fields,
             "reportLanguage": stored_language,
-        }
-        if report_type is ShippingReportType.SPECTRUM:
-            preference["encircledEnergyNa"] = (
+            "encircledEnergyNa": (
                 str(settings.get(prefix + "encircled_energy_na", DEFAULT_ENCIRCLED_ENERGY_NA)).strip()
                 or DEFAULT_ENCIRCLED_ENERGY_NA
-            )
+            ),
+        }
+        if report_type is ShippingReportType.SPECTRUM:
             mode = str(settings.get(prefix + "axis_mode", SpectrumAxisMode.RELATIVE_DB.value))
             if mode not in {item.value for item in SpectrumAxisMode}:
                 mode = SpectrumAxisMode.RELATIVE_DB.value
@@ -1176,8 +1194,7 @@ def save_shipping_report_preferences(settings: Any, request: ShippingReportReque
         json.dumps([_field_payload(item) for item in request.custom_fields], ensure_ascii=False),
     )
     settings.set(prefix + "language", request.report_language.value)
-    if request.report_type is ShippingReportType.SPECTRUM:
-        settings.set(prefix + "encircled_energy_na", request.encircled_energy_na)
+    settings.set(prefix + "encircled_energy_na", request.encircled_energy_na)
     if request.spectrum_axis is not None:
         settings.set(prefix + "axis_mode", request.spectrum_axis.mode.value)
         settings.set(prefix + "axis_minimum", request.spectrum_axis.minimum)
