@@ -13,10 +13,33 @@ from threading import RLock
 from typing import Any, Callable, Iterator
 
 
+_VISA_ERROR_INVALID_OBJECT = -1073807346  # VI_ERROR_INV_OBJECT
+
+
 def _create_default_resource_manager() -> Any:
     import pyvisa
 
     return pyvisa.ResourceManager()
+
+
+def _close_resource_manager(manager: Any) -> None:
+    try:
+        manager.close()
+        return
+    except Exception as exc:
+        if getattr(exc, "error_code", None) != _VISA_ERROR_INVALID_OBJECT:
+            raise
+
+    # PyVISA stops at the first detached handle. Retire only invalid sessions
+    # and retry the manager once after closing the remaining resources.
+    for resource in manager.list_opened_resources():
+        try:
+            resource.close()
+        except Exception as exc:
+            if getattr(exc, "error_code", None) != _VISA_ERROR_INVALID_OBJECT:
+                raise
+            resource.session = None
+    manager.close()
 
 
 class VisaResourceManagerPool:
@@ -43,7 +66,7 @@ class VisaResourceManagerPool:
             if self._lease_count != 0:
                 return
             try:
-                manager.close()
+                _close_resource_manager(manager)
             finally:
                 self._manager = None
 
