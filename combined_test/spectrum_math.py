@@ -15,6 +15,7 @@ from .native_realtime import NativeRealtimeUnavailable, get_native_realtime_core
 
 PIB_CENTER_NM = 976.0
 PIB_HALF_RANGE_NM = 1.5
+PIB_ANALYSIS_SPAN_NM = 20.0
 PIB_ANALYSIS_LOWER_NM = 956.0
 PIB_ANALYSIS_UPPER_NM = 996.0
 SMSR_MINIMUM_PEAK_DISTANCE_NM = 0.2
@@ -240,6 +241,31 @@ def calculate_stats(wavelength: Iterable[float], intensity: Iterable[float]) -> 
     )
 
 
+def pib_settings_error(center_nm: float, half_range_nm: float) -> str:
+    if not (math.isfinite(center_nm) and math.isfinite(half_range_nm)
+            and center_nm > 0 and 0 < half_range_nm < center_nm):
+        return "PIB 中心波长和半带宽必须为正数，半带宽必须小于中心波长"
+    if half_range_nm > PIB_ANALYSIS_SPAN_NM:
+        return f"PIB 半带宽超出算法分析范围（最大 {PIB_ANALYSIS_SPAN_NM:g} nm）"
+    return ""
+
+
+def pib_band_error(wavelength: Iterable[float], center_nm: float, half_range_nm: float) -> str:
+    """Validate the requested band against the actual pixel grid, not the signal peak."""
+    if error := pib_settings_error(center_nm, half_range_nm):
+        return error
+    x = np.asarray(wavelength if hasattr(wavelength, "__len__") else list(wavelength), dtype=float)
+    if x.ndim != 1 or x.size < 2 or not np.isfinite(x).all() or not np.all(x[1:] > x[:-1]):
+        return "PIB 无效：光谱波长数据不完整或未严格递增"
+    low, high = center_nm - half_range_nm, center_nm + half_range_nm
+    if low < x[0] or high > x[-1]:
+        return (f"PIB 波段 {low:g}–{high:g} nm 超出光谱范围 {x[0]:g}–{x[-1]:g} nm，"
+                "请核对光谱仪设置中的中心波长和半带宽")
+    if x.searchsorted(high, side="right") - x.searchsorted(low) < 2:
+        return "PIB 波段内不足两个采样点，请核对半带宽和光谱分辨率"
+    return ""
+
+
 def calculate_pib(
     wavelength: Iterable[float],
     intensity: Iterable[float],
@@ -268,6 +294,10 @@ def _calculate_pib_values(
     if not math.isfinite(center_nm) or not math.isfinite(half_range_nm) or half_range_nm < 0:
         raise ValueError("PIB 中心和半范围必须为有效有限数值")
 
+    # Preserve the legacy peak-tracking mode (center=0). Product settings use fixed bands.
+    if center_nm >= 1e-6 and pib_band_error(wavelength_values, center_nm, half_range_nm):
+        return math.nan
+
     native_core = get_native_realtime_core()
     if native_core is not None:
         try:
@@ -289,7 +319,7 @@ def _calculate_pib_values(
         peak_index = int(y_array.argmax())
         center_nm = float(x_array[peak_index])
 
-    analysis_span_nm = 20.0
+    analysis_span_nm = PIB_ANALYSIS_SPAN_NM
     mask = (x_array >= center_nm - analysis_span_nm) & (x_array <= center_nm + analysis_span_nm)
     if not np.any(mask):
         mask = np.ones_like(x_array, dtype=bool)

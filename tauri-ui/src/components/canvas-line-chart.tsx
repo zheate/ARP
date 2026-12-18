@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type PointerEvent as ReactPointerEvent } from "react"
 import { traceMonotoneCurve, type CurvePoint } from "@/lib/monotone-curve"
 import { useAppearance } from "@/hooks/use-appearance"
 import { chartTrailBoundary, isAnimatedLatestPointMarker, latestPointMarkerSize, type AppearancePreferences, type LatestPointMarkerStyle } from "@/lib/appearance"
@@ -10,6 +10,7 @@ import { curveRevealFrame, retargetCurveReveal, traceRevealedCurve, type CurveRe
 
 export type CanvasChartLine = {
   key: string
+  tooltipKey?: string
   label: string
   color: string
   axisColor?: string
@@ -56,7 +57,14 @@ type ChartData = {
   seriesIndexes?: ReadonlyMap<string, readonly number[]> | null
 }
 
+export type ChartTooltipFormat = {
+  number: (value: number) => string
+  suffix: (key: string, value: number, row: Readonly<NumericRow>) => ReactNode
+}
+
 type CanvasLineChartProps = {
+  keepAxesOnEmpty?: boolean
+  tooltipFormat?: ChartTooltipFormat
   data?: NumericRow[]
   columns?: CanvasColumnarData
   xKey: string
@@ -831,15 +839,6 @@ function nearestRowIndex(data: ChartData, xKey: string, target: number): number 
   return low
 }
 
-function previousDifference(data: ChartData, index: number, line: CanvasChartLine, value: number): number | null {
-  for (let previous = index - 1; previous >= 0; previous -= 1) {
-    const earlier = data.valueAt(previous, line.key)
-    if (earlier !== null) return finiteValue(value - earlier)
-    if (!line.connectNulls) break
-  }
-  return null
-}
-
 function drawHover(
   canvas: HTMLCanvasElement,
   container: HTMLDivElement,
@@ -891,7 +890,7 @@ function tooltipNumber(value: number): string {
   return value.toLocaleString(undefined, { maximumFractionDigits: 4 })
 }
 
-export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, hiddenLineKeys, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, annotations = EMPTY_ANNOTATIONS, annotationLegend = EMPTY_ANNOTATION_LEGEND, ariaLabel, preserveAllPoints = false, tightInsets = false, displayScale = 1, xLabel, xTickSuffix, yLabel, appearance: appearanceOverride, onPointSelect, selectedPoints, xValueFormatter }: CanvasLineChartProps) {
+export function CanvasLineChart({ keepAxesOnEmpty, data = EMPTY_ROWS, columns, xKey, lines, hiddenLineKeys, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, annotations = EMPTY_ANNOTATIONS, annotationLegend = EMPTY_ANNOTATION_LEGEND, ariaLabel, preserveAllPoints = false, tightInsets = false, displayScale = 1, xLabel, xTickSuffix, yLabel, appearance: appearanceOverride, onPointSelect, selectedPoints, xValueFormatter, tooltipFormat }: CanvasLineChartProps) {
   const { appearance } = useAppearance()
   const chartAppearance = useMemo(() => appearanceOverride ? { ...appearance, ...appearanceOverride } : appearance, [appearance, appearanceOverride])
   const containerRef = useRef<HTMLDivElement>(null)
@@ -1067,7 +1066,10 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, hidde
       if (latestRevealX !== motion?.toX || !animate) revealFromLayoutRef.current = presentedLayoutRef.current ?? layout
       revealMotionRef.current = retargetCurveReveal(motion, latestRevealX, now, animate)
     }
-    baseDrawArgsRef.current = { size, layout, chartData, displayIndexes, allVisiblePoints: displayIndexes === visibleIndexes, xKey, lines: visibleLines, annotations, xLabel, xTickSuffix, yLabel, appearance: chartAppearance, xValueFormatter, displayScale }
+    // Preserve axis scales while letting the plot bounds follow the container.
+    const axes = keepAxesOnEmpty && chartData.length === 0 ? previous?.layout : undefined
+    const drawLayout = axes ? { ...layout, x: axes.x, leftY: axes.leftY, rightY: axes.rightY } : layout
+    baseDrawArgsRef.current = { size, layout: drawLayout, chartData, displayIndexes, allVisiblePoints: displayIndexes === visibleIndexes, xKey, lines: visibleLines, annotations, xLabel, xTickSuffix, yLabel, appearance: chartAppearance, xValueFormatter, displayScale }
     if (document.visibilityState === "hidden") {
       if (baseFrameRef.current !== null) {
         window.cancelAnimationFrame(baseFrameRef.current)
@@ -1077,7 +1079,7 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, hidde
     } else if (baseFrameRef.current === null) {
       baseFrameRef.current = window.requestAnimationFrame(flushBaseDraw)
     }
-  }, [annotations, appearanceVersion, displayScale, latestRevealX, chartAppearance, chartData, displayIndexes, layout, size, visibleIndexes, visibleLines, xKey, xLabel, xTickSuffix, yLabel, flushBaseDraw, xValueFormatter])
+  }, [annotations, appearanceVersion, keepAxesOnEmpty, displayScale, latestRevealX, chartAppearance, chartData, displayIndexes, layout, size, visibleIndexes, visibleLines, xKey, xLabel, xTickSuffix, yLabel, flushBaseDraw, xValueFormatter])
 
   useLayoutEffect(() => {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -1100,6 +1102,7 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, hidde
     if (baseFrameRef.current !== null) window.cancelAnimationFrame(baseFrameRef.current)
   }, [])
 
+  const formatHover = tooltipFormat?.number ?? tooltipNumber
   const hoverRow = hover && visibleLines.length ? chartData.rowAt(hover.index) : undefined
 
   useEffect(() => {
@@ -1139,9 +1142,9 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, hidde
     if (hoverFrameRef.current !== null) window.cancelAnimationFrame(hoverFrameRef.current)
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (hover) positionTooltip(pointerRef.current.x, pointerRef.current.y)
-  }, [hover, positionTooltip])
+  }, [hover, positionTooltip, hoverRow, visibleLines])
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const pointerLayout = presentedLayoutRef.current ?? layout
@@ -1228,20 +1231,23 @@ export function CanvasLineChart({ data = EMPTY_ROWS, columns, xKey, lines, hidde
           className="chart-tooltip-enter pointer-events-none absolute z-10 min-w-48 rounded-lg border border-[var(--plm-flat-border-strong)] bg-popover/95 px-4 py-3 text-sm leading-5 text-popover-foreground shadow-md shadow-black/20 backdrop-blur-sm"
           ref={tooltipRef}
           role="tooltip"
-          style={{ left: tooltipLeft, top: tooltipTop }}
+          style={{ left: tooltipLeft, top: tooltipTop, width: tooltipFormat ? "max-content" : undefined }}
         >
-          <p className="mb-1.5 font-semibold">{xValueFormatter ? xValueFormatter(finiteValue(hoverRow[xKey]) ?? 0) : `${xKey}: ${tooltipNumber(finiteValue(hoverRow[xKey]) ?? 0)}`}</p>
-          {visibleLines.map((line) => {
-            const value = finiteValue(hoverRow[line.key])
-            if (value === null) return null
-            const difference = line.segmentDifferenceUnit ? previousDifference(chartData, hover.index, line, value) : null
-            return <div key={line.key}>
-              <div className="flex items-center justify-between gap-5"><span className="flex items-center gap-2"><span className="size-2.5 rounded-full" style={{ backgroundColor: line.color }} />{line.label}</span><span className="font-semibold tabular-nums">{tooltipNumber(value)}</span></div>
-              {difference !== null && <div className="flex items-center justify-between gap-5 text-muted-foreground">
-                <span>较前一点</span><span className="tabular-nums">{signedTooltipNumber(difference)} {line.segmentDifferenceUnit}</span>
-              </div>}
-            </div>
-          })}
+          <p className="mb-1.5 font-semibold">{xValueFormatter ? xValueFormatter(finiteValue(hoverRow[xKey]) ?? 0) : `${xKey}: ${formatHover(finiteValue(hoverRow[xKey]) ?? 0)}`}</p>
+          <div className={tooltipFormat ? "grid grid-cols-[1fr_auto_auto] items-center" : undefined}>
+            {visibleLines.map((line) => {
+              const value = finiteValue(hoverRow[line.tooltipKey ?? line.key])
+              if (value === null) return null
+              const suffix = tooltipFormat?.suffix(line.key, value, hoverRow)
+              return (
+                <div key={line.key} className={tooltipFormat ? "contents" : "flex items-center justify-between"}>
+                  <span className="flex items-center gap-2 pr-5"><span className="size-2.5 rounded-full" style={{ backgroundColor: line.color }} />{line.label}</span>
+                  <span className="text-right font-semibold tabular-nums">{formatHover(value)}</span>
+                  {tooltipFormat && <span className="whitespace-nowrap font-semibold tabular-nums empty:pl-0 pl-1.5">{suffix}</span>}
+                </div>
+              )
+            })}
+          </div>
         </div>
       )}
       <div className="sr-only">{visibleLines.map((line) => line.label).join("、")}</div>

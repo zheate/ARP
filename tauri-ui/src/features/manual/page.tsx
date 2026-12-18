@@ -426,7 +426,7 @@ export const ManualPage = memo(function ManualPage({
           <PowerRealtimeChart curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch readout={
             <RealtimePowerReadout currentA={psu?.connected ? (config.powerSupplyKind === "ch341" ? psu.activeCurrentA : psu.outputCurrentA) : null} meter={meter} />
           } />
-          <PowerEfficiencyChart snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />
+          <PowerEfficiencyChart keepAxesOnEmpty snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />
         </div>
         <SpectrumRealtimeChart snapshot={snapshot} smoothing={config.spectrumSmoothing ?? true} stretch metrics={
           <RealtimeMetricCards spectrumOnly config={config} spectrometer={spectrum} />

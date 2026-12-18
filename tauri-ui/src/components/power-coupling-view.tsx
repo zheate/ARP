@@ -80,7 +80,7 @@ export function PowerCouplingView({ snapshot, curveLineStyle, latestPointMarkerS
         <span className="power-coupling__unit">W</span>
       </div>
       <div className="power-coupling__chart">
-        <PowerRealtimeChart snapshot={snapshot} curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} smoothing displayScale={2} lineWidth={4} empty="" stretch />
+        <PowerRealtimeChart snapshot={snapshot} curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} smoothing={snapshot?.configuration?.powerSmoothing ?? true} displayScale={2} lineWidth={4} empty="" stretch />
       </div>
       {currentControls}
     </section>

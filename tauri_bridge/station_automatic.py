@@ -36,7 +36,7 @@ from combined_test.models import PowerMeterReading, SpectrumFrame
 from combined_test.record_store import AttemptValidity, SessionStatus
 from combined_test.runtime_logging import get_runtime_logger
 from combined_test.session_journal import SessionJournalError
-from combined_test.spectrum_math import calculate_pib
+from combined_test.spectrum_math import calculate_pib, pib_band_error
 from combined_test.tdk_power_supply import compensate_tdk_output_voltage
 
 from .export_queue import ExportTask
@@ -321,6 +321,9 @@ class StationAutomaticMixin:
                     center_nm=float(self.configuration.get("pibCenterWavelengthNm", 976.0)),
                     half_range_nm=float(self.configuration.get("pibHalfRangeNm", 1.5)),
                 )
+                if not math.isfinite(pib):
+                    pib = None
+                    errors.append(self._pib_error(frame) or "PIB 数据无效")
             except Exception as exc:
                 errors.append(f"PIB 计算失败：{exc}")
         recorder.write(
@@ -618,6 +621,12 @@ class StationAutomaticMixin:
                 self.power_supply_controller.validate_current(current)
         return validated
 
+    def _pib_error(self, frame: SpectrumFrame) -> str:
+        return pib_band_error(
+            frame.wavelength, self.configuration["pibCenterWavelengthNm"],
+            self.configuration["pibHalfRangeNm"],
+        )
+
     def automatic_readiness(self) -> dict[str, Any]:
         blockers: list[dict[str, str]] = []
 
@@ -660,6 +669,13 @@ class StationAutomaticMixin:
             block("output_current_not_zero", "开始自动测试前必须先将输出电流归零")
         if supply is not None and self.power_supply_kind in SERIAL_SUPPLY_KINDS and not supply.output_enabled:
             block(f"{self.power_supply_kind}_output_disabled", "请先开启电源输出")
+
+        if self.spectrometer_reader is not None and not self._aging_test_selected():
+            frame = self.latest_spectrum
+            if not self.spectrometer_reader.is_ready or frame is None:
+                block("spectrum_pending", "请等待光谱仪返回首帧数据，再开始测试")
+            elif error := self._pib_error(frame):
+                block("invalid_pib_band", error)
 
         if not str(self.configuration.get("powerMeterResource", "")).strip():
             block("power_meter_not_selected", "请选择功率计资源")
@@ -1150,6 +1166,9 @@ class StationAutomaticMixin:
                 "请缩短积分时间或调整光路后重试当前测试点",
                 hold_current=True,
             )
+
+        if error := self._pib_error(frame):
+            raise AutomaticPointQualityError(AttemptValidity.DEVICE_ERROR, error)
 
     def _run_automatic_point(
         self,
