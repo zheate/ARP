@@ -1,4 +1,4 @@
-import { CanvasLineChart, type CanvasChartAnnotation, type CanvasChartAnnotationLegendItem, type CanvasChartLine, type CanvasColumnarData } from "@/components/canvas-line-chart"
+import { CanvasLineChart, type CanvasChartAnnotation, type CanvasChartAnnotationLegendItem, type CanvasChartLine, type CanvasColumnarData, type ChartTooltipFormat } from "@/components/canvas-line-chart"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
 import { sameNumberArray, sameRows } from "@/features/shared/snapshot-equality"
@@ -6,6 +6,8 @@ import { useAppearance } from "@/hooks/use-appearance"
 import { type CurveLineStyle, type LatestPointMarkerStyle } from "@/lib/appearance"
 import { type BackendSnapshot } from "@/lib/backend"
 import { formatElapsedMinutesSeconds } from "@/lib/elapsed-time"
+import { powerChange, formatPowerTooltip } from "@/lib/power-tooltip"
+import { powerDisplayRows } from "@/lib/power-display"
 import { spectrumPeakAnnotations, spectrumPeakLegend } from "@/lib/spectrum-annotations"
 import { memo, type ReactNode, useMemo, useRef, useState } from "react"
 
@@ -145,13 +147,15 @@ export function ChartLegend({ lines, stacked = false, toggleableKeys, hiddenKeys
   )
 }
 
-export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMPTY_CHART_ROWS, columns, xKey, lines, empty = "暂无实时数据", heightClassName, annotations, annotationLegend, stretch = false, compactHeader = false, hideHeader = false, insetLegend = false, toggleableLegendKeys, sidebar, headerTrailing, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, preserveAllPoints = false, displayScale, xLabel, xTickSuffix, xValueFormatter, yLabel }: {
+export const ChartPanel = memo(function ChartPanel({ keepAxesOnEmpty, title, subtitle, data = EMPTY_CHART_ROWS, columns, xKey, lines, empty = "暂无实时数据", heightClassName, annotations, annotationLegend, stretch = false, compactHeader = false, hideHeader = false, insetLegend = false, toggleableLegendKeys, sidebar, headerTrailing, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, preserveAllPoints = false, displayScale, xLabel, xTickSuffix, xValueFormatter, yLabel, tooltipFormat }: {
+  tooltipFormat?: ChartTooltipFormat
   title: string
   subtitle?: string
   data?: Array<Record<string, number | null>>
   columns?: CanvasColumnarData
   xKey: string
   lines: CanvasChartLine[]
+  keepAxesOnEmpty?: boolean
   empty?: string
   heightClassName?: string
   annotations?: CanvasChartAnnotation[]
@@ -185,6 +189,7 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
   const dataLength = columns
     ? Math.min(...Object.values(columns).map((values) => values.length))
     : data.length
+  const showPlot = dataLength > 0 || keepAxesOnEmpty
   const plot = (
     <>
       {!hideHeader && (
@@ -193,13 +198,13 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
           {headerTrailing ?? (subtitle ? <small className="chart-panel-subtitle">{subtitle}</small> : <ChartLegend lines={lines} />)}
         </CardHeader>
       )}
-      <CardContent className={`relative ${stretch ? "min-h-0 flex-1" : heightClassName || (dataLength === 0 ? "h-40" : "h-56")} ${hideHeader && !sidebar ? "px-1.5 py-1.5" : "px-3 pb-1.5 pt-0"}`}>
-        {dataLength === 0 ? (
+      <CardContent className={`relative ${stretch ? "min-h-0 flex-1" : heightClassName || (showPlot ? "h-56" : "h-40")} ${hideHeader && !sidebar ? "px-1.5 py-1.5" : "px-3 pb-1.5 pt-0"}`}>
+        {!showPlot ? (
           <div className="grid h-full min-h-[120px] place-items-center rounded-lg bg-background/30 px-4 text-center text-base text-muted-foreground/70">{empty}</div>
         ) : (
-          <CanvasLineChart displayScale={displayScale} annotationLegend={annotationLegend} annotations={annotations} ariaLabel={`${title}曲线`} hiddenLineKeys={hiddenKeys} columns={columns} data={data} lines={lines} preserveAllPoints={preserveAllPoints} rightYDomain={rightYDomain} tightInsets={hideHeader && !sidebar} xDomain={xDomain} xKey={xKey} xLabel={xLabel} xTickSuffix={xTickSuffix} xValueFormatter={xValueFormatter} xTicks={xTicks} yDomain={yDomain} yLabel={yLabel} yMinimumLimit={yMinimumLimit} />
+          <CanvasLineChart keepAxesOnEmpty={keepAxesOnEmpty} tooltipFormat={tooltipFormat} displayScale={displayScale} annotationLegend={annotationLegend} annotations={annotations} ariaLabel={`${title}曲线`} hiddenLineKeys={hiddenKeys} columns={columns} data={data} lines={lines} preserveAllPoints={preserveAllPoints} rightYDomain={rightYDomain} tightInsets={hideHeader && !sidebar} xDomain={xDomain} xKey={xKey} xLabel={xLabel} xTickSuffix={xTickSuffix} xValueFormatter={xValueFormatter} xTicks={xTicks} yDomain={yDomain} yLabel={yLabel} yMinimumLimit={yMinimumLimit} />
         )}
-        {insetLegend && dataLength > 0 && (
+        {insetLegend && showPlot && (
           <div className={`chart-inset-legend pointer-events-none absolute isolate top-0 z-[1] px-3 py-2 ${hideHeader ? "left-[70px]" : "left-[88px]"}`}>
             <ChartLegend hiddenKeys={hiddenKeys} lines={lines} onToggle={toggleLine} stacked toggleableKeys={toggleableLegendKeys} />
           </div>
@@ -256,6 +261,7 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
   )
   return sameRows(previous.data, next.data, dataKeys)
     && sameColumns
+    && previous.keepAxesOnEmpty === next.keepAxesOnEmpty
     && previous.title === next.title
     && previous.subtitle === next.subtitle
     && previous.xKey === next.xKey
@@ -272,6 +278,7 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
     && previous.displayScale === next.displayScale
     && previous.xLabel === next.xLabel
     && previous.xTickSuffix === next.xTickSuffix
+    && previous.tooltipFormat === next.tooltipFormat
     && previous.xValueFormatter === next.xValueFormatter
     && previous.yLabel === next.yLabel
     && sameLines
@@ -286,7 +293,8 @@ export const ChartPanel = memo(function ChartPanel({ title, subtitle, data = EMP
 
 export const PowerRealtimeChart = memo(function PowerRealtimeChart({ snapshot, smoothing = true, curveLineStyle = "solid", latestPointMarkerStyle = "point", stretch = false, heightClassName, readout, lineWidth, empty, displayScale }: { snapshot: BackendSnapshot | null; smoothing?: boolean; curveLineStyle?: CurveLineStyle; latestPointMarkerStyle?: LatestPointMarkerStyle; stretch?: boolean; heightClassName?: string; readout?: ReactNode; lineWidth?: number; empty?: string; displayScale?: number }) {
   const { appearance } = useAppearance()
-  const powerData = (snapshot?.measurements?.power ?? []) as Array<Record<string, number | null>>
+  const powerData = snapshot?.measurements?.power ?? EMPTY_CHART_ROWS
+  const displayRows = useMemo(() => powerDisplayRows(powerData, smoothing), [powerData, smoothing])
   const latestElapsedS = powerData[powerData.length - 1]?.elapsedS
   const powerTimeDomain: [number, number] = typeof latestElapsedS === "number"
     ? [Math.max(0, latestElapsedS - POWER_PLOT_HISTORY_S), Math.max(10, latestElapsedS)]
@@ -302,7 +310,7 @@ export const PowerRealtimeChart = memo(function PowerRealtimeChart({ snapshot, s
       ? [row.powerW]
       : []
   )))
-  const lines: CanvasChartLine[] = [{ key: "powerW", label: "实时功率", color: powerStabilityColor, interpolation: smoothing ? "monotone" : "linear", dash: curveLineDash(curveLineStyle), showLatestPoint: true, latestPointStyle: latestPointMarkerStyle, trail: true, animateLatestPoint: true, lineWidth }]
+  const lines: CanvasChartLine[] = [{ key: smoothing ? "displayPowerW" : "powerW", tooltipKey: "powerW", label: "实时功率", color: powerStabilityColor, interpolation: smoothing ? "monotone" : "linear", dash: curveLineDash(curveLineStyle), showLatestPoint: true, latestPointStyle: latestPointMarkerStyle, trail: true, animateLatestPoint: true, lineWidth }]
 
   return (
     <div className={`automatic-power-chart ${stretch ? "h-full" : ""}`}>
@@ -310,7 +318,7 @@ export const PowerRealtimeChart = memo(function PowerRealtimeChart({ snapshot, s
         title="功率实时"
         subtitle={`最近 60 s${appearance.trailEnabled ? ` · 尾迹 ${appearance.trailSeconds} s` : ""}`}
         compactHeader
-        data={powerData}
+        data={displayRows}
         preserveAllPoints
         hideHeader
         empty={empty}
@@ -386,9 +394,18 @@ export const powerEfficiencyLines: CanvasChartLine[] = [
   { key: "efficiencyPercent", label: "效率 (%)", color: PLM_CHART_SERIES.efficiency, axisColor: PLM_CHART_SERIES.efficiency, yAxisId: "right", showPoints: true, pointShape: "circle", pointStyle: "hollow", pointSize: 8, lineWidth: 2.4, connectNulls: true, pointValueUnit: "%" },
 ]
 
+const powerEfficiencyTooltip: ChartTooltipFormat = {
+  number: formatPowerTooltip,
+  suffix(key, value, row) {
+    if (key !== "powerW") return null
+    const change = powerChange(value, row.referencePowerW)
+    return change && <span style={{ color: change.color }}>({change.text}%)</span>
+  },
+}
+
 const POWER_EFFICIENCY_LEGEND_KEYS = new Set(powerEfficiencyLines.map((line) => line.key))
 
-export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ snapshot, smoothing = true, stretch = false, heightClassName }: { snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; heightClassName?: string }) {
+export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ keepAxesOnEmpty, snapshot, smoothing = true, stretch = false, heightClassName }: { snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; keepAxesOnEmpty?: boolean; heightClassName?: string }) {
   const stableData = (snapshot?.measurements?.stable ?? []) as Array<Record<string, number | null>>
   const referencePoints = snapshot?.automaticTest.reference?.points ?? []
   const chartData = useMemo<Array<Record<string, number | null>>>(() => {
@@ -439,9 +456,11 @@ export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ snapsho
     <ChartPanel
       compactHeader
       data={chartData}
+      keepAxesOnEmpty={keepAxesOnEmpty}
       empty="完成稳定测试点后显示功率 / 效率"
       hideHeader
       insetLegend
+      tooltipFormat={powerEfficiencyTooltip}
       toggleableLegendKeys={POWER_EFFICIENCY_LEGEND_KEYS}
       lines={lines}
       stretch={stretch}
@@ -457,6 +476,7 @@ export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ snapsho
 }, (previous, next) => previous.stretch === next.stretch
   && previous.smoothing === next.smoothing
   && previous.heightClassName === next.heightClassName
+  && previous.keepAxesOnEmpty === next.keepAxesOnEmpty
   && sameRows(previous.snapshot?.measurements?.stable, next.snapshot?.measurements?.stable, ["currentA", "powerW", "efficiencyPercent"])
   && previous.snapshot?.automaticTest.reference?.sourcePath === next.snapshot?.automaticTest.reference?.sourcePath
   && sameRows(previous.snapshot?.automaticTest.reference?.points, next.snapshot?.automaticTest.reference?.points, ["currentA", "powerW"]))

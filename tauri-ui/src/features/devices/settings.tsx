@@ -16,7 +16,7 @@ import { powerMeterCoefficientLibraryForResource, powerMeterIdentityForResource,
 import { serialPowerSupplies, serialPowerSupply, TDK_BAUD_RATES, XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
 import { ChevronRight, Gauge, Play, Plus, Power, Radio, RotateCcw, Save, Settings, SlidersHorizontal, Square, Trash2, X, type LucideIcon } from "lucide-react"
 import { Tooltip } from "radix-ui"
-import { memo, useEffect, useRef, useState } from "react"
+import { memo, useEffect, useId, useRef, useState } from "react"
 
 export const I2C_CURRENT_LIMIT_A = 20
 
@@ -833,6 +833,7 @@ export function PowerMeterSettingsForm({ snapshot, config, update, active, pendi
 }) {
   const meter = snapshot?.devices.powerMeter
   const resources = meter?.resources ?? []
+  const smoothingHintId = useId()
   const selectedResource = config.powerMeterResource.trim()
   const selectedResourceAvailable = resources.some((item) => powerMeterResourceValue(item) === selectedResource)
   const displayedResource = selectedResourceAvailable ? selectedResource : ""
@@ -860,9 +861,11 @@ export function PowerMeterSettingsForm({ snapshot, config, update, active, pendi
       <PowerMeterProfileEditor active={active} config={config} pending={pending} run={run} snapshot={snapshot} />
       <PowerMeterNoiseSettings snapshot={snapshot} active={active} pending={pending} run={run} />
       <PowerMeterZeroStatus driver={config.powerMeterDriverKind} meter={meter} />
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <label className="device-settings-checkbox"><input checked={config.powerSmoothing ?? true} onChange={(e) => update("powerSmoothing", e.target.checked)} type="checkbox" />功率曲线平滑</label>
-        <span className="text-xs text-muted-foreground">仅影响显示，不改变测量数据</span>
+      <div className="grid gap-1">
+        <label className="device-settings-checkbox"><input aria-describedby={smoothingHintId} checked={config.powerSmoothing ?? true} onChange={(e) => update("powerSmoothing", e.target.checked)} type="checkbox" />功率曲线平滑</label>
+        <p id={smoothingHintId} className="text-xs text-muted-foreground">
+          实时曲线的每个点取当前读数和前 4 次读数的平均值。不足 5 次时，按实际次数取平均。仅改变曲线显示，读数和保存的数据保持原样。
+        </p>
       </div>
       <ControlGrid className="device-settings-action-grid"><Button aria-disabled={meter?.detecting || undefined} disabled={!active || pending || meter?.running || !selectedResourceAvailable} onClick={() => void run("powerMeter.setRelativeZero", { enabled: true }, true)} variant="outline">相对调零</Button><Button aria-disabled={meter?.detecting || undefined} disabled={!active || pending || meter?.running || !selectedResourceAvailable} onClick={() => void run("powerMeter.setRelativeZero", { enabled: false }, true)} variant="outline">取消调零</Button></ControlGrid>
       {mode === "auto" && (

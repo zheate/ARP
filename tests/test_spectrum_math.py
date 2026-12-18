@@ -445,7 +445,17 @@ class SpectrumMathTests(unittest.TestCase):
         self.assertEqual(calculate_pib(wavelength, intensity), 0.0)
 
     def test_pib_returns_zero_when_total_intensity_is_zero(self) -> None:
-        self.assertEqual(calculate_pib([975.0, 976.0, 977.0], [0.0, 0.0, 0.0]), 0.0)
+        self.assertEqual(calculate_pib([974, 975, 976, 977, 978], [0.0] * 5), 0.0)
+
+    def test_pib_rejects_unmeasured_bands_before_native_or_python_analysis(self) -> None:
+        from combined_test.spectrum_math import calculate_pib_and_smsr
+        x = np.linspace(829, 1000, 3421)
+        y = np.exp(-((x - 974) ** 2))
+        for center, half in [(455, 3), (830, 2), (999, 2), (974, 0.01)]:
+            with self.subTest(center=center, half=half):
+                self.assertTrue(math.isnan(calculate_pib(x, y, center, half)))
+                self.assertTrue(math.isnan(calculate_pib_and_smsr(x, y, center, half)[0]))
+        self.assertTrue(math.isfinite(calculate_pib(x, y, 997, 3)))
 
     def test_pib_returns_nan_for_empty_input(self) -> None:
         self.assertTrue(math.isnan(calculate_pib([], [])))
@@ -465,8 +475,8 @@ class SpectrumMathTests(unittest.TestCase):
             -0.5 * ((wavelength - 940.0) / 0.35) ** 2
         )
 
-        # Default (976.0 nm) returns 0.0 because 940 nm is outside [974.5, 977.5]
-        self.assertEqual(calculate_pib(wavelength, intensity), 0.0)
+        # The detector does not cover the default band.
+        self.assertTrue(math.isnan(calculate_pib(wavelength, intensity)))
 
         # Configured for 940.0 nm with 1.5 nm half-range captures the full peak
         pib_940 = calculate_pib(wavelength, intensity, center_nm=940.0, half_range_nm=1.5)

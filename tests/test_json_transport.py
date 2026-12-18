@@ -69,9 +69,20 @@ class JsonTransportTests(unittest.TestCase):
         self.assertTrue(json_codec._native_values_compatible(values))
         self.assert_wire_equal(spectrum_response(values))
 
-    def test_scientific_nonfinite_and_extreme_doubles_retain_stdlib_behavior(self):
+    def test_nonfinite_numbers_are_null_without_changing_samples_or_strings(self):
+        values = [math.nan, math.inf, -math.inf, -0.0, 1e-7] + [1.0] * 2048
+        response = spectrum_response(values)
+        response["result"]["extra"] = ("NaN Infinity -Infinity", math.nan)
+        expected = spectrum_response([None] * 3 + values[3:])
+        expected["result"]["extra"] = ("NaN Infinity -Infinity", None)
+        self.assertEqual(json_codec.encode_response(response), legacy_bytes(expected))
+        self.assertTrue(math.isnan(values[0]))
+        with patch.object(json_codec, "_orjson", None):
+            self.assertEqual(json_codec.encode_response({"v": math.nan}), b'{"v":null}\n')
+
+    def test_scientific_and_extreme_doubles_retain_stdlib_behavior(self):
         values = [math.nextafter(0.0001, 0.0), 1e-7, 1e16, 5e-324,
-                  sys.float_info.max, math.nan, math.inf, -math.inf]
+                  sys.float_info.max]
         for value in values:
             with self.subTest(value=value):
                 response = spectrum_response([value] + [1.0] * 2048)

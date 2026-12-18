@@ -7,7 +7,7 @@ import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { automaticRunProgress, automaticStartPresentation } from "@/lib/automatic-presentation"
 import { type AppConfiguration, type BackendSnapshot, type DeviceSnapshot } from "@/lib/backend"
-import { measurementVerdict } from "@/lib/measurement-verdict"
+import { measurementVerdict, pibMeasurement } from "@/lib/measurement-verdict"
 import { normalizeNumericInput, stepNumericValue } from "@/lib/number-input"
 import { powerMeterResourceValue } from "@/lib/power-meter-resource"
 import { formatSpectrumNumber } from "@/lib/spectrum-annotations"
@@ -236,16 +236,15 @@ export function RealtimeMetricCards({
 }) {
   const livePowerW = powerMeter?.quality === "live" ? powerMeter.powerW : null
   const liveSpectrometer = spectrometer?.quality === "live" ? spectrometer : undefined
-  const pibValue = liveSpectrometer?.pib ?? liveSpectrometer?.pibPercent
-  const pibPercent = typeof pibValue === "number" && Number.isFinite(pibValue) ? (pibValue <= 1 ? pibValue * 100 : pibValue) : null
+  const { percent: pibPercent, invalid: pibInvalid, verdict: pibVerdict } = pibMeasurement(
+    spectrometer?.pib ?? spectrometer?.pibPercent, spectrometer?.quality, config.pibMinimumPercent,
+  )
   const centerWavelengthValue = liveSpectrometer?.peakWavelengthNm
   const hasSpectrumMetrics = typeof centerWavelengthValue === "number" && Number.isFinite(centerWavelengthValue)
   const centerWavelengthPass = hasSpectrumMetrics && Math.abs((centerWavelengthValue ?? 0) - config.centerWavelengthSpecNm) <= config.centerWavelengthToleranceNm
   const fwhmPass = typeof liveSpectrometer?.fwhmNm === "number" && liveSpectrometer.fwhmNm <= config.fwhmMaximumNm
-  const pibPass = pibPercent !== null && pibPercent >= config.pibMinimumPercent
   const wavelengthVerdict = measurementVerdict(centerWavelengthValue, spectrometer?.quality, centerWavelengthPass)
   const fwhmVerdict = measurementVerdict(liveSpectrometer?.fwhmNm, spectrometer?.quality, fwhmPass)
-  const pibVerdict = measurementVerdict(pibValue, spectrometer?.quality, pibPass)
 
   return (
     <section className={spectrumOnly ? "spectrum-metric-list" : `automatic-metric-grid${compact ? " automatic-metric-grid--compact" : ""}`} aria-label={spectrumOnly ? "光谱关键指标" : "实时关键指标"}>
@@ -280,8 +279,8 @@ export function RealtimeMetricCards({
       <AutomaticMetricCard
         className="automatic-metric-card--title-below"
         title="PIB"
-        value={formatSpectrumNumber(pibPercent, 2)}
-        unit="%"
+        value={pibInvalid ? "无效" : formatSpectrumNumber(pibPercent, 2)}
+        unit={pibInvalid ? "" : "%"}
         valueTone={pibVerdict.tone === "success" ? "primary" : pibVerdict.tone}
         verdictLabel={pibVerdict.label}
         headerTrailing={spectrumOnly ? undefined : <MeasurementState verdict={pibVerdict} limit={`下限 ${config.pibMinimumPercent}%`} />}

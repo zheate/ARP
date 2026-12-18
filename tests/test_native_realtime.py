@@ -138,7 +138,10 @@ class NativeRealtimeBoundaryTests(unittest.TestCase):
                 expected = calculate_pib(wavelength, intensity, center_nm=center)
             with patch("combined_test.spectrum_math.get_native_realtime_core", return_value=core):
                 actual = calculate_pib(wavelength, intensity, center_nm=center)
-            self.assertAlmostEqual(actual, expected, places=9)
+            if center == 0.0:
+                self.assertAlmostEqual(actual, expected, places=9)
+            else:
+                self.assertTrue(np.isnan(expected) and np.isnan(actual))
 
 
 if __name__ == "__main__":

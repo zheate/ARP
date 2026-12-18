@@ -71,6 +71,36 @@ class StationRuntimeTests(unittest.TestCase):
         self.backend.export_worker.graceful_stop(timeout_s=5.0)
         self.temp_dir.cleanup()
 
+    def test_invalid_spectrum_limits_leave_configuration_unchanged(self):
+        station = self.backend.runtime
+        previous = dict(station.configuration)
+        for values in ({"pibHalfRangeNm": 21}, {"pibHalfRangeNm": 0},
+                       {"pibMinimumPercent": 101}, {"fwhmMaximumNm": 0},
+                       {"pibCenterWavelengthNm": 1, "pibHalfRangeNm": 2}):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                station.configure(values)
+            self.assertEqual(station.configuration, previous)
+
+    def test_pib_guard_uses_active_sensor_and_does_not_block_power_only(self):
+        station = self.backend.runtime
+        station.configure({"pibCenterWavelengthNm": 455, "pibHalfRangeNm": 3})
+        def codes():
+            return {b["code"] for b in station.automatic_readiness()["blockers"]}
+        self.assertNotIn("invalid_pib_band", codes())
+        station.spectrometer_reader = MagicMock(is_ready=True)
+        self.assertIn("spectrum_pending", codes())
+        station.latest_spectrum = SimpleNamespace(wavelength=[829, 973, 974, 975, 1000])
+        self.assertIn("invalid_pib_band", codes())
+        with self.assertRaisesRegex(ValueError, "452.*458.*829.*1000"):
+            station._require_automatic_ready()
+        with self.assertRaisesRegex(ValueError, "停止光谱采集"):
+            station.configure({"pibCenterWavelengthNm": 974})
+        self.assertEqual(station.configuration["pibCenterWavelengthNm"], 455)
+        station.spectrometer_reader = None
+        station.configure({"pibCenterWavelengthNm": 974})
+        station.spectrometer_reader = MagicMock(is_ready=True)
+        self.assertNotIn("invalid_pib_band", codes())
+
     def test_configuration_updates_the_single_runtime(self) -> None:
         self.backend.dispatch("app.configure", {"sn": "SN-001", "targetCurrentA": 10.0})
         snapshot = self.backend.snapshot()
@@ -146,7 +176,7 @@ class StationRuntimeTests(unittest.TestCase):
         self.assertTrue(progress["powerStable"])
         self.assertEqual(progress["elapsedS"], 5.0)
 
-    def _simulate_stable_hold(self, *, stable=lambda _t: True, samples=lambda _t: True, wave=lambda _t: True, power=lambda _t: 1.3, spectral=False, dwell=0.0, pause=False, stop_at=None, full_point=False, point_count=2, index=0, power_supply_kind="ch341"):
+    def _simulate_stable_hold(self, *, stable=lambda _t: True, samples=lambda _t: True, wave=lambda _t: True, power=lambda _t: 1.3, spectral=False, dwell=0.0, pause=False, stop_at=None, full_point=False, point_count=2, index=0, power_supply_kind="ch341", voltage_v=12.0):
         station = self.backend.runtime
         station.power_supply_kind = power_supply_kind
         station.configuration["powerSupplyKind"] = power_supply_kind
@@ -172,7 +202,7 @@ class StationRuntimeTests(unittest.TestCase):
             if spectral:
                 station.latest_spectrum = SimpleNamespace(
                     saturation=SimpleNamespace(saturated=False), stats=None, smsr=None,
-                    wavelength=[975.0, 976.0], intensity=[10.0, 20.0], peak_annotations=(),
+                    wavelength=[974, 975, 976, 977, 978], intensity=[10, 20, 30, 20, 10], peak_annotations=(),
                     peak_intensity=60000.0,
                 )
                 station.latest_spectrum_received_monotonic_s = now
@@ -193,7 +223,7 @@ class StationRuntimeTests(unittest.TestCase):
 
         def read_voltage():
             voltage_times.append(clock[0])
-            return 12.0
+            return voltage_v
 
         supply = MagicMock()
         supply.read_output_voltage.side_effect = read_voltage
@@ -215,6 +245,14 @@ class StationRuntimeTests(unittest.TestCase):
                 station._wait_for_automatic_stable_hold(settings, current_a, index, 0, 0)
             progress = self.backend.snapshot()["automaticTest"]["stability"]
         return clock[0], progress, voltage_times
+
+    def test_zero_voltage_preserves_power_and_omits_invalid_efficiency(self) -> None:
+        self._simulate_stable_hold(full_point=True, index=1, voltage_v=0.0)
+        point = self.backend.snapshot()["measurements"]["stable"][-1]
+        self.assertEqual(point, {"currentA": 2.0, "powerW": 1.3, "efficiencyPercent": None})
+        self._simulate_stable_hold(full_point=True, index=1, voltage_v=12.0)
+        point = self.backend.snapshot()["measurements"]["stable"][-1]
+        self.assertEqual(point["efficiencyPercent"], 1.3 / 2.0 / 12.0 * 100.0)
 
     def test_voltage_and_record_wait_for_five_continuous_stable_seconds(self) -> None:
         elapsed, progress, voltage_times = self._simulate_stable_hold(full_point=True)

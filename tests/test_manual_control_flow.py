@@ -192,6 +192,36 @@ class ManualControlFlowTests(unittest.TestCase):
             self.assertIsNone(self.station.manual_current_request_a)
         self.assertEqual(self.controller.writes, [])
 
+    def test_manual_save_clears_chart_only_after_success_and_does_not_rearm_capture(self):
+        self.arm_capture()
+        self.station._record_manual_voltage_point(8.0)
+        before = self.station.build_stable_snapshot()
+        self.assertEqual(len(before), 1)
+        since = dict(self.station.series_revisions)
+        with patch.object(self.station, "_save_record_store", side_effect=OSError("locked")):
+            with self.assertRaisesRegex(OSError, "locked"):
+                self.backend.dispatch("manual.saveExcel", {})
+        self.assertEqual(self.station.build_stable_snapshot(), before)
+        self.assertEqual(len(self.station.record_store.unsaved_records()), 1)
+        saved = self.backend.dispatch("manual.saveExcel", {"view": "manual", "since": since})
+        self.assertEqual(saved["measurements"]["stable"], [])
+        self.assertFalse(self.station.efficiency_points)
+        self.assertEqual(self.station.series_revisions["power"], since["power"])
+        self.station._record_manual_voltage_point(8.0)
+        self.station._on_power_reading(self.reading(stable=False))
+        self.assertIsNone(self.station.pending_manual_stable_current_a)
+        self.assertEqual(self.station.build_stable_snapshot(), [])
+
+    def test_manual_save_during_repeat_capture_prevents_rollback_to_saved_power(self):
+        self.arm_capture()
+        self.station._record_manual_voltage_point(8.0)
+        self.arm_capture()
+        self.backend.dispatch("manual.saveExcel", {})
+        self.assertEqual(self.station.build_stable_snapshot(), [])
+        self.station._on_power_reading(self.reading(stable=False))
+        self.assertEqual(self.station.pending_manual_stable_current_a, 2.0)
+        self.assertEqual(self.station.build_stable_snapshot(), [])
+
     def test_panel_readings_record_immediately_and_export_optional_voltage_and_source(self):
         from openpyxl import load_workbook
 
@@ -208,6 +238,7 @@ class ManualControlFlowTests(unittest.TestCase):
             saved = self.backend.dispatch("manual.saveExcel", {})
             self.assertEqual(saved["manualTest"]["pendingCount"], 0)
             self.assertEqual(saved["manualTest"]["exportStatus"], "completed")
+            self.assertEqual(saved["measurements"]["stable"], [])
             path = saved["outputPath"]
         self.assertEqual(self.station.active_current_a, 0)
         self.assertEqual(self.station.configuration["setCurrentA"], 0)
@@ -226,7 +257,7 @@ class ManualControlFlowTests(unittest.TestCase):
         self.station.power_supply_controller = None
         self.station.spectrometer_reader = SimpleNamespace(is_ready=True)
         self.station._on_power_reading(self.reading(stable=False))
-        frame = SpectrumFrame([974, 976, 978], [10, 50, 10], None, peak_intensity=50)
+        frame = SpectrumFrame([974, 975, 976, 977, 978], [10, 20, 50, 20, 10], None, peak_intensity=50)
         params = {"currentA": 5.02}
         for invalid_frame, received_at in [
             (None, None),
@@ -245,12 +276,17 @@ class ManualControlFlowTests(unittest.TestCase):
         self.assertEqual(rejected["manualTest"]["capture"]["state"], "failed")
         self.assertEqual(self.station.record_store.snapshot(), ())
 
+        self.station.latest_spectrum = replace(frame, wavelength=[450, 451, 452, 453, 454])
+        rejected = self.backend.dispatch("manual.capturePanelPoint", params)
+        self.assertEqual(rejected["manualTest"]["capture"]["state"], "failed")
+        self.assertEqual(self.station.record_store.snapshot(), ())
+
         self.station.latest_spectrum = frame
         result = self.backend.dispatch("manual.capturePanelPoint", params)
         self.assertEqual(result["manualTest"]["capture"]["state"], "recorded")
         record, = self.station.record_store.snapshot()
-        self.assertEqual(record.wavelength, [974, 976, 978])
-        self.assertEqual(record.intensity, [10, 50, 10])
+        self.assertEqual(record.wavelength, frame.wavelength)
+        self.assertEqual(record.intensity, frame.intensity)
 
     def test_panel_point_rejects_invalid_parameters_and_missing_or_stale_power(self):
         cmd = "manual.capturePanelPoint"

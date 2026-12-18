@@ -1,4 +1,4 @@
-"""Encode spectrum responses without changing the existing JSON-lines bytes.
+"""Encode strict JSON lines while preserving finite sample bytes.
 
 Only ordinary JSON values in the shared fixed-notation float range use the
 native encoder. Everything else retains the standard-library implementation.
@@ -6,6 +6,7 @@ native encoder. Everything else retains the standard-library implementation.
 from __future__ import annotations
 
 import json
+import math
 from typing import Any
 
 try:
@@ -52,8 +53,7 @@ def _native_values_compatible(response: Any) -> bool:
         kind = type(value)
         if kind is float:
             # Both pinned encoders use identical fixed notation here, including
-            # negative zero. Scientific notation and nonfinite values fall back;
-            # no value is rounded, clamped, converted or replaced with null.
+            # negative zero. Scientific notation and nonfinite values fall back.
             if not (value == 0.0 or 0.0001 <= abs(value) < 1e16):
                 return False
         elif kind is dict:
@@ -73,6 +73,20 @@ def _native_values_compatible(response: Any) -> bool:
     return True
 
 
+def _replace_nonfinite(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {key: _replace_nonfinite(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_replace_nonfinite(item) for item in value]
+    return value
+
+
+def _strict_line(response: Any) -> bytes:
+    return (json.dumps(response, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n").encode("utf-8")
+
+
 def encode_response(response: Any) -> bytes:
     if _orjson is not None and _has_bulk_spectrum(response) and _native_values_compatible(response):
         try:
@@ -81,4 +95,11 @@ def encode_response(response: Any) -> bytes:
             # Preserve stdlib handling of large integers, surrogate strings,
             # nesting limits and any other unsupported native input.
             pass
-    return (json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    try:
+        return _strict_line(response)
+    except ValueError as exc:
+        # Only copy the payload on exceptional readings. A bare NaN or
+        # Infinity would terminate the desktop's serde_json response reader.
+        if not str(exc).startswith("Out of range float values"):
+            raise
+        return _strict_line(_replace_nonfinite(response))

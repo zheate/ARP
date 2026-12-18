@@ -48,7 +48,7 @@ from combined_test.spectrum import (
     SPECTRUM_CENTER_LOCK_REQUIRED_SAMPLES,
     SPECTRUM_CENTER_LOCK_TOLERANCE_NM,
 )
-from combined_test.spectrum_math import calculate_pib
+from combined_test.spectrum_math import calculate_pib, pib_settings_error
 from combined_test.tdk_power_supply import (
     TDK_BAUD_RATES,
     TdkLambdaPowerSupply,
@@ -656,6 +656,10 @@ class StationRuntime(StationAutomaticMixin):
             candidate["currentPlanMode"] = mode
             self.backend.power_meter_profiles.resolve_configuration(candidate, self.configuration)
             self._validate_configuration(candidate)
+            if self.spectrometer_reader is not None and any(
+                candidate[key] != self.configuration[key] for key in ("pibCenterWavelengthNm", "pibHalfRangeNm")
+            ):
+                raise ValueError("请先停止光谱采集，再修改 PIB 波段并重新开始采集")
             if self.power_meter_reader is not None:
                 self.power_meter_reader.update_stability_settings(
                     candidate["stableWindowS"], candidate["stabilityLimitPercent"],
@@ -669,7 +673,7 @@ class StationRuntime(StationAutomaticMixin):
         positive = {
             "powerMeterWavelengthNm", "softwareGain", "powerMeterIntervalMs", "integrationTimeUs",
             "spectrometerIntervalMs", "spectrumAverageFrames", "pibCenterWavelengthNm", "pibHalfRangeNm",
-            "centerWavelengthSpecNm", "stableWindowS", "currentStepA", "pointTimeoutS", "rampDownStepA",
+            "centerWavelengthSpecNm", "fwhmMaximumNm", "stableWindowS", "currentStepA", "pointTimeoutS", "rampDownStepA",
         }
         current_fields = {"setCurrentA", "initialCurrentA", "targetCurrentA", "currentStepA", "rampDownStepA"}
         for key, default in DEFAULT_CONFIGURATION.items():
@@ -690,6 +694,8 @@ class StationRuntime(StationAutomaticMixin):
                         raise ValueError(f"{key} 必须是整数")
                     value = int(value)
                 candidate[key] = value
+        if error := pib_settings_error(candidate["pibCenterWavelengthNm"], candidate["pibHalfRangeNm"]):
+            raise ValueError(error)
         device_id = candidate.get("spectrometerDeviceId")
         if device_id is not None:
             value = finite_number(device_id, "spectrometerDeviceId")
@@ -1703,14 +1709,29 @@ class StationRuntime(StationAutomaticMixin):
         self.export_status = "exporting"
         try:
             saved_path = self._save_record_store()
+            if saved_path is None:
+                raise RuntimeError("Excel 保存未返回目标路径")
         except Exception as exc:
             self.export_status = "failed"
             self.export_error = str(exc)
             raise
-        self.export_status = "completed"
-        self.export_path = "" if saved_path is None else str(saved_path)
-        self.notify("info", "导出完成", f"手动测试记录已保存：{self.export_path}")
-        return {"outputPath": self.export_path}
+        with self._lock:
+            current = self.record_store.current_session
+            if current is not None and current.session_id == session.session_id:
+                self.stable_power_points.clear()
+                self.efficiency_points.clear()
+                self.series_revisions["stable"] += 1
+                if self._manual_stable_power_before_capture is None:
+                    self.recorded_manual_stable_current_a = None
+                    self.recorded_manual_stability_generation = None
+                else:
+                    # A pending voltage read may finish, but rollback must not restore saved data.
+                    self._manual_stable_power_before_capture = (self._manual_stable_power_before_capture[0], None)
+                self.export_status = "completed"
+                self.export_error = ""
+                self.export_path = str(saved_path)
+        self.notify("info", "导出完成", f"手动测试记录已保存：{saved_path}")
+        return {"outputPath": str(saved_path)}
 
     def _on_power_ready(self) -> None:
         reader = self.power_meter_reader
@@ -2225,7 +2246,7 @@ class StationRuntime(StationAutomaticMixin):
                 {
                     "currentA": current,
                     "powerW": power,
-                    "efficiencyPercent": self.efficiency_points.get(current),
+                    "efficiencyPercent": _finite(self.efficiency_points.get(current)),
                 }
                 for current, power in sorted(self.stable_power_points.items())
             ]
