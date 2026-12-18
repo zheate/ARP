@@ -109,7 +109,7 @@ export function PanelPointControls({ capture, enabled, meterRunning, hasSn, run 
   const StatusIcon = tone === "error" ? CircleAlert : tone === "success" ? CircleCheck : Info
 
   return (
-    <form className="manual-panel-point flex min-w-0 flex-1 flex-col gap-3" onSubmit={submit} onKeyDown={handleKeyDown}>
+    <form className="manual-panel-point flex min-w-0 flex-1 flex-col gap-1" onSubmit={submit} onKeyDown={handleKeyDown}>
       <fieldset aria-label="面板读数" className="grid min-w-0 grid-cols-2 items-end gap-3" disabled={!enabled || submitting}>
         <PanelReadingField inputRef={currentInput} id="manual-panel-current" label="实测电流" unit="A" required value={current} onChange={setCurrent} />
         <PanelReadingField inputRef={voltageInput} id="manual-panel-voltage" label="实测电压" unit="V" value={voltage} onChange={setVoltage} />
