@@ -2,7 +2,8 @@
 
 import { AlertCircle, Check, Info, TriangleAlert, X, type LucideIcon } from "lucide-react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import type { ReactNode } from "react"
+import { useLayoutEffect, useRef, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 
 export type ToastStatus = "info" | "success" | "warning" | "error"
 
@@ -45,6 +46,47 @@ const statusClasses: Record<ToastStatus, { border: string; icon: string }> = {
   },
 }
 
+// Keep the normal corner inset unless the stack would cover dialog actions.
+function useToastPlacement() {
+  const ref = useRef<HTMLOListElement>(null)
+  useLayoutEffect(() => {
+    const stack = ref.current
+    if (!stack) return
+    let footer: HTMLElement | null = null
+    const place = () => {
+      const actions = footer?.getBoundingClientRect()
+      const { left, height } = stack.getBoundingClientRect()
+      const inset = parseFloat(getComputedStyle(stack).right)
+      const bottom = window.innerHeight - inset
+      stack.style.bottom = actions && actions.right > left && actions.bottom > bottom - height && actions.top < bottom
+        ? `calc(100dvh - ${actions.top}px + 0.5rem)` : ""
+    }
+    const resize = new ResizeObserver(place)
+    const trackDialog = () => {
+      resize.disconnect()
+      resize.observe(stack)
+      const modal = document.querySelector("[data-arp-modal-root]:not([inert])")
+      footer = modal?.querySelector<HTMLElement>(".device-settings-dialog__footer, .status-dialog > :last-child") ?? null
+      if (footer) {
+        resize.observe(footer)
+        if (footer.parentElement) resize.observe(footer.parentElement)
+      }
+      place()
+    }
+    // DialogPortal mounts and removes its layers as direct children of body.
+    const portals = new MutationObserver(trackDialog)
+    portals.observe(document.body, { childList: true })
+    window.addEventListener("resize", place)
+    trackDialog()
+    return () => {
+      resize.disconnect()
+      portals.disconnect()
+      window.removeEventListener("resize", place)
+    }
+  }, [])
+  return ref
+}
+
 /**
  * ARP's controlled adaptation of beUI's Animated Toast Stack.  The backend
  * remains the source of notification truth; this component only presents and
@@ -53,8 +95,12 @@ const statusClasses: Record<ToastStatus, { border: string; icon: string }> = {
 export function AnimatedToastStack({ toasts, disabled = false, onDismiss }: AnimatedToastStackProps) {
   const reduce = useReducedMotion()
 
-  return (
-    <ol aria-atomic="false" aria-live="polite" className="pointer-events-none fixed bottom-4 right-4 z-50 flex w-[min(420px,calc(100vw-2rem))] flex-col gap-2">
+  const stack = useToastPlacement()
+
+  // DialogPortal makes #root inert. Keep notices outside it, above the
+  // fullscreen coupling view (1000), without making them another modal.
+  return createPortal(
+    <ol ref={stack} aria-atomic="false" aria-live="polite" className="pointer-events-none fixed bottom-4 right-4 z-[1100] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-2">
       <AnimatePresence initial={false} mode="popLayout">
         {toasts.slice(-4).map((toast) => {
           const Icon = statusIcons[toast.status]
@@ -94,6 +140,7 @@ export function AnimatedToastStack({ toasts, disabled = false, onDismiss }: Anim
           )
         })}
       </AnimatePresence>
-    </ol>
+    </ol>,
+    document.body,
   )
 }

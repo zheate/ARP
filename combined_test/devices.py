@@ -347,7 +347,9 @@ def _list_power_meter_serial_resources() -> list[str]:
 def _serial_power_meter_option(result: Any) -> PowerMeterOption:
     serial_number = str(getattr(result, "serial_number", "")).strip().upper()
     detail = result.detail
-    if not serial_number:
+    if not serial_number and result.driver_kind == "fieldbest":
+        detail = f"{detail} | 无探头 SN"
+    elif not serial_number:
         detail = f"{detail} | 未读取到硬件 SN（无法按设备记忆增益）"
     return PowerMeterOption(
         resource=result.resource,
@@ -389,6 +391,7 @@ class PowerMeterDetectThread(WorkerThread):
                 CoherentPowerMeter = getattr(power_meter_mvp, "CoherentPowerMeter", None)
                 LaserPointPowerMeter = power_meter_mvp.LaserPointPowerMeter
                 GentecPowerMeter = getattr(power_meter_mvp, "GentecPowerMeter", None)
+                FieldBestPowerMeter = getattr(power_meter_mvp, "FieldBestPowerMeter", None)
                 OphirPowerMeter = getattr(power_meter_mvp, "OphirPowerMeter", None)
             except ModuleNotFoundError as exc:
                 raise RuntimeError(f"缺少功率计依赖：{exc.name}。请在 sth_eb314 环境中运行。") from exc
@@ -415,14 +418,14 @@ class PowerMeterDetectThread(WorkerThread):
             self.status.emit(f"已发现 {len(candidates)} 个串口，准备识别功率计")
             if len(candidates) == 1:
                 self.status.emit(
-                    f"正在检测串口 1/1：{candidates[0]}（依次尝试 彩煌、Coherent、LaserPoint、Gentec-EO）"
+                    f"正在检测串口 1/1：{candidates[0]}（依次尝试 彩煌、Coherent、LaserPoint、Gentec-EO、FieldBest）"
                 )
             elif candidates:
                 self.status.emit(f"正在检测串口（0/{len(candidates)}）")
 
             serial_meter_classes = tuple(
                 meter_class
-                for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter, GentecPowerMeter)
+                for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter, GentecPowerMeter, FieldBestPowerMeter)
                 if meter_class is not None
             )
 
@@ -622,6 +625,7 @@ class PowerMeterReaderThread(WorkerThread):
                 CoherentPowerMeter = getattr(power_meter_mvp, "CoherentPowerMeter", None)
                 LaserPointPowerMeter = power_meter_mvp.LaserPointPowerMeter
                 GentecPowerMeter = getattr(power_meter_mvp, "GentecPowerMeter", None)
+                FieldBestPowerMeter = getattr(power_meter_mvp, "FieldBestPowerMeter", None)
                 OphirPowerMeter = getattr(power_meter_mvp, "OphirPowerMeter", None)
                 normalize_resource = power_meter_mvp.normalize_resource
             except ModuleNotFoundError as exc:
@@ -635,6 +639,8 @@ class PowerMeterReaderThread(WorkerThread):
                 meter_classes["coherent"] = CoherentPowerMeter
             if GentecPowerMeter is not None:
                 meter_classes["gentec"] = GentecPowerMeter
+            if FieldBestPowerMeter is not None:
+                meter_classes["fieldbest"] = FieldBestPowerMeter
             if OphirPowerMeter is not None:
                 meter_classes["ophir"] = OphirPowerMeter
             meter_class = meter_classes.get(self.settings.driver_kind)
@@ -678,7 +684,8 @@ class PowerMeterReaderThread(WorkerThread):
                         candidate.set_power_mode()
                     if self.settings.driver_kind == "laserpoint":
                         candidate.set_gain_mode(3)
-                    candidate.set_wavelength(self.settings.wavelength_nm)
+                    if self.settings.driver_kind != "fieldbest":
+                        candidate.set_wavelength(self.settings.wavelength_nm)
                     return candidate
                 except Exception:
                     if candidate is not None:
@@ -774,7 +781,8 @@ class PowerMeterReaderThread(WorkerThread):
                     )
                     power_w = (raw_power_w - zero_offset_w) * self.settings.software_gain
                 except Exception as exc:
-                    if not is_reconnectable_visa_error(exc):
+                    # Without a probe SN, a reopened port cannot establish continuity.
+                    if self.settings.driver_kind == "fieldbest" or not is_reconnectable_visa_error(exc):
                         raise
 
                     _LOGGER.warning(

@@ -5,6 +5,7 @@ import { NumericReadout } from "@/components/numeric-readout"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { agingSummary } from "@/lib/aging"
 import { automaticRunProgress, automaticStartPresentation } from "@/lib/automatic-presentation"
 import { type AppConfiguration, type BackendSnapshot, type DeviceSnapshot } from "@/lib/backend"
 import { measurementVerdict, pibMeasurement } from "@/lib/measurement-verdict"
@@ -84,7 +85,7 @@ export function AutomaticTestControlCard({
 }: {
   active: boolean
   auto?: BackendSnapshot["automaticTest"]
-  config: Pick<AppConfiguration, "sn" | "outputDir">
+  config: Pick<AppConfiguration, "sn" | "outputDir" | "selectedScriptId" | "agingRecordMinutes" | "agingSchedule">
   controlsLocked: boolean
   pending: boolean
   actionPending?: "start" | "stop" | null
@@ -94,7 +95,8 @@ export function AutomaticTestControlCard({
 }) {
   const running = Boolean(auto?.canEnd)
   const { canStart, messages: readinessMessages } = automaticStartPresentation(auto, config)
-  const progress = automaticRunProgress(auto, shutdown)
+  const agingCount = config.selectedScriptId === "timed-aging" ? agingSummary(config).count : undefined
+  const progress = automaticRunProgress(auto, shutdown, agingCount)
   const terminal = auto?.state === "completed"
   const progressTone = terminal && auto.terminalOutcome === "stopped_shutdown_confirmed" && shutdown?.confirmed
     ? "normal"

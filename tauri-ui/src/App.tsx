@@ -711,7 +711,7 @@ function LicensedApp({
               sn={config.sn}
               shutdown={snapshot?.safety.shutdown}
               title={automaticCompletion.title}
-              totalPoints={snapshot?.automaticTest.currents?.length}
+              totalPoints={snapshot?.automaticTest.agingRecordCount ?? snapshot?.automaticTest.currents?.length}
             />
           )}
           {closeFailure && <ShutdownFailureDialog message={closeFailure.message} shutdownConfirmed={closeFailure.shutdownConfirmed} onCancel={cancelClose} onForceExit={forceClose} onRetry={attemptGracefulClose} pending={closeRequestPending} />}

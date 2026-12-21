@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any, Callable, Sequence
 
+from combined_test.automation import AgingSchedule
 from combined_test.concurrency import Signal, WorkerThread
 from combined_test.devices import extract_power_resource_name
 from combined_test.models import PowerMeterOption
@@ -19,6 +21,7 @@ MANUAL_CONTROL_METHODS = frozenset(
     {
         "app.configure",
         "device.refresh",
+        "device.rename",
         "powerSupply.connect",
         "powerSupply.disconnect",
         "powerSupply.safeRampDown",
@@ -39,6 +42,7 @@ MANUAL_CONTROL_METHODS = frozenset(
     }
 )
 AGING_TEST_SCRIPT_ID = "aging"
+TIMED_AGING_SCRIPT_ID = "timed-aging"
 AGING_START_CURRENT_A = 2.0
 AGING_TARGET_CURRENT_A = 20.0
 AGING_CURRENT_STEP_A = 2.0
@@ -86,9 +90,12 @@ class AutomaticPointQualityError(RuntimeError):
         self.hold_current = bool(hold_current)
 
 
-SERIAL_SUPPLY_KINDS = frozenset({"tdk", "ru", "xfr"})
+SERIAL_SUPPLY_KINDS = frozenset({"tdk", "ru", "xfr", "cotek"})
 VERIFIED_SHUTDOWN_SUPPLY_KINDS = SERIAL_SUPPLY_KINDS | {"ch341"}
-SUPPLY_LABELS = {"ch341": "CH341 I²C", "tdk": "TDK RS232", "ru": "VARIED RU RS232", "xfr": "Sorensen XFR 150-18"}
+SUPPLY_LABELS = {
+    "ch341": "CH341 I²C", "tdk": "TDK RS232", "ru": "VARIED RU RS232",
+    "xfr": "Sorensen XFR 150-18", "cotek": "COTEK AEK-3000-200",
+}
 
 DEFAULT_CONFIGURATION: dict[str, Any] = {
     "sn": "",
@@ -109,6 +116,9 @@ DEFAULT_CONFIGURATION: dict[str, Any] = {
     "xfrResource": "",
     "xfrBaudRate": 9600,
     "xfrVoltageV": 0.0,
+    "cotekResource": "",
+    "cotekAddress": 1,
+    "cotekVoltageV": 0.0,
     "setCurrentA": 0.0,
     "tdkVoltageV": 12.0,
     "powerMeterResource": "",
@@ -143,6 +153,8 @@ DEFAULT_CONFIGURATION: dict[str, Any] = {
     "targetCurrentA": 20.0,
     "currentStepA": 3.0,
     "selectedScriptId": "standard",
+    "agingRecordMinutes": "",  # Legacy explicit schedules only.
+    "agingSchedule": {"durationMs": 7_200_000, "intervalMs": 300_000, "durationUnit": "h", "intervalUnit": "min"},
     "selectedScriptPresetId": "",
     "testScriptPresets": [],
     "currentPlanMode": "range",
@@ -156,6 +168,7 @@ DEFAULT_CONFIGURATION: dict[str, Any] = {
 BUILTIN_TEST_SCRIPTS: tuple[dict[str, Any], ...] = (
     {"id": "standard", "name": "标准测试", "builtin": True, "currentPlanMode": "range"},
     {"id": "hold-points", "name": "增加停留点", "builtin": True, "currentPlanMode": "custom"},
+    {"id": TIMED_AGING_SCRIPT_ID, "name": "老化模式", "builtin": True, "currentPlanMode": "range"},
     {
         "id": AGING_TEST_SCRIPT_ID,
         "name": "AU 老化测试",
@@ -164,6 +177,34 @@ BUILTIN_TEST_SCRIPTS: tuple[dict[str, Any], ...] = (
         "powerSupplyKinds": ["ch341"],
     },
 )
+
+
+def aging_record_times_s(config: dict[str, Any]) -> AgingSchedule | tuple[float, ...]:
+    """Use fixed deadlines for new plans. Preserve exact times from old presets."""
+    plan = config.get("agingSchedule")
+    if plan is not None:
+        if not isinstance(plan, dict):
+            raise ValueError("老化时间设置无效")
+        for key in ("durationUnit", "intervalUnit"):
+            if plan.get(key) not in ("min", "h", "d"):
+                raise ValueError("老化时间单位必须是分钟、小时或天")
+        for key in ("durationMs", "intervalMs"):
+            value = plan.get(key)
+            if type(value) is not int or not 0 < value <= 2**53 - 1:
+                raise ValueError("老化总时长和记录间隔必须是有效正数")
+        return AgingSchedule(plan["durationMs"], plan["intervalMs"])
+    raw = config.get("agingRecordMinutes")
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("请填写老化记录点（分钟）")
+    fields = re.split(r"\s*[,，;；]\s*|\s+", raw.strip())
+    if any(not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", item) for item in fields):
+        raise ValueError("老化记录点必须是非负分钟数，请用逗号分隔")
+    times = tuple(float(item) * 60.0 for item in fields)
+    if not all(math.isfinite(t) for t in times) or times[-1] <= 0:
+        raise ValueError("最后一个老化记录点必须是大于 0 的有限分钟数")
+    if any(a >= b for a, b in zip(times, times[1:])):
+        raise ValueError("老化记录点必须按时间递增，不能重复")
+    return times if times[0] == 0.0 else (0.0, *times)
 
 
 def apply_aging_script_configuration(configuration: dict[str, Any]) -> None:

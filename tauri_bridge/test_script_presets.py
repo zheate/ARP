@@ -3,7 +3,7 @@
 from typing import Any
 
 from .command_safety import finite_number
-from .station_support import apply_aging_script_configuration
+from .station_support import TIMED_AGING_SCRIPT_ID, aging_record_times_s, apply_aging_script_configuration
 
 
 def normalize_script_presets(raw: Any) -> list[dict[str, Any]]:
@@ -25,9 +25,9 @@ def normalize_script_presets(raw: Any) -> list[dict[str, Any]]:
         if not isinstance(raw_params, dict):
             raise ValueError("测试脚本缺少参数")
         script_id = raw_params.get("selectedScriptId")
-        if script_id not in {"standard", "hold-points", "aging"}:
+        if script_id not in {"standard", "hold-points", "aging", TIMED_AGING_SCRIPT_ID}:
             raise ValueError("未知的测试流程")
-        mode = "range" if script_id == "standard" else "custom"
+        mode = "range" if script_id in {"standard", TIMED_AGING_SCRIPT_ID} else "custom"
         if raw_params.get("currentPlanMode") != mode:
             raise ValueError("测试流程与电流计划不匹配")
         params = {"selectedScriptId": script_id, "currentPlanMode": mode}
@@ -55,6 +55,12 @@ def normalize_script_presets(raw: Any) -> list[dict[str, Any]]:
         params["customCurrentPoints"] = cleaned
         if script_id == "aging":
             apply_aging_script_configuration(params)
+        elif script_id == TIMED_AGING_SCRIPT_ID:
+            aging_record_times_s(raw_params)
+            if raw_params.get("agingSchedule") is not None:
+                params["agingSchedule"] = dict(raw_params["agingSchedule"])
+            else:
+                params["agingRecordMinutes"] = raw_params["agingRecordMinutes"]
         ids.add(identity)
         names.add(name.strip().casefold())
         result.append({"id": identity, "name": name.strip(), "parameters": params})

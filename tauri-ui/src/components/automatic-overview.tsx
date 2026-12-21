@@ -1,9 +1,12 @@
+import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener"
+import { openResultFile } from "@/lib/result-file"
 import { useActionFeedback } from "@/hooks/use-action-feedback"
 import { DiagnosticExportButton } from "@/components/diagnostic-export-button"
 import { diagnosticExportAvailable } from "@/lib/diagnostic-export"
 import { useEffect, useRef, useState, type CSSProperties } from "react"
 import { Check, CheckCircle2, ChevronRight, CircleAlert, Clock3, FileText, FolderOpen, Info, LoaderCircle, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { isAgingScript } from "@/lib/aging"
 import { automaticPhase, automaticStabilityPresentation, automaticStoragePresentation, formatTestDuration, powerStabilityPresentation } from "@/lib/automatic-presentation"
 import { automaticTerminalTitle, shutdownPresentation } from "@/lib/safety-state"
 import type { AppConfiguration, BackendSnapshot, DeviceSnapshot } from "@/lib/backend"
@@ -75,10 +78,10 @@ export function AutomaticPhaseTrack({
     </ol>
     <span className="automatic-phase-track__count">
       <strong>
-        {phase.terminal ? "已记录 " : phase.point > 0 ? "第 " : "待测 "}{phase.point} / {phase.total}{phase.terminal ? "" : " 点"}
+        {phase.terminal || auto?.agingRecordCount ? "已记录 " : phase.point > 0 ? "第 " : "待测 "}{phase.point} / {phase.total}{phase.terminal ? "" : " 点"}
         {currentFormatted && ` · ${currentFormatted}`}
       </strong>
-      {phase.dwell !== null && <small>停留 {Math.floor(phase.dwell * (auto?.currentDwellS ?? 0))} / {auto?.currentDwellS} s</small>}
+      {phase.dwell !== null && <small>{auto?.agingRecordCount ? "老化" : "停留"} {Math.floor(phase.dwell * (auto?.currentDwellS ?? 0))} / {auto?.currentDwellS} s</small>}
     </span>
     <span className="automatic-phase-track__compact">{phase.labels[phase.activeIndex]}</span>
   </div>
@@ -127,7 +130,7 @@ export function AutomaticCompletionSummary({ snapshot, config, active, pending, 
   const shutdown = shutdownPresentation(auto.terminalOutcome, snapshot.safety.shutdown)
   const title = automaticTerminalTitle(auto.terminalOutcome)
   const success = auto.terminalOutcome === "succeeded" && shutdown.confirmed
-  const aging = run.selectedScriptId === "aging"
+  const aging = isAgingScript(run.selectedScriptId)
   const reason = (storage.exportFailed || !success)
     ? (auto.exportError || auto.terminalReason || auto.detail)
     : null
@@ -177,7 +180,7 @@ export function AutomaticCompletionSummary({ snapshot, config, active, pending, 
           </div>
           <div>
             <dt>数据</dt>
-            <dd className={storage.saved ? "is-success" : "is-warning"}>{aging ? "见老化曲线" : storage.label}</dd>
+            <dd className={storage.saved ? "is-success" : "is-warning"}>{run.selectedScriptId === "aging" ? "见老化曲线" : storage.label}</dd>
             {storage.exportLabel && <small className={storage.exportFailed ? "is-danger" : ""}>{storage.exportLabel}</small>}
           </div>
           <div>
@@ -201,9 +204,15 @@ export function AutomaticCompletionSummary({ snapshot, config, active, pending, 
               </Button>
             </>
           )}
-          <Button onClick={onViewData} size="sm" variant="outline">
-            <FileText className="size-4" />查看数据
-          </Button>
+          {run.selectedScriptId === "timed-aging" ? (
+            <Button disabled={!auto.exportPath || feedback.action !== null} onClick={() => void feedback.runAction("open", () => openResultFile(auto.exportPath!, openPath, revealItemInDir))} size="sm" variant="outline">
+              <FileText className="size-4" />打开 Excel
+            </Button>
+          ) : (
+            <Button onClick={onViewData} size="sm" variant="outline">
+              <FileText className="size-4" />查看数据
+            </Button>
+          )}
           <Button disabled={!active || !auto.canNextDevice || !shutdown.confirmed} aria-disabled={pending || feedback.action !== null} aria-busy={feedback.action === "next"} onClick={() => void feedback.runAction("next", onNextDevice)} size="sm">
             下一颗{feedback.action === "next" ? <LoaderCircle className="size-4 animate-spin" /> : <ChevronRight className="size-4" />}
           </Button>

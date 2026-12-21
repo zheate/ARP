@@ -23,6 +23,8 @@ from xlsxwriter import Workbook as XlsxWriterWorkbook
 from xlsxwriter.format import Format as XlsxWriterFormat
 from xlsxwriter.worksheet import Worksheet as XlsxWriterWorksheet
 
+from .automatic_samples import AGING_UNIT_MINUTES, aging_result_header, aging_result_row
+
 
 RESULT_HEADERS = (
     "电流(A)",
@@ -156,6 +158,43 @@ def _replace_file_with_retry(source: Path, target: Path) -> None:
             if attempt >= len(WINDOWS_REPLACE_RETRY_DELAYS_S):
                 raise
             time.sleep(WINDOWS_REPLACE_RETRY_DELAYS_S[attempt])
+
+
+def save_aging_records(session: Any, points: list[dict[str, float]]) -> None:
+    """Keep repeated target currents in chronological order, separate from LIV."""
+    workbook = OpenpyxlWorkbook()
+    sheet = workbook.active
+    sheet.title = "老化记录"
+    schedule = session.settings.get("agingSchedule")
+    interval_unit = schedule["intervalUnit"] if schedule else "min"
+    sheet.append(aging_result_header(interval_unit))
+    for point in points:
+        sheet.append(aging_result_row(point["elapsedMinutes"], point["powerW"], interval_unit))
+    sheet.freeze_panes = "A2"
+    sheet.column_dimensions["A"].width = 20
+    sheet.column_dimensions["B"].width = 24
+    info = workbook.create_sheet("测试条件")
+    info.column_dimensions["A"].width = 24
+    info.column_dimensions["B"].width = 64
+    if schedule:
+        duration_unit = schedule["durationUnit"]
+        timing = (
+            (f"老化总时长 ({duration_unit})", schedule["durationMs"] / 60_000 / AGING_UNIT_MINUTES[duration_unit]),
+            (f"记录间隔 ({interval_unit})", schedule["intervalMs"] / 60_000 / AGING_UNIT_MINUTES[interval_unit]),
+        )
+    else:
+        timing = (("计划记录点 (min)", session.settings["agingRecordMinutes"]),)
+    for label, value in (
+        ("样品 SN", session.sn), ("站别", session.station), ("开始时间 (UTC)", session.started_at_utc),
+        ("测试温度", _session_test_temperature(session)), ("电源", session.settings["powerSupplyKind"]),
+        ("功率计", session.settings["powerMeterResource"]), ("探头 SN", session.settings["powerMeterSerialNumber"]),
+        ("功率系数", session.settings["softwareGain"]), ("目标电流 (A)", session.settings["targetCurrentA"]), *timing,
+        ("结束原因", session.termination_reason), ("下电确认", "已确认" if session.shutdown_confirmed else "未确认"),
+    ):
+        info.append([label, value])
+        if isinstance(value, str):
+            info.cell(info.max_row, 2).data_type = "s"
+    _save_openpyxl_workbook_atomically(workbook, session.workbook_path)
 
 
 def _save_openpyxl_workbook_atomically(workbook: OpenpyxlWorkbook, target: Path) -> None:

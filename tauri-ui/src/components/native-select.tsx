@@ -2,7 +2,7 @@ import { Children, Fragment, isValidElement, useEffect, useId, useLayoutEffect, 
 import { ChevronDown } from "lucide-react"
 import { useFieldLabel } from "@/components/field"
 
-type SelectOption = ReactElement<{ value?: string | number; children?: ReactNode; disabled?: boolean }>
+type SelectOption = ReactElement<{ title?: string; value?: string | number; children?: ReactNode; disabled?: boolean }>
 
 function selectOptions(children: ReactNode): SelectOption[] {
   return Children.toArray(children).flatMap((child) => {
@@ -160,7 +160,7 @@ export function NativeSelect({ value, onChange, onFocus, children, disabled, ari
         ref={triggerRef}
         type="button"
       >
-        <span className="min-w-0 truncate" title={typeof displayValue === "string" ? displayValue : undefined}>{displayValue}</span>
+        <span className="min-w-0 truncate" title={selectedOption?.props.title ?? (typeof displayValue === "string" ? displayValue : undefined)}>{displayValue}</span>
         <ChevronDown className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
       {open && <div aria-label={accessibleLabel ?? ariaLabel} aria-labelledby={accessibleLabel || ariaLabel ? undefined : labelId} className="native-select__list absolute left-0 z-[80] w-full overflow-y-auto border border-[var(--plm-flat-border-strong)] bg-popover p-1" id={listId} style={{ maxHeight: placement.height, ...(placement.above ? { bottom: "calc(100% + 4px)" } : { top: "calc(100% + 4px)" }) }} role="listbox">
@@ -169,6 +169,7 @@ export function NativeSelect({ value, onChange, onFocus, children, disabled, ari
           const selected = nextValue === selectedValue
           const optionDisabled = Boolean(option.props.disabled)
           return <button
+            title={option.props.title}
             aria-disabled={optionDisabled}
             aria-selected={selected}
             className={`relative flex w-full min-w-0 break-all items-center rounded-md px-3 py-2 text-left text-sm outline-none transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${optionDisabled ? "" : "hover:bg-[var(--plm-flat-hover)] hover:text-foreground focus-visible:bg-[var(--plm-flat-hover)] focus-visible:text-foreground"} ${selected ? "bg-[var(--app-selected-soft)] pl-4 text-foreground before:absolute before:inset-y-2 before:left-1.5 before:w-0.5 before:rounded-full before:bg-primary" : "text-muted-foreground"}`}

@@ -1,3 +1,4 @@
+import { agingTime, agingUnits, type AgingSchedule } from "@/lib/aging"
 import { CanvasLineChart, type CanvasChartAnnotation, type CanvasChartAnnotationLegendItem, type CanvasChartLine, type CanvasColumnarData, type ChartTooltipFormat } from "@/components/canvas-line-chart"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader } from "@/components/ui/card"
@@ -360,8 +361,13 @@ export const agingPowerTimeDomain: [number, number] = [0, 120]
 
 export const agingPowerTimeTicks = [0, 20, 40, 60, 80, 100, 120]
 
-export const AgingPowerChart = memo(function AgingPowerChart({ snapshot, smoothing = true, stretch = false, heightClassName }: { snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; heightClassName?: string }) {
-  const chartData = snapshot?.measurements?.agingPower ?? []
+export const AgingPowerChart = memo(function AgingPowerChart({ schedule, count, snapshot, smoothing = true, stretch = false, heightClassName }: { schedule?: AgingSchedule; count?: number; snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; heightClassName?: string }) {
+  const unit = schedule?.durationUnit ?? "min"
+  const end = schedule ? agingTime(schedule.durationMs, unit) : 120
+  const points = snapshot?.measurements?.agingPower
+  const chartData = useMemo(() => (points ?? []).map(point => ({
+    ...point, elapsed: point.elapsedMinutes * 60_000 / agingUnits[unit].ms,
+  })), [points, unit])
   const powerDomain = useMemo(
     () => powerYAxisDomain(chartData.map((row) => row.powerW)),
     [chartData],
@@ -371,22 +377,24 @@ export const AgingPowerChart = memo(function AgingPowerChart({ snapshot, smoothi
     <ChartPanel
       compactHeader
       data={chartData}
-      empty="AU 老化测试每 5 分钟记录一次功率"
+      empty={!schedule ? "AU 老化测试每 5 分钟记录一次功率"
+        : count ? "老化功率 · 共 " + count + " 个记录点 · " + end + " " + agingUnits[unit].label + "后自动下电" : "请设置老化总时长和记录间隔"}
       hideHeader
       lines={agingPowerLines.map((line) => ({ ...line, interpolation: smoothing ? "monotone" : "linear" }))}
       stretch={stretch}
       heightClassName={heightClassName}
-      title="AU 老化功率"
-      xDomain={agingPowerTimeDomain}
-      xKey="elapsedMinutes"
-      xTickSuffix=" min"
-      xTicks={agingPowerTimeTicks}
+      title={!schedule ? "AU 老化功率" : "老化功率"}
+      xDomain={schedule && end > 0 ? [0, end] : agingPowerTimeDomain}
+      xKey="elapsed"
+      xTickSuffix={" " + unit}
+      xTicks={schedule ? undefined : agingPowerTimeTicks}
       yDomain={powerDomain}
     />
   )
 }, (previous, next) => previous.stretch === next.stretch
   && previous.smoothing === next.smoothing
   && previous.heightClassName === next.heightClassName
+  && previous.schedule?.durationMs === next.schedule?.durationMs && previous.schedule?.durationUnit === next.schedule?.durationUnit && previous.count === next.count
   && sameRows(previous.snapshot?.measurements?.agingPower, next.snapshot?.measurements?.agingPower, ["elapsedMinutes", "powerW"]))
 
 export const powerEfficiencyLines: CanvasChartLine[] = [

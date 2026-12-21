@@ -1,3 +1,4 @@
+import { COTEK_MAX_CURRENT_A } from "./power-supply.ts"
 import type { AppConfiguration } from "./backend.ts"
 
 export const scriptParameterKeys = [
@@ -6,7 +7,7 @@ export const scriptParameterKeys = [
   "rampDownIntervalS",
 ] as const
 
-export type ScriptParameters = Pick<AppConfiguration, typeof scriptParameterKeys[number]>
+export type ScriptParameters = Pick<AppConfiguration, typeof scriptParameterKeys[number]> & Pick<AppConfiguration, "agingSchedule"> & { agingRecordMinutes?: string }
 export interface TestScriptPreset {
   id: string
   name: string
@@ -14,9 +15,14 @@ export interface TestScriptPreset {
 }
 
 export function captureScriptParameters(config: ScriptParameters): ScriptParameters {
-  return Object.fromEntries(scriptParameterKeys.map((key) => [key,
+  const parameters: ScriptParameters = Object.fromEntries(scriptParameterKeys.map((key) => [key,
     key === "customCurrentPoints" ? config.customCurrentPoints.map((point) => ({ ...point })) : config[key],
-  ])) as ScriptParameters
+  ])) as Pick<AppConfiguration, typeof scriptParameterKeys[number]>
+  if (config.selectedScriptId === "timed-aging") {
+    if (config.agingSchedule) parameters.agingSchedule = { ...config.agingSchedule }
+    else parameters.agingRecordMinutes = config.agingRecordMinutes
+  }
+  return parameters
 }
 
 export function scriptPresetChanged(config: AppConfiguration, preset: TestScriptPreset): boolean {
@@ -26,6 +32,11 @@ export function scriptPresetChanged(config: AppConfiguration, preset: TestScript
 export function scriptPresetCompatible(config: AppConfiguration, preset: TestScriptPreset): boolean {
   const p = preset.parameters
   if (p.selectedScriptId === "aging" && config.powerSupplyKind !== "ch341") return false
+  if (config.powerSupplyKind === "cotek") {
+    const currents = [p.initialCurrentA, p.targetCurrentA]
+    if (p.currentPlanMode === "custom") currents.push(...p.customCurrentPoints.map(point => point.currentA))
+    return currents.every(value => value <= COTEK_MAX_CURRENT_A)
+  }
   return config.powerSupplyKind !== "ch341" || (
     [p.initialCurrentA, p.targetCurrentA, p.currentStepA, p.rampDownStepA, ...p.customCurrentPoints.map((point) => point.currentA)]
       .every((value) => value <= 20)
@@ -33,7 +44,12 @@ export function scriptPresetCompatible(config: AppConfiguration, preset: TestScr
 }
 
 export function applyScriptPreset(config: AppConfiguration, preset: TestScriptPreset): AppConfiguration {
-  return { ...config, ...captureScriptParameters(preset.parameters), selectedScriptPresetId: preset.id }
+  const parameters = captureScriptParameters(preset.parameters)
+  if (parameters.selectedScriptId === "timed-aging") {
+    parameters.agingSchedule ??= null
+    parameters.agingRecordMinutes ??= ""
+  }
+  return { ...config, ...parameters, selectedScriptPresetId: preset.id }
 }
 
 export function removeScriptPreset(config: AppConfiguration, presetId: string): AppConfiguration {

@@ -1,13 +1,15 @@
+import { isAgingScript } from "./aging.ts"
 import type { AppConfiguration, AutomaticReadinessBlocker, BackendSnapshot, DeviceSnapshot, SafetyShutdownResult } from "./backend"
 
 type Automatic = BackendSnapshot["automaticTest"]
 
-export function automaticStartPresentation(auto: Automatic | undefined, config: Pick<AppConfiguration, "sn" | "outputDir">) {
+export function automaticStartPresentation(auto: Automatic | undefined, config: Pick<AppConfiguration, "sn" | "outputDir"> & Partial<Pick<AppConfiguration, "selectedScriptId">>) {
   if (!auto) return { canStart: false, messages: [] as string[] }
 
   // automatic.start submits the current form before the backend checks readiness.
-  // Reconcile only these required text fields; retain every other backend blocker.
+  // Aging ignores a previously running spectrum preview, including its first frame.
   const isFormBlocker = (blocker: AutomaticReadinessBlocker) => blocker.code === "missing_sn" || blocker.code === "missing_output_dir"
+    || (config.selectedScriptId === "timed-aging" && ["spectrum_pending", "invalid_pib_band"].includes(blocker.code))
   const backendBlockers = auto.readiness?.blockers
   const messages = [
     ...(!config.sn.trim() ? ["请填写产品 SN"] : []),
@@ -34,7 +36,7 @@ export function automaticPhase(auto: Automatic | undefined, shutdown: SafetyShut
   if (["waiting_voltage", "saving_point"].includes(state)) activeIndex = 3
   if (state === "waiting_voltage" && (auto?.stability?.holdRequiredS ?? 0) > 0) labels[3] = "保持"
   if (state === "waiting_voltage" && (auto?.currentDwellS ?? 0) > 0) labels[3] = "停留"
-  if (state === "waiting_voltage" && auto?.runContext?.selectedScriptId === "aging") labels[3] = "老化"
+  if (state === "waiting_voltage" && isAgingScript(auto?.runContext?.selectedScriptId)) labels[3] = "老化"
   if (state === "paused") {
     activeIndex = 2
     labels[2] = "已暂停"
@@ -52,9 +54,9 @@ export function automaticPhase(auto: Automatic | undefined, shutdown: SafetyShut
     tone = complete ? "success" : uncertain || auto?.terminalOutcome === "aborted_shutdown_confirmed" ? "danger" : "warning"
     labels[4] = complete ? "完成" : uncertain ? "下电待确认" : auto?.terminalOutcome === "stopped_shutdown_confirmed" ? "提前结束" : "异常结束"
   }
-  const total = auto?.currents?.length ?? 0
+  const total = auto?.agingRecordCount ?? auto?.currents?.length ?? 0
   const recorded = Math.max(0, Math.min(total, auto?.savedPointCount ?? 0))
-  const point = state === "completed" ? recorded : state === "idle" ? 0 : Math.max(0, Math.min(total, (auto?.currentIndex ?? -1) + 1))
+  const point = auto?.agingRecordCount != null ? recorded : state === "completed" ? recorded : state === "idle" ? 0 : Math.max(0, Math.min(total, (auto?.currentIndex ?? -1) + 1))
   // Only a phase transition that is actually underway may animate. An idle or finished run
   // must stay still, and a pause is waiting on the operator rather than progressing.
   const live = !["idle", "paused", "completed"].includes(state)
@@ -69,7 +71,7 @@ export function automaticPhase(auto: Automatic | undefined, shutdown: SafetyShut
   return { labels, activeIndex, complete, dwell, live, tone, terminal: state === "completed", point, total }
 }
 
-export function automaticRunProgress(auto: Automatic | undefined, shutdown?: SafetyShutdownResult) {
+export function automaticRunProgress(auto: Automatic | undefined, shutdown?: SafetyShutdownResult, agingCount?: number) {
   const phase = automaticPhase(auto, shutdown)
   const state = auto?.state ?? "idle"
   const stages: Record<string, string> = {
@@ -81,11 +83,12 @@ export function automaticRunProgress(auto: Automatic | undefined, shutdown?: Saf
   if (state === "waiting_stable" && auto?.stability?.powerStable && auto.stability.wavelengthRequired && !auto.stability.wavelengthStable) stage = "等待波长稳定"
   if (state === "waiting_stable" && ["adjusting", "waiting_center"].includes(auto?.integration?.stage ?? "")) stage = "自动积分中"
   if (state === "waiting_voltage" && phase.dwell !== null) stage = "停留中"
-  if (state === "waiting_voltage" && auto?.runContext?.selectedScriptId === "aging") stage = "老化中"
+  if (state === "waiting_voltage" && isAgingScript(auto?.runContext?.selectedScriptId)) stage = "老化中"
   if (state === "completed") stage = phase.labels[phase.activeIndex]
   const recorded = Math.max(0, auto?.savedPointCount ?? 0)
   return {
     point: phase.terminal ? "本轮已结束"
+      : agingCount != null ? "共 " + agingCount + " 点"
       : state === "idle" ? (phase.total ? `待测 ${phase.total} 点` : "待机")
       : phase.total ? `第 ${phase.point} / ${phase.total} 点` : "测试进行中",
     stage,
@@ -117,7 +120,10 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
   const state = auto?.state ?? "idle"
   const result = (label: string, tone = "normal", time = "—", detail = "功率连续满足波动条件的时间") => ({ label, tone, time, detail })
   if (state === "idle") return result("未开始")
-  if (auto?.runContext?.selectedScriptId === "aging") return result("定时老化", "normal", "—", "老化测试按设定时长运行")
+  if (auto?.runContext?.selectedScriptId === "timed-aging" && auto.state === "waiting_voltage") {
+    return result("老化中", "normal", formatTestDuration(auto.currentDwellElapsedS), auto.detail || "按计划记录功率")
+  }
+  if (isAgingScript(auto?.runContext?.selectedScriptId)) return result("定时老化", "normal", "—", "老化测试按设定时长运行")
   if (!stability) {
     const live = meter?.quality === "live" && meter.running !== false
     return result(live ? meter.stable ? "已稳定" : "未稳定" : "等待采样", live ? meter.stable ? "success" : "warning" : "normal", "—", "当前后端未提供判稳累计时间。")
@@ -174,7 +180,7 @@ export function formatTestDuration(seconds: number | null | undefined): string {
 export function automaticStoragePresentation(auto: Automatic) {
   // A finished workflow and an Excel path alone do not prove journal persistence.
   const recorded = Math.max(0, auto.savedPointCount ?? 0)
-  const journalSaved = Boolean(auto.journalPath && recorded > 0)
+  const journalSaved = auto.runContext?.selectedScriptId !== "timed-aging" && Boolean(auto.journalPath && recorded > 0)
   const exported = auto.exportStatus === "completed" && Boolean(auto.exportPath)
   const label = journalSaved ? "本地已保存" : exported ? "Excel 已保存" : "未保存测试点"
   const exportLabel = auto.exportStatus === "failed" ? "Excel 导出失败"

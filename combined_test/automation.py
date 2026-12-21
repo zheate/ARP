@@ -76,6 +76,29 @@ class AutomaticCurrentPoint:
 
 
 @dataclass(frozen=True)
+class AgingSchedule:
+    """Initial sample at zero, then fixed intervals and the exact end time."""
+    duration_ms: int
+    interval_ms: int
+
+    def __post_init__(self) -> None:
+        if self.duration_ms <= 0 or self.interval_ms <= 0:
+            raise ValueError("老化总时长和记录间隔必须大于 0")
+        if self.__len__() > 1_048_575:
+            raise ValueError("老化记录超出 Excel 单表行数，请增大记录间隔")
+
+    def __len__(self) -> int:
+        return 1 + (self.duration_ms + self.interval_ms - 1) // self.interval_ms
+
+    def __getitem__(self, index: int) -> float:
+        if index < 0:
+            index += len(self)
+        if not 0 <= index < len(self):
+            raise IndexError(index)
+        return min(index * self.interval_ms, self.duration_ms) / 1000
+
+
+@dataclass(frozen=True)
 class AutomaticTestSettings:
     initial_current_a: float = 1.0
     target_current_a: float = 20.0
@@ -89,6 +112,7 @@ class AutomaticTestSettings:
     current_plan_mode: str = "range"
     custom_current_points: tuple[AutomaticCurrentPoint, ...] = ()
     custom_hold_ramp_enabled: bool = False
+    aging_record_times_s: AgingSchedule | tuple[float, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -375,6 +399,8 @@ def build_test_currents(settings: AutomaticTestSettings) -> tuple[float, ...]:
 def build_test_dwells(settings: AutomaticTestSettings) -> tuple[float, ...]:
     """Return post-stability dwell time aligned with every planned current."""
     currents = build_test_currents(settings)
+    if settings.aging_record_times_s:
+        return (0.0,) * (len(currents) - 1) + (settings.aging_record_times_s[-1],)
     if str(settings.current_plan_mode).strip().lower() != "custom":
         return (0.0,) * len(currents)
     holds = {
@@ -477,7 +503,9 @@ def validate_automatic_test_settings(
         raise ValueError("稳定后等待时间必须大于或等于 0 s")
     stability_time_s = 2 * stable_window if settings.use_spectrometer and auto_integration else stable_window
     minimum_timeout_s = stability_time_s + post_stable_delay
-    if not math.isfinite(settings.point_timeout_s) or settings.point_timeout_s < minimum_timeout_s:
+    if not settings.aging_record_times_s and (
+        not math.isfinite(settings.point_timeout_s) or settings.point_timeout_s < minimum_timeout_s
+    ):
         raise ValueError(f"单点超时不能小于 {minimum_timeout_s:.1f} s")
     if not math.isfinite(settings.pause_ramp_down_timeout_s) or settings.pause_ramp_down_timeout_s < 0.0:
         raise ValueError("暂停安全下电等待时间必须大于或等于 0 s")

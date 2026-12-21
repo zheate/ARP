@@ -23,6 +23,7 @@ from combined_test.runtime_logging import get_runtime_logger
 
 from .backend_dispatch import BackendDispatcher
 from .command_safety import finite_number
+from .device_aliases import DeviceAliases
 from .device_discovery import DeviceDiscoveryService
 from .export_queue import ExportQueueWorker
 from .settings import JsonSettings
@@ -51,6 +52,7 @@ class HeadlessBackend:
         self.discovery = DeviceDiscoveryService(self)
         self.dispatcher = BackendDispatcher(self)
         self.settings = settings or JsonSettings()
+        self.aliases = DeviceAliases(self)
         stored = self.settings.get("runtime/configuration", {})
         stored_dict = stored if isinstance(stored, dict) else {}
         raw_profiles = self.settings.get("runtime/deviceProfiles", {})
@@ -77,7 +79,7 @@ class HeadlessBackend:
         self.power_meter_detection_detail: str = ""
         self.power_supply_detect_thread: _DeviceDiscoveryThread | None = None
         self.power_supply_detection_detail: str = ""
-        self.power_supply_detection_kind: Literal["ch341", "tdk", "ru", "xfr"] | None = None
+        self.power_supply_detection_kind: Literal["ch341", "tdk", "ru", "xfr", "cotek"] | None = None
         self.spectrometer_detect_thread: _DeviceDiscoveryThread | None = None
         self.spectrometer_detection_detail: str = ""
         self.spectrometer_resources: list[dict[str, Any]] = []
@@ -89,7 +91,8 @@ class HeadlessBackend:
         if isinstance(legacy_stations, dict) and isinstance(legacy_stations.get("1"), dict):
             initial_config = legacy_stations["1"]
         initial_config = dict(initial_config)
-        initial_config["ch341SelectedLocationPath"] = ""
+        port = self.aliases.pins.get("ch341")
+        initial_config["ch341SelectedLocationPath"] = port.resource if port else ""
         initial_config["ch341PortBindings"] = []
         self.runtime = StationRuntime(self, initial_config)
         self.tec = TecRuntime()
@@ -286,10 +289,10 @@ class HeadlessBackend:
         # Capture and flush under the same lock as profile transactions. A
         # concurrent device callback must never persist a candidate that rolls back.
         with self.runtime._lock:
-            self.settings.update({
+            self.aliases.save({
                 "runtime/configuration": persistent_configuration(self.runtime),
                 "runtime/deviceProfiles": self.device_profiles,
-            }, remove_keys=("runtime/stations",))
+            })
 
     def ping(self) -> dict[str, Any]:
         return {"status": "ok", "mode": self.mode}

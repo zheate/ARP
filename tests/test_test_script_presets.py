@@ -18,6 +18,49 @@ def preset():
 
 
 class TestScriptPresetTests(unittest.TestCase):
+    def test_previous_default_list_loads_as_hours_and_minutes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            settings = JsonSettings(path)
+            settings.set("runtime/configuration", {"selectedScriptId": "timed-aging",
+                         "agingRecordMinutes": ", ".join(str(i) for i in range(5, 121, 5))})
+            station = HeadlessBackend(settings).runtime
+            plan = station.configuration["agingSchedule"]
+            self.assertEqual((plan["durationUnit"], plan["intervalUnit"]), ("h", "min"))
+            self.assertEqual(list(station._automatic_settings().aging_record_times_s), list(range(0, 7201, 300)))
+
+    def test_interval_preset_preserves_distinct_units_across_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            item = preset()
+            plan = {"durationMs": 18_000_000_000, "intervalMs": 300000, "durationUnit": "h", "intervalUnit": "min"}
+            params = item["parameters"]
+            params.update(selectedScriptId="timed-aging", agingSchedule=plan)
+            backend = HeadlessBackend(JsonSettings(path))
+            backend.dispatch("app.configure", {
+                **params, "powerSupplyKind": "tdk", "testScriptPresets": [item], "selectedScriptPresetId": item["id"],
+            })
+            restored = HeadlessBackend(JsonSettings(path)).snapshot()["configuration"]
+            self.assertEqual(restored["agingSchedule"], plan)
+            self.assertEqual(restored["testScriptPresets"][0]["parameters"], params)
+
+    def test_aging_schedule_survives_save_and_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            item = preset()
+            params = item["parameters"]
+            params.update(selectedScriptId="timed-aging", agingRecordMinutes="0, 1.5, 60")
+            backend = HeadlessBackend(JsonSettings(path))
+            backend.dispatch("app.configure", {
+                **params, "powerSupplyKind": "tdk", "testScriptPresets": [item], "selectedScriptPresetId": item["id"],
+            })
+            restored = HeadlessBackend(JsonSettings(path)).snapshot()["configuration"]
+            self.assertEqual(restored["agingRecordMinutes"], "0, 1.5, 60")
+            self.assertEqual(restored["testScriptPresets"][0]["parameters"], params)
+            params["agingRecordMinutes"] = "2,1"
+            with self.assertRaises(ValueError):
+                normalize_script_presets([item])
+
     def test_create_copy_modify_and_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"

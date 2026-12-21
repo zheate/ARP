@@ -53,6 +53,13 @@ for (const spectrum of [false, true]) {
   })
 }
 
+test("COTEK displays the measured current without substituting a target on read failure", () => {
+  for (const spectrum of [false, true]) {
+    assert.equal(currentText(pageProps({ kind: "cotek", spectrum, measured: 2.34, active: 5 })), "2.34 A")
+    assert.equal(currentText(pageProps({ kind: "cotek", spectrum, measured: null, active: 5 })), "-- A")
+  }
+})
+
 test("missing or disconnected TDK readback never substitutes the last test point or setpoint", () => {
   for (const props of [pageProps({ measured: null, active: 5 }), pageProps({ measured: 5, connected: false })]) {
     assert.equal(currentText(props), "-- A")
