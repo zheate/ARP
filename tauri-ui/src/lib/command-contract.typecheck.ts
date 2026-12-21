@@ -1,6 +1,12 @@
 // Compile-only assertions. This function must never run in the product.
 import type { CommandParams, CommandResult, RunCommand } from "./command-contract"
 export function verifyCommandContract(run: RunCommand) {
+  void run("powerMeter.stop")
+  void run("spectrometer.stop")
+  // @ts-expect-error stopping the meter must not depend on saving the draft
+  void run("powerMeter.stop", {}, true)
+  // @ts-expect-error a pending PIB change must not prevent stopping the spectrometer
+  void run("spectrometer.stop", {}, true)
   void run("powerSupply.setCurrent", { currentA: 2 })
   // @ts-expect-error current is measured in amperes, not an untyped string
   void run("powerSupply.setCurrent", { currentA: "2" })

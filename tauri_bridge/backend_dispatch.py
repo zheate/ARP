@@ -60,6 +60,7 @@ class BackendDispatcher:
         actions: dict[str, Callable[[dict[str, Any]], Any]] = {
             "app.configure": lambda p: self.configure(p),
             "device.refresh": backend.discovery.refresh_device,
+            "device.rename": backend.aliases.rename,
             "powerSupply.connect": lambda _p: st.connect_power_supply(),
             "powerSupply.disconnect": lambda _p: st.disconnect_power_supply(),
             "powerSupply.safeRampDown": lambda _p: st.safe_manual_power_down(),
@@ -192,7 +193,9 @@ class BackendDispatcher:
         target_station = backend.runtime
         previous_kind = target_station.power_supply_kind
         previous_tdk_baud = target_station.configuration["tdkBaudRate"]
+        previous_ru = (target_station.configuration["ruBaudRate"], target_station.configuration["ruAddress"])
         previous_xfr_baud = target_station.configuration["xfrBaudRate"]
+        previous_cotek_address = target_station.configuration["cotekAddress"]
         target_station.configure(params)
 
         if "spectrometerResource" in params:
@@ -219,9 +222,12 @@ class BackendDispatcher:
             previous_kind != current_kind
             and {previous_kind, current_kind} & VERIFIED_SHUTDOWN_SUPPLY_KINDS
             or current_kind == "tdk" and previous_tdk_baud != target_station.configuration["tdkBaudRate"]
+            or current_kind == "ru" and previous_ru != (target_station.configuration["ruBaudRate"], target_station.configuration["ruAddress"])
             or current_kind == "xfr" and previous_xfr_baud != target_station.configuration["xfrBaudRate"]
+            or current_kind == "cotek" and previous_cotek_address != target_station.configuration["cotekAddress"]
         ):
             with backend._lock:
+                backend.aliases.scans.pop(current_kind, None)
                 backend.power_supply_resources = []
                 backend.power_supply_detection_detail = ""
                 backend.power_supply_detection_kind = None

@@ -17,6 +17,7 @@ import {AutomaticSpecificationsDialog,PowerMeterProfileDialog} from './src/featu
 import {PdPage} from './src/features/pd/page';
 import {ManualPage} from './src/features/manual/page';
 import {SaveScriptDialog} from './src/components/save-script-dialog';
+import {AnimatedToastStack} from './src/components/motion/animated-toast-stack';
 import {DEMO_SNAPSHOT} from './src/lib/demo-snapshot';
 const kind=new URLSearchParams(location.search).get('fixture');
 const snapshot=structuredClone(DEMO_SNAPSHOT);
@@ -33,6 +34,7 @@ snapshot.pd={devices:['Dev1-Long-NI-DAQ-Device-Name-For-Layout-Validation'],chan
 const longMessage=('仪器通信中断；请检查电源实体面板并核实数据保存位置。\\n').repeat(20);
 const noAction=async()=>undefined;
 function Harness(){const[open,setOpen]=useState(false);const close=()=>setOpen(false);
+ const [toast,setToast]=useState(true);
  const common={active:true,pending:false,snapshot,config:snapshot.configuration,update:()=>{},run:noAction,onClose:close};
  let content=null;
  if(open){
@@ -40,7 +42,10 @@ function Harness(){const[open,setOpen]=useState(false);const close=()=>setOpen(f
   if(kind==='shutdown'||kind==='shutdown-pending')content=<ShutdownFailureDialog message={longMessage} shutdownConfirmed={false} pending={kind==='shutdown-pending'} onCancel={close} onRetry={noAction} onForceExit={noAction}/>;
   if(kind==='pause')content=<AutomaticPauseDialog auto={{...snapshot.automaticTest,state:'paused',pauseKind:'device_error',pauseReason:longMessage,pauseActions:['retry_point','safe_end'],pauseDeadlineAtUtc:null}} integrationTimeUs={10000} pending={false} onAction={noAction}/>;
   if(kind==='completion')content=<AutomaticCompletionDialog title="测试已停止，但下电状态未确认" message={longMessage} onClose={close} outcome="shutdown_unconfirmed" shutdown={{confirmed:false,reason:'无法读取电源状态'}} totalPoints={20} completedPoints={3} sn="QA-LONG-SERIAL-0000000001" exportStatus="failed" exportError="磁盘只读，Excel 未生成" journalPath="" canNextDevice={false} canRetryExport={true} onNextDevice={noAction} onRetryExport={noAction} onChooseExportDirectory={noAction}/>;
-  if(kind==='specifications')content=<AutomaticSpecificationsDialog {...common} onSave={noAction}/>;
+  if(kind==='specifications')content=<>
+   <AutomaticSpecificationsDialog {...common} onSave={noAction}/>
+   {toast && <AnimatedToastStack toasts={[{id:'connected',title:'电源连接',description:'COTEK AEK-3000-200',status:'info'}]} onDismiss={()=>setToast(false)}/>}
+  </>;
   if(kind==='profiles')content=<PowerMeterProfileDialog {...common} open/>;
   if(kind==='save-error'||kind==='save-pending')content=<SaveScriptDialog onClose={close} onSave={async()=>{if(kind==='save-pending')await new Promise(()=>{});throw Error('磁盘只读，脚本尚未保存')}}/>;
  }
@@ -50,7 +55,7 @@ createRoot(document.getElementById('root')).render(<Harness/>);`},
  bundle:true,format:'esm',platform:'browser',outfile:'dist/__qa/fixture.js',tsconfig:'tsconfig.json',loader:{'.css':'empty'},define:{'process.env.NODE_ENV':'"production"'},
 });
 const styles=(await readdir('dist/assets')).filter(name=>name.endsWith('.css')).map(name=>`<link rel="stylesheet" href="/assets/${name}">`).join('');
-await writeFile('dist/__qa/index.html',`<!doctype html><html class="dark" data-theme="dark" lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${styles}</head><body><div id="root"></div><script type="module" src="/__qa/fixture.js"></script></body></html>`);
+await writeFile('dist/__qa/index.html',`<!doctype html><html class="dark" data-theme="dark" lang="zh-CN"><head><link rel="icon" href="data:,"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${styles}</head><body><div id="root"></div><script type="module" src="/__qa/fixture.js"></script></body></html>`);
 const results={browserOnly:true,hardwareConnected:false,nativeWindowsVerified:false,checks:[],errors:[],captures:[]};
 const check=(name,passed,detail)=>results.checks.push({name,passed:Boolean(passed),detail});
 const browser=await chromium.launch({headless:true});
@@ -95,6 +100,14 @@ try{
     }else{await page.keyboard.press('Tab');check(`${name}-pending-focus-contained`,await dialog.evaluate(e=>e.contains(document.activeElement)));}
     const footer=(await dialog.locator('.device-settings-dialog__footer').count())>0?dialog.locator('.device-settings-dialog__footer'):dialog.locator(':scope > div').last();
     const f=await footer.boundingBox();check(`${name}-footer-visible`,f&&f.y>=0&&f.y+f.height<=height+1,f);
+    if(fixture==='specifications'){
+     const dismiss=page.locator('button[aria-label="关闭提示"]');
+     const onTop=el=>{const r=el.getBoundingClientRect();return el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+     check(`${name}-toast-above-overlay`,await dismiss.evaluate(onTop));
+     check(`${name}-toast-clears-actions`,await footer.locator('button').last().evaluate(onTop));
+     await dismiss.click();
+     check(`${name}-toast-dismiss-keeps-modal`,await dialog.isVisible() && !await dismiss.count() && await dialog.evaluate(el=>el.contains(document.activeElement)));
+    }
     if(fixture==='shutdown'){
      const force=page.getByRole('button',{name:'确认并强制退出'});check(`${name}-force-guarded`,await force.isDisabled());
      await dialog.getByRole('checkbox').check();check(`${name}-explicit-ack-enables-force`,await force.isEnabled());

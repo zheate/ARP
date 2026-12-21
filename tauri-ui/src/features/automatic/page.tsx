@@ -1,3 +1,4 @@
+import { agingSummary, isAgingScript } from "@/lib/aging"
 import { AutomaticCompletionSummary } from "@/components/automatic-overview"
 import { NativeSelect } from "@/components/native-select"
 import { OutputDirectoryInput } from "@/components/output-directory-input"
@@ -14,6 +15,7 @@ import { sameAutomaticTestState, sameDeviceSnapshot, sameMeasurements, sameTecSn
 import { type CurveLineStyle, type LatestPointMarkerStyle } from "@/lib/appearance"
 import { automaticStartPresentation } from "@/lib/automatic-presentation"
 import { type AppConfiguration, type BackendSnapshot, type TestScript } from "@/lib/backend"
+import { identityFor } from "@/lib/device-identity"
 import { powerMeterResourceValue } from "@/lib/power-meter-resource"
 import { serialPowerSupply } from "@/lib/power-supply"
 import { scriptPresetCompatible } from "@/lib/test-script-presets"
@@ -303,11 +305,13 @@ export const AutomaticPage = memo(function AutomaticPage({
     : `${formatTrimmedNumber(config.initialCurrentA, 3)} → ${formatTrimmedNumber(config.targetCurrentA, 3)} A · 步进 ${formatTrimmedNumber(config.currentStepA, 3)} A`
   const powerSupplyVisibleSummary = `${config.powerSupplyKind !== "ch341" ? `电压 ${formatTrimmedNumber(serialVoltage, 3)} V · ` : ""}电流 ${currentPlanSummary}`
   const appliedPowerMeterConfig = snapshot?.configuration ?? config
-  const powerMeterProfileLabel = appliedPowerMeterConfig.powerMeterProfileName
+  const fieldBest = appliedPowerMeterConfig.powerMeterDriverKind === "fieldbest"
+  const powerMeterWavelength = fieldBest ? "表头设置" : `${appliedPowerMeterConfig.powerMeterWavelengthNm} nm`
+  const powerMeterProfileLabel = fieldBest ? "表头读数" : appliedPowerMeterConfig.powerMeterProfileName
     ? `${appliedPowerMeterConfig.powerMeterProfileName}${appliedPowerMeterConfig.powerMeterProfileVersion ? ` · v${appliedPowerMeterConfig.powerMeterProfileVersion}` : ""}`
     : "未绑定方案"
-  const powerMeterSummary = `${appliedPowerMeterConfig.powerMeterResource ? powerMeterResourceLabel(appliedPowerMeterConfig.powerMeterResource, snapshot?.devices.powerMeter?.resources) : "未选串口"} · ${powerMeterProfileLabel} · ${appliedPowerMeterConfig.powerMeterWavelengthNm} nm (×${appliedPowerMeterConfig.softwareGain})`
-  const powerMeterVisibleSummary = `${powerMeterProfileLabel} / 系数 ×${formatTrimmedNumber(appliedPowerMeterConfig.softwareGain, 6)} · ${formatTrimmedNumber(appliedPowerMeterConfig.powerMeterWavelengthNm, 3)} nm`
+  const powerMeterSummary = `${appliedPowerMeterConfig.powerMeterResource ? powerMeterResourceLabel(appliedPowerMeterConfig.powerMeterResource, snapshot?.devices.powerMeter?.resources) : "未选串口"} · ${powerMeterProfileLabel} · ${powerMeterWavelength} (×${appliedPowerMeterConfig.softwareGain})`
+  const powerMeterVisibleSummary = fieldBest ? "表头读数 / 系数 ×1 · 波长由表头设置" : `${powerMeterProfileLabel} / 系数 ×${formatTrimmedNumber(appliedPowerMeterConfig.softwareGain, 6)} · ${formatTrimmedNumber(appliedPowerMeterConfig.powerMeterWavelengthNm, 3)} nm`
   const powerMeter = snapshot?.devices.powerMeter
   const powerSupply = snapshot?.devices.powerSupply
   // The planned test point remains at the last point after shutdown.
@@ -316,7 +320,9 @@ export const AutomaticPage = memo(function AutomaticPage({
     ? (config.powerSupplyKind !== "ch341" ? powerSupply.outputCurrentA : powerSupply.activeCurrentA)
     : null
   const spectrometer = snapshot?.devices.spectrometer
-  const useSpectrometer = Boolean(spectrometer?.running || (completed && snapshot?.measurements?.spectrum.wavelengthNm.length))
+  const timedAging = config.selectedScriptId === "timed-aging"
+  const plan = timedAging ? agingSummary(config) : null
+  const useSpectrometer = !timedAging && Boolean(spectrometer?.running || (completed && snapshot?.measurements?.spectrum.wavelengthNm.length))
   const spectrometerSummary = useSpectrometer
     ? `${config.integrationTimeUs} μs · PIB ${config.pibCenterWavelengthNm}±${config.pibHalfRangeNm}nm`
     : "未开启光谱采集"
@@ -346,11 +352,11 @@ export const AutomaticPage = memo(function AutomaticPage({
       ) : null}
 
       <div className="automatic-test-workspace" data-spectrum={useSpectrometer}>
-        <section className="automatic-device-rail" aria-label="测试设备与控制">
-          <DeviceCard title="电源" icon={Power} device={snapshot?.devices.powerSupply} model={config.powerSupplyKind !== "ch341" ? serialLabel : "CH341"} details={[["接口", config.powerSupplyKind !== "ch341" ? serialResource : config.ch341SelectedLocationPath], ["电流计划", currentPlanSummary], ["目标电压", config.powerSupplyKind !== "ch341" ? `${serialVoltage} V` : "不适用"]]} disabled={controlsLocked} onOpenSettings={openPowerSupply} summary={powerSupplySummary} visibleSummary={powerSupplyVisibleSummary} />
-          <DeviceCard title="功率计" icon={Gauge} device={snapshot?.devices.powerMeter} model={appliedPowerMeterConfig.powerMeterResource ? powerMeterResourceLabel(appliedPowerMeterConfig.powerMeterResource, powerMeter?.resources).split("|")[0].trim().replace(/功率计$/, "") : "未选择"} details={[["接口", powerMeterResourceValue(appliedPowerMeterConfig.powerMeterResource)], ["设备", powerMeter?.detail || "未连接"], ["系数方案", powerMeterProfileLabel], ["校准波长", `${appliedPowerMeterConfig.powerMeterWavelengthNm} nm`], ["功率系数", `× ${appliedPowerMeterConfig.softwareGain}`]]} disabled={controlsLocked} onOpenSettings={openPowerMeter} summary={powerMeterSummary} visibleSummary={powerMeterVisibleSummary} />
-          <DeviceCard title="光谱仪" icon={Radio} device={snapshot?.devices.spectrometer} model="Ocean Insight" details={[["设备", config.spectrometerResource || spectrometer?.detail || "未选择"], ["积分时间", `${config.integrationTimeUs} μs`], ["PIB 范围", `${config.pibCenterWavelengthNm} ± ${config.pibHalfRangeNm} nm`], ["FWHM 上限", `${config.fwhmMaximumNm} nm`]]} disabled={controlsLocked} onOpenSettings={openSpectrometer} summary={spectrometerSummary} visibleSummary={spectrometerVisibleSummary} />
-          <DeviceCard title="TEC 温控" icon={Thermometer} device={{ state: tecError ? "error" : tec?.connected ? "connected" : "disconnected", label: "TEC 温控", detail: tecError }} model="TLTP-TEC1210-2" details={tecDetails} disabled={controlsLocked || !active} onOpenSettings={openTec} visibleSummary={tecSummary} />
+        <section className="automatic-device-rail" data-aging={timedAging} aria-label="测试设备与控制">
+          <DeviceCard title="电源" icon={Power} device={snapshot?.devices.powerSupply} model={identityFor(powerSupply, serial ? serialResource : config.ch341SelectedLocationPath, config.powerSupplyKind)?.name || serialLabel} details={[["接口", config.powerSupplyKind !== "ch341" ? serialResource : config.ch341SelectedLocationPath], ["电流计划", currentPlanSummary], ["目标电压", config.powerSupplyKind !== "ch341" ? `${serialVoltage} V` : "不适用"]]} disabled={controlsLocked} onOpenSettings={openPowerSupply} summary={powerSupplySummary} visibleSummary={powerSupplyVisibleSummary} />
+          <DeviceCard title="功率计" icon={Gauge} device={snapshot?.devices.powerMeter} model={identityFor(powerMeter, appliedPowerMeterConfig.powerMeterResource)?.name || (appliedPowerMeterConfig.powerMeterResource ? powerMeterResourceLabel(appliedPowerMeterConfig.powerMeterResource, powerMeter?.resources).split("|")[0].trim().replace(/功率计$/, "") : "未选择")} details={[["接口", powerMeterResourceValue(appliedPowerMeterConfig.powerMeterResource)], ["设备", powerMeter?.detail || "未连接"], ["系数方案", powerMeterProfileLabel], ["校准波长", powerMeterWavelength], ["功率系数", `× ${appliedPowerMeterConfig.softwareGain}`]]} disabled={controlsLocked} onOpenSettings={openPowerMeter} summary={powerMeterSummary} visibleSummary={powerMeterVisibleSummary} />
+          {!timedAging && <DeviceCard title="光谱仪" icon={Radio} device={snapshot?.devices.spectrometer} model="Ocean Insight" details={[["设备", config.spectrometerResource || spectrometer?.detail || "未选择"], ["积分时间", `${config.integrationTimeUs} μs`], ["PIB 范围", `${config.pibCenterWavelengthNm} ± ${config.pibHalfRangeNm} nm`], ["FWHM 上限", `${config.fwhmMaximumNm} nm`]]} disabled={controlsLocked} onOpenSettings={openSpectrometer} summary={spectrometerSummary} visibleSummary={spectrometerVisibleSummary} />}
+          {!timedAging && <DeviceCard title="TEC 温控" icon={Thermometer} device={{ state: tecError ? "error" : tec?.connected ? "connected" : "disconnected", label: "TEC 温控", detail: tecError }} model="TLTP-TEC1210-2" details={tecDetails} disabled={controlsLocked || !active} onOpenSettings={openTec} visibleSummary={tecSummary} />}
           <AutomaticTestControlCard
             active={active}
             auto={auto}
@@ -369,8 +375,8 @@ export const AutomaticPage = memo(function AutomaticPage({
             <PowerRealtimeChart curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch readout={
               <RealtimePowerReadout automatic={snapshot?.automaticTest} currentA={liveCurrentA} meter={powerMeter} />
             } />
-            {config.selectedScriptId === "aging"
-              ? <AgingPowerChart snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />
+            {isAgingScript(config.selectedScriptId)
+              ? <AgingPowerChart schedule={plan?.schedule} count={plan?.count} snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />
               : <PowerEfficiencyChart snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />}
           </div>
           {useSpectrometer && <SpectrumRealtimeChart snapshot={snapshot} smoothing={config.spectrumSmoothing ?? true} stretch integration={auto?.integration ? <AutomaticIntegrationStatus integration={auto.integration} /> : undefined} metrics={

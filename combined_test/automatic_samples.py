@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import math
+import os
 import queue
 import threading
 from dataclasses import dataclass
@@ -18,6 +19,18 @@ _LOGGER = get_runtime_logger("automatic_samples")
 
 
 AUTOMATIC_SAMPLE_INTERVAL_S = 1.0
+AGING_UNIT_MINUTES = {"min": 1, "h": 60, "d": 1440}
+
+
+def aging_result_header(unit: str) -> tuple[str, str]:
+    return f"时间 ({unit})", "功率 (W)"
+
+
+def aging_result_row(elapsed_minutes: float, power_w: float, unit: str) -> tuple[float, float]:
+    """Use the same cumulative interval time in the live CSV and final workbook."""
+    elapsed = elapsed_minutes / AGING_UNIT_MINUTES[unit]
+    return (int(elapsed) if elapsed.is_integer() else elapsed), power_w
+
 
 CSV_HEADER = (
     "sample_index",
@@ -84,7 +97,9 @@ class AutomaticSampleRecorder:
     contents immediately. Row order is preserved in both modes.
     """
 
-    def __init__(self, path: Path, file: TextIO | None = None) -> None:
+    def __init__(self, path: Path, file: TextIO | None = None, *, aging_unit: str | None = None) -> None:
+        self._aging_unit = aging_unit
+        header = aging_result_header(aging_unit) if aging_unit else CSV_HEADER
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._file = file
@@ -95,8 +110,8 @@ class AutomaticSampleRecorder:
         self._writer_failed = False
         self._write_error: Exception | None = None
         if self._file is None:
-            with self.path.open("w", newline="", encoding="utf-8-sig") as output:
-                csv.writer(output).writerow(CSV_HEADER)
+            with self.path.open("x" if aging_unit else "w", newline="", encoding="utf-8-sig") as output:
+                csv.writer(output).writerow(header)
             self._queue = queue.Queue()
             self._writer_thread = threading.Thread(
                 target=self._write_rows_loop,
@@ -105,7 +120,7 @@ class AutomaticSampleRecorder:
             )
             self._writer_thread.start()
         else:
-            csv.writer(self._file).writerow(CSV_HEADER)
+            csv.writer(self._file).writerow(header)
             self._file.flush()
 
     def _mark_writer_failed(self, exc: Exception) -> None:
@@ -153,6 +168,8 @@ class AutomaticSampleRecorder:
                         writer = csv.writer(output)
                         writer.writerow(row)
                         output.flush()
+                        if self._aging_unit:
+                            os.fsync(output.fileno())
                 except Exception as exc:
                     _LOGGER.exception("逐秒 CSV 后台写入失败")
                     with self._queue_lock:
@@ -198,7 +215,19 @@ class AutomaticSampleRecorder:
         )
 
     def write(self, sample: AutomaticSecondSample, *, timestamp: str | None = None) -> None:
-        row = self._build_row(sample, timestamp)
+        self._enqueue(self._build_row(sample, timestamp))
+
+    def write_aging(self, elapsed_minutes: float, power_w: float) -> None:
+        if not self._aging_unit:
+            raise ValueError("老化记录缺少时间单位")
+        self.check_aging_writer()
+        self._enqueue(aging_result_row(elapsed_minutes, power_w, self._aging_unit))
+
+    def check_aging_writer(self) -> None:
+        if self._write_error is not None:
+            raise RuntimeError(f"老化记录写入失败：{self._write_error}") from self._write_error
+
+    def _enqueue(self, row: tuple[Any, ...]) -> None:
         if self._queue is not None:
             with self._queue_lock:
                 if self._writer_failed:

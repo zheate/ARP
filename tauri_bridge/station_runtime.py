@@ -55,6 +55,7 @@ from combined_test.tdk_power_supply import (
     compensate_tdk_output_voltage,
 )
 from combined_test.ru_power_supply import RU_BAUD_RATES, RuPowerSupply
+from combined_test.cotek_power_supply import COTEK_MAX_CURRENT_A, COTEK_MAX_VOLTAGE_V, CotekIdentity, CotekPowerSupply
 from combined_test.sorensen_xfr_power_supply import (
     XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V, SorensenXfrPowerSupply,
 )
@@ -70,6 +71,8 @@ from .power_stability_runtime import PowerStabilityRuntime
 from .power_meter_zero import PowerMeterRelativeZero
 from .station_support import (
     AGING_TEST_SCRIPT_ID,
+    TIMED_AGING_SCRIPT_ID,
+    aging_record_times_s,
     DEFAULT_CONFIGURATION,
     SERIAL_SUPPLY_KINDS,
     SUPPLY_LABELS,
@@ -105,6 +108,14 @@ class StationRuntime(StationAutomaticMixin):
         self.configuration = dict(DEFAULT_CONFIGURATION)
         if initial_config:
             self.configuration.update({k: v for k, v in initial_config.items() if k in DEFAULT_CONFIGURATION})
+            if "agingRecordMinutes" in initial_config and "agingSchedule" not in initial_config:
+                # The former default is exactly 2 h / 5 min. Keep other saved
+                # lists intact, especially a zero point or irregular intervals.
+                legacy_default = ", ".join(str(i) for i in range(5, 121, 5))
+                if initial_config["agingRecordMinutes"] == legacy_default:
+                    self.configuration["agingRecordMinutes"] = ""
+                else:
+                    self.configuration["agingSchedule"] = None
             self.configuration["testTemperatureC"] = str(
                 self.configuration.get("testTemperatureC", "") or ""
             ).strip()
@@ -128,6 +139,7 @@ class StationRuntime(StationAutomaticMixin):
         self.power_stability = PowerStabilityRuntime(self)
 
         self.power_supply_controller: Any | None = None
+        self.cotek_identities: dict[str, CotekIdentity] = {}
         self.power_supply_kind = str(self.configuration["powerSupplyKind"])
         self.active_current_a: float | None = 0.0
         self.connected_ch341_port: dict[str, Any] | None = None
@@ -177,6 +189,7 @@ class StationRuntime(StationAutomaticMixin):
         self.stable_power_points: dict[float, float] = {}
         self.efficiency_points: dict[float, float] = {}
         self.aging_power_points: list[dict[str, float]] = []
+        self._aging_initial_sample: tuple[PowerMeterReading, float] | None = None
         self.series_revisions = {
             "power": 0,
             "stable": 0,
@@ -542,6 +555,11 @@ class StationRuntime(StationAutomaticMixin):
                     else str(ch341.get("locationPath", self.configuration.get("ch341SelectedLocationPath", "")))
                 ),
                 detail=str(ch341.get("name", "")),
+                settings=({
+                    "serialNumber": self.power_supply_controller.serial_number,
+                    "address": self.power_supply_controller.address,
+                    "voltageV": self.power_supply_controller.applied_voltage_v,
+                } if isinstance(self.power_supply_controller, CotekPowerSupply) else None),
             ),
             DeviceSnapshot(
                 role="功率计",
@@ -564,7 +582,7 @@ class StationRuntime(StationAutomaticMixin):
                 raise ValueError("跳动量学习中，请先完成或取消")
             kind = str(params.get("powerSupplyKind", candidate["powerSupplyKind"])).lower()
             if kind not in SUPPLY_LABELS:
-                raise ValueError("powerSupplyKind must be ch341, tdk, ru or xfr")
+                raise ValueError(f"未知电源类型：{kind}")
             selected_script_id = str(
                 params.get("selectedScriptId", candidate["selectedScriptId"])
             )
@@ -612,6 +630,7 @@ class StationRuntime(StationAutomaticMixin):
                     "tdk": ("tdkResource", "tdkBaudRate"),
                     "ru": ("ruResource", "ruBaudRate", "ruAddress"),
                     "xfr": ("xfrResource", "xfrBaudRate"),
+                    "cotek": ("cotekResource", "cotekAddress"),
                 }.get(kind, ())
                 if any(key in params and params[key] != candidate[key] for key in connection_keys):
                     raise ValueError("请先断开电源，再修改串口参数")
@@ -622,8 +641,15 @@ class StationRuntime(StationAutomaticMixin):
             for key in DEFAULT_CONFIGURATION:
                 if key in params:
                     candidate[key] = params[key]
+            if "agingRecordMinutes" in params and "agingSchedule" not in params:
+                candidate["agingSchedule"] = None
+            if candidate.get("agingSchedule") is not None:
+                candidate["agingRecordMinutes"] = ""
             if selected_script_id == AGING_TEST_SCRIPT_ID:
                 _apply_aging_script_configuration(candidate)
+            elif selected_script_id == TIMED_AGING_SCRIPT_ID:
+                candidate["currentPlanMode"] = "range"
+                aging_record_times_s(candidate)
 
             candidate["testScriptPresets"] = normalize_script_presets(candidate["testScriptPresets"])
             preset_id = candidate["selectedScriptPresetId"]
@@ -664,6 +690,8 @@ class StationRuntime(StationAutomaticMixin):
                 self.power_meter_reader.update_stability_settings(
                     candidate["stableWindowS"], candidate["stabilityLimitPercent"],
                 )
+            if kind != "cotek" or candidate["cotekAddress"] != self.configuration["cotekAddress"]:
+                self.cotek_identities.clear()
             self.configuration = candidate
             self.power_stability.configure()
             self.power_supply_kind = kind
@@ -686,7 +714,13 @@ class StationRuntime(StationAutomaticMixin):
                 )
                 if key == "xfrVoltageV":
                     maximum = XFR_MAX_VOLTAGE_V
+                elif key == "cotekVoltageV":
+                    maximum = COTEK_MAX_VOLTAGE_V
+                elif key == "cotekAddress":
+                    maximum = 7
                 value = finite_number(candidate[key], key, maximum=maximum)
+                if key == "rampDownStepA" and candidate["powerSupplyKind"] == "cotek":
+                    CotekPowerSupply.validate_current(value)
                 if key in positive and value <= 0:
                     raise ValueError(f"{key} 必须大于 0")
                 if isinstance(default, int):
@@ -725,14 +759,21 @@ class StationRuntime(StationAutomaticMixin):
             if self.power_supply_controller is not None:
                 return
             kind = self.power_supply_kind
+            if self.backend.power_supply_detect_thread is not None and kind in self.backend.aliases.pins:
+                raise RuntimeError("电源正在识别，请等待识别完成后再连接")
+            binding = self.backend.aliases.check(kind, self.configuration)
             if kind in SERIAL_SUPPLY_KINDS:
                 # Changing baud rate can clear the displayed scan kind mid-probe.
-                if kind == "tdk" and self.backend.power_supply_detect_thread is not None:
-                    raise RuntimeError("电源正在识别，请等待识别完成后再连接 TDK")
+                if kind in {"tdk", "cotek"} and self.backend.power_supply_detect_thread is not None:
+                    raise RuntimeError(f"电源正在识别，请等待识别完成后再连接 {kind.upper()}")
                 resource = str(self.configuration[f"{kind}Resource"]).strip()
                 if not resource:
                     raise ValueError("请选择电源串口资源")
-                if kind == "xfr":
+                if kind == "cotek":
+                    supply = CotekPowerSupply(resource, self.configuration["cotekAddress"],
+                                              check_enable=self.command_safety.check,
+                                              identity=self.cotek_identities.pop(resource, None))
+                elif kind == "xfr":
                     supply = SorensenXfrPowerSupply(resource, self.configuration["xfrBaudRate"])
                 elif kind == "ru":
                     supply = RuPowerSupply(resource, self.configuration["ruBaudRate"], self.configuration["ruAddress"])
@@ -741,18 +782,30 @@ class StationRuntime(StationAutomaticMixin):
                 connected, detail = supply.connect_device(0)
                 if not connected:
                     raise RuntimeError(str(detail))
+                if kind == "cotek" and binding and supply.serial_number.strip().upper() != binding.serial:
+                    supply.disconnect_device()
+                    raise RuntimeError("COTEK 序列号与绑定设备不符，请重新识别电源")
                 self.power_supply_controller = supply
                 self.power_supply_identity_error = ""
                 try:
                     measured_current_a = float(supply.read_output_current())
-                    self.active_current_a = 0.0 if kind == "xfr" else measured_current_a
+                    self.active_current_a = 0.0 if kind in {"xfr", "cotek"} else measured_current_a
                     self.latest_power_supply_output_current_a = measured_current_a
                 except Exception:
                     supply.disconnect_device()
                     self.power_supply_controller = None
                     raise
                 self._clear_shutdown_result()
-                self.notify("info", "电源连接", f"{kind.upper()} 电源已连接：{resource}")
+                # Only restore the verification after all live reads succeeded.
+                if kind == "cotek":
+                    self.cotek_identities[resource] = supply.identity
+                if kind == "cotek" and supply.output_enabled:
+                    # Do not adopt a setpoint from before the current session.
+                    self._record_shutdown_result(
+                        confirmed=False, measured_current_a=measured_current_a, output_off_confirmed=False,
+                        reason="连接时 COTEK 输出已开启，请先关闭输出",
+                    )
+                self.notify("info", "电源连接", detail if kind == "cotek" else f"{kind.upper()} 电源已连接：{resource}")
                 return
 
             # CH341 connection
@@ -824,6 +877,8 @@ class StationRuntime(StationAutomaticMixin):
     def _maximum_current_a(self) -> float | None:
         if self.power_supply_kind == "ch341":
             return 20.0
+        if self.power_supply_kind == "cotek":
+            return COTEK_MAX_CURRENT_A
         if self.power_supply_kind == "ru":
             return getattr(self.power_supply_controller, "maximum_current_a", None)
         return None
@@ -920,6 +975,8 @@ class StationRuntime(StationAutomaticMixin):
                     if self.power_supply_kind == "ch341" and current_a > 20.0:
                         raise ValueError("CH341 最大电流不能超过 20 A")
                     supply = self._require_power_supply()
+                    if self.power_supply_kind == "cotek" and current_a > 0 and supply.output_enabled:
+                        supply.controller.require_voltage(self.configuration["cotekVoltageV"])
                     if self.power_supply_kind == "ch341" and current_a > 0 and not supply.output_enabled:
                         raise ValueError("请先开启 LPOWER 模块输出")
                     with self._supply_io_lock:
@@ -936,7 +993,7 @@ class StationRuntime(StationAutomaticMixin):
                             except ValueError:
                                 raise
                             except Exception as exc:
-                                if self.power_supply_kind == "xfr":
+                                if self.power_supply_kind in {"xfr", "cotek"}:
                                     self._record_shutdown_result(confirmed=False, measured_current_a=None,
                                                                  output_off_confirmed=False, reason=str(exc))
                                 raise
@@ -989,7 +1046,7 @@ class StationRuntime(StationAutomaticMixin):
                 except ValueError:
                     raise
                 except Exception as exc:
-                    if self.power_supply_kind == "xfr":
+                    if self.power_supply_kind in {"xfr", "cotek"}:
                         self._record_shutdown_result(confirmed=False, measured_current_a=None,
                                                      output_off_confirmed=False, reason=str(exc))
                     raise
@@ -1131,6 +1188,10 @@ class StationRuntime(StationAutomaticMixin):
                 if enabled:
                     self.command_safety.check()
                     self._require_output_safety()
+                    if self.power_supply_kind == "cotek":
+                        if supply.output_enabled is not False:
+                            raise ValueError("请先确认 COTEK 输出已关闭")
+                        supply.controller.require_voltage(self.configuration["cotekVoltageV"])
                     self._invalidate_manual_power_capture("开启输出前归零，未完成的测试点已取消")
                     self._prepare_zero_output(supply)
                     self.command_safety.check()
@@ -1234,6 +1295,9 @@ class StationRuntime(StationAutomaticMixin):
             if not resource:
                 raise ValueError("请先选择功率计资源")
 
+            if self.backend.power_meter_detect_thread is not None and "powerMeter" in self.backend.aliases.pins:
+                raise RuntimeError("功率计正在识别，请等待识别完成")
+            self.backend.aliases.check("powerMeter", self.configuration)
             self.backend.power_meter_profiles.require_ready()
 
             settings = PowerMeterSettings(
@@ -1322,6 +1386,15 @@ class StationRuntime(StationAutomaticMixin):
                     self.power_stable_started_elapsed_s = reading.elapsed_s
                 self.power_stable_elapsed_s = math.floor(max(0.0, reading.elapsed_s - self.power_stable_started_elapsed_s))
             self.latest_power = reading
+            # Keep the first post-ramp acquisition even if several readings
+            # arrive before the automatic worker next polls the meter.
+            if (self.automatic.state == AutomaticTestState.WAITING_VOLTAGE
+                    and self.automatic.settings and self.automatic.settings.aging_record_times_s
+                    and not self.aging_power_points and self._aging_initial_sample is None
+                    and self.automatic_hold_started_at is not None
+                    and reading.transaction_started_monotonic_s >= self.automatic_hold_started_at
+                    and math.isfinite(reading.power_w)):
+                self._aging_initial_sample = (reading, received_at)
             if (
                 self.automatic.state in {
                     AutomaticTestState.WAITING_STABLE,
@@ -1530,8 +1603,17 @@ class StationRuntime(StationAutomaticMixin):
             self.stable_power_points[current_a] = previous_power_w
         self.series_revisions["stable"] += 1
 
+    def _recording_configuration(self) -> dict[str, Any]:
+        settings = {**self.configuration, "powerMeterRelativeZero": self.power_meter_zero.snapshot()}
+        if settings["powerMeterDriverKind"] == "fieldbest":
+            # The numeric UI default is not a measured or applied wavelength.
+            settings["powerMeterWavelengthNm"] = ""
+            settings["powerMeterRelativeZero"] = ""
+        return settings
+
     def _ensure_manual_recording_session(self) -> None:
         tec_temperature = self.backend.tec.snapshot()["testTemperatureC"]
+        settings = self._recording_configuration()
         session = self.record_store.current_session
         if session is not None and session.mode == "manual" and session.ended_at_utc is None:
             recorded_tec_temperature = (
@@ -1539,8 +1621,10 @@ class StationRuntime(StationAutomaticMixin):
                 if session.settings.get("testTemperatureSource") == "tec" else None
             )
             if (
-                all(session.settings.get(key) == self.configuration.get(key) for key in MEASUREMENT_CONFIGURATION_KEYS)
-                and session.settings.get("powerMeterRelativeZero") == self.power_meter_zero.snapshot()
+                all(session.settings.get(key) == settings.get(key) for key in MEASUREMENT_CONFIGURATION_KEYS)
+                and session.settings.get("powerMeterRelativeZero") == settings["powerMeterRelativeZero"]
+                and (settings["powerMeterDriverKind"] != "fieldbest"
+                     or session.settings.get("powerMeterResource") == settings["powerMeterResource"])
                 and recorded_tec_temperature == tec_temperature
             ):
                 return
@@ -1548,7 +1632,6 @@ class StationRuntime(StationAutomaticMixin):
                 if recorded_tec_temperature != tec_temperature:
                     raise ValueError("TEC 控温条件与未保存测试点不一致，请先保存已有测试点")
                 raise ValueError("采集设置与未保存测试点不一致，请先保存已有测试点")
-        settings = {**self.configuration, "powerMeterRelativeZero": self.power_meter_zero.snapshot()}
         if tec_temperature is not None:
             settings.update(testTemperatureC=tec_temperature, testTemperatureSource="tec")
         self.record_store.begin_session(
@@ -1741,10 +1824,13 @@ class StationRuntime(StationAutomaticMixin):
                 previous_resource = self.configuration["powerMeterResource"]
                 if self.power_meter_reader is not reader or previous_resource != reader.settings.resource:
                     raise RuntimeError("查找期间功率计选择已变化，请重新开始采集")
+                old_rows = self.backend.aliases.scans.get("powerMeter", [])
+                self.backend.aliases.recovered_meter(option)
                 self.configuration["powerMeterResource"] = option.resource
                 try:
                     self.backend._persist_configuration()
                 except Exception:
+                    self.backend.aliases.scans["powerMeter"] = old_rows
                     self.configuration["powerMeterResource"] = previous_resource
                     raise
                 with self.backend._lock:
@@ -1766,7 +1852,7 @@ class StationRuntime(StationAutomaticMixin):
         if self.automatic.state not in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}:
             self.automatic.power_meter_ready = False
             if self._aging_test_selected():
-                reason = f"AU 老化功率采集失败：{message}"
+                reason = f"{self._aging_label()}功率采集失败：{message}"
                 self.automatic_terminal_reason = reason
                 self._automatic_stop.set()
                 self._automatic_resume.set()
@@ -1791,7 +1877,7 @@ class StationRuntime(StationAutomaticMixin):
             AutomaticTestState.IDLE,
             AutomaticTestState.COMPLETED,
         }:
-            self.automatic_terminal_reason = "AU 老化功率采集已停止"
+            self.automatic_terminal_reason = f"{self._aging_label()}功率采集已停止"
             self._automatic_stop.set()
             self._automatic_resume.set()
             return
@@ -1818,6 +1904,9 @@ class StationRuntime(StationAutomaticMixin):
         driver_kind = str(self.configuration.get("powerMeterDriverKind", "caihuang")).lower()
         if driver_kind == "ophir":
             raise RuntimeError("Ophir 不支持当前的相对调零指令")
+        if driver_kind == "fieldbest":
+            raise RuntimeError("请在 FieldBest 表头上调零")
+        binding = self.backend.aliases.check("powerMeter", self.configuration)
         if driver_kind == "laserpoint":
             self.power_meter_zero.set_enabled(enabled)
             return
@@ -1831,13 +1920,14 @@ class StationRuntime(StationAutomaticMixin):
         }.get(driver_kind, CaihuangPowerMeter)
         meter = meter_class(resource)
         try:
-            if driver_kind == "gentec":
+            if driver_kind == "gentec" or (binding and binding.serial):
                 reply = meter.test()
                 if reply != "OK":
                     raise RuntimeError(f"功率计自检未返回 OK：{reply}")
                 expected_serial = _normalize_device_serial(self.configuration.get("powerMeterSerialNumber"))
-                if meter.probe_serial_number != expected_serial:
-                    raise RuntimeError("Gentec-EO 功率计探头序列号与配置不一致，请重新识别")
+                if _normalize_device_serial(meter.probe_serial_number) != expected_serial:
+                    label = "Gentec-EO 功率计" if driver_kind == "gentec" else "功率计"
+                    raise RuntimeError(f"{label}探头序列号与配置不一致，请重新识别")
             meter.set_relative_zero(enabled)
         finally:
             meter.close()
@@ -2191,11 +2281,15 @@ class StationRuntime(StationAutomaticMixin):
 
     def reset_charts(self) -> None:
         with self._lock:
+            if (self.automatic.settings and self.automatic.settings.aging_record_times_s
+                    and (not self.manual_controls_allowed() or self.export_status == "failed")):
+                raise ValueError("请在老化结束并保存记录后清空曲线")
             self.power_points.clear()
             self.stable_power_points.clear()
             self._manual_stable_power_before_capture = None
             self.efficiency_points.clear()
             self.aging_power_points.clear()
+            self._aging_initial_sample = None
             self.latest_spectrum = None
             self.latest_spectrum_received_monotonic_s = None
             self.latest_spectrum_sampled_at_utc = None

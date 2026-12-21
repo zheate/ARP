@@ -19,6 +19,7 @@ export interface CommandMap {
   "app.configure": Entry<Partial<AppConfiguration>>
   "app.stopAll": Entry<{}>
   "app.shutdown": Entry<{}, AppShutdownResult>
+  "device.rename": Entry<{ device: "powerSupply" | "powerMeter"; resource: string; key: string; name: string }>
   "device.refresh": Entry<{ device: "powerSupply" | "powerMeter" | "spectrometer"; fail?: boolean }>
   "tec.refresh": Entry<{}>
   "tec.connect": Entry<{ resource: string }>
@@ -78,8 +79,10 @@ export type CommandParams<M extends CommandName> = CommandMap[M]["params"]
 export type CommandResult<M extends CommandName> = CommandMap[M]["result"]
 export type SnapshotCommand = { [M in CommandName]: CommandResult<M> extends BackendSnapshot ? M : never }[CommandName]
 export type SnapshotRequest = <M extends SnapshotCommand>(method: M, params?: CommandParams<M>) => Promise<BackendSnapshot>
+// Saving a draft can require stopping acquisition first (e.g. a new PIB band).
+type SyncBeforeCommand<M> = M extends "powerMeter.stop" | "spectrometer.stop" ? false : boolean
 export type RunArgs = { [M in SnapshotCommand]: {} extends CommandParams<M>
-  ? [method: M, params?: CommandParams<M>, sync?: boolean]
+  ? [method: M, params?: CommandParams<M>, sync?: SyncBeforeCommand<M>]
   : [method: M, params: CommandParams<M>, sync?: boolean]
 }[SnapshotCommand]
 export type RunCommand = (...args: RunArgs) => Promise<BackendSnapshot | void>

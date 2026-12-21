@@ -49,7 +49,21 @@ export interface Ch341State {
   } | null
 }
 
+export interface DeviceIdentity {
+  resource: string
+  key: string
+  kind: string
+  name: string
+  serial: string
+  port: string
+  address?: number
+  conflict?: boolean
+  remembered?: boolean
+}
+
 export interface DeviceSnapshot {
+  identities?: DeviceIdentity[]
+  missingAlias?: string
   relativeZero?: { mode: "software"; enabled: boolean; offsetW: number; serialNumber: string; wavelengthNm: number }
   rawPowerW?: number | null
   powerBackground?: PowerBackgroundSnapshot
@@ -141,7 +155,7 @@ export interface AppConfiguration {
   station: string
   testTemperatureC: string
   outputDir: string
-  powerSupplyKind: "ch341" | "tdk" | "ru" | "xfr"
+  powerSupplyKind: "ch341" | "tdk" | "ru" | "xfr" | "cotek"
   ch341SelectedLocationPath: string
   ch341PortBindings: Ch341PortBinding[]
   ruResource: string
@@ -151,6 +165,9 @@ export interface AppConfiguration {
   xfrResource: string
   xfrBaudRate: number
   xfrVoltageV: number
+  cotekResource: string
+  cotekAddress: number
+  cotekVoltageV: number
   tdkResource: string
   tdkBaudRate: number
   setCurrentA: number
@@ -187,6 +204,8 @@ export interface AppConfiguration {
   targetCurrentA: number
   currentStepA: number
   selectedScriptId: string
+  agingRecordMinutes: string
+  agingSchedule?: import("./aging").AgingSchedule | null
   currentPlanMode: "range" | "custom"
   customCurrentPoints: Array<{ currentA: number; dwellS: number }>
   pointTimeoutS: number
@@ -281,6 +300,7 @@ export interface BackendSnapshot {
     dwellTimesS?: number[]
     currentIndex?: number
     currentA?: number | null
+    agingRecordCount?: number | null
     currentDwellS?: number | null
     currentDwellElapsedS?: number | null
     samplePath?: string

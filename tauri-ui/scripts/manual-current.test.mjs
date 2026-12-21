@@ -99,10 +99,10 @@ test("quick current application advertises its shortcut and shares button availa
 })
 
 test("manual voltage settings preserve controller selection, output-off adjustment and safety locks", () => {
-  for (const kind of ["ru", "tdk", "ch341"]) {
+  for (const kind of ["ru", "tdk", "ch341", "cotek"]) {
     for (const state of ["ready", "outputOff", "disconnected", "pending", "detecting", "automatic", "stopping", "inactive", "shutdownUnconfirmed"]) {
       const snapshot = structuredClone(DEMO_SNAPSHOT)
-      Object.assign(snapshot.configuration, { powerSupplyKind: kind, ruVoltageV: 32.7, tdkVoltageV: 24.3 })
+      Object.assign(snapshot.configuration, { powerSupplyKind: kind, ruVoltageV: 32.7, tdkVoltageV: 24.3, cotekVoltageV: 72.25 })
       Object.assign(snapshot.devices.powerSupply, { connected: state !== "disconnected", outputEnabled: state !== "outputOff", detecting: state === "detecting" })
       snapshot.safety.manualControlsAllowed = state !== "automatic"
       Object.assign(snapshot.safety.shutdown, { requested: state === "shutdownUnconfirmed", confirmed: false })
@@ -116,7 +116,7 @@ test("manual voltage settings preserve controller selection, output-off adjustme
         continue
       }
       assert.ok(input && button, "serial supplies expose voltage on the main card")
-      assert.match(input[1], new RegExp(`value="${kind === "ru" ? "32.7" : "24.3"}"`))
+      assert.match(input[1], new RegExp(`value="${kind === "ru" ? "32.7" : kind === "cotek" ? "72.25" : "24.3"}"`))
       const blocked = !["ready", "outputOff", "pending"].includes(state) && !(kind === "tdk" && state === "shutdownUnconfirmed")
       assert.equal(/\sdisabled(?:=|\s|$)/.test(input[1]), blocked, `${kind}/${state} voltage input`)
       assert.equal(/\sdisabled(?:=|\s|$)/.test(button[1]), blocked, `${kind}/${state}`)
@@ -125,7 +125,7 @@ test("manual voltage settings preserve controller selection, output-off adjustme
 })
 
 test("voltage stays on the manual card while automatic voltage controls remain in settings", () => {
-  for (const kind of ["ru", "tdk"]) {
+  for (const kind of ["ru", "tdk", "cotek"]) {
     const snapshot = structuredClone(DEMO_SNAPSHOT)
     snapshot.configuration.powerSupplyKind = kind
     const props = { snapshot, config: snapshot.configuration, update: noop, active: true, pending: false, run: noop }

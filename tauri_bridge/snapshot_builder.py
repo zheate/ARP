@@ -321,6 +321,7 @@ class SnapshotBuilder:
         currents = list(active_st.automatic.currents)
         current_index = int(active_st.automatic.current_index)
         progress = max(0.0, min(1.0, (current_index + 1) / len(currents))) if currents else 0.0
+        timed_aging = bool(active_st.automatic.settings and active_st.automatic.settings.aging_record_times_s)
         dwell_elapsed = None
         run_elapsed = None
         if active_st.automatic_started_at is not None and active_st.automatic.state != AutomaticTestState.IDLE:
@@ -359,6 +360,7 @@ class SnapshotBuilder:
             "tec": backend.tec.snapshot(),
             "devices": {
                 "powerSupply": {
+                    **backend.aliases.snapshot(active_st.power_supply_kind),
                     "state": "connecting" if power_supply_detecting else device_state(supply is not None, False, active_st.power_supply_identity_error),
                     "label": SUPPLY_LABELS.get(active_st.power_supply_kind, SUPPLY_LABELS["ch341"]),
                     "maximumCurrentA": active_st._maximum_current_a(),
@@ -378,6 +380,7 @@ class SnapshotBuilder:
                     "ch341": ch341_snapshot,
                 },
                 "powerMeter": {
+                    **backend.aliases.snapshot("powerMeter"),
                     "state": "connecting" if power_meter_detecting else device_state(False, active_st.power_meter_reader is not None, active_st.power_meter_error),
                     "label": "功率计",
                     "detail": active_st.power_meter_error or ("采集中" if active_st.power_meter_reader else power_meter_detection_detail or "已停止"),
@@ -454,6 +457,7 @@ class SnapshotBuilder:
                 "dwellTimesS": list(active_st.automatic.dwell_times_s),
                 "currentIndex": current_index,
                 "currentA": finite(active_st.automatic.current_a),
+                "agingRecordCount": len(active_st.automatic.settings.aging_record_times_s) if timed_aging else None,
                 "currentDwellS": active_st.automatic.current_dwell_s,
                 "currentDwellElapsedS": dwell_elapsed,
                 "samplePath": active_st.automatic_sample_path,
@@ -469,8 +473,11 @@ class SnapshotBuilder:
                 "pauseActions": list(active_st.automatic_pause_actions),
                 "terminalOutcome": active_st.automatic_terminal_outcome,
                 "terminalReason": active_st.automatic_terminal_reason,
-                "savedPointCount": len(active_st.record_store.recorded_currents),
-                "exportedPointCount": len(active_st.record_store.exported_currents),
+                "savedPointCount": len(active_st.aging_power_points) if timed_aging else len(active_st.record_store.recorded_currents),
+                "exportedPointCount": (
+                    len(active_st.aging_power_points) if timed_aging and active_st.export_status == "completed"
+                    else len(active_st.record_store.exported_currents)
+                ),
                 "journalPath": "" if active_st.record_store.journal_path is None else str(active_st.record_store.journal_path),
                 "sessionId": None if active_st.record_store.current_session is None else active_st.record_store.current_session.session_id,
                 "canNextDevice": active_st.automatic.state == AutomaticTestState.COMPLETED and active_st.shutdown_confirmed,

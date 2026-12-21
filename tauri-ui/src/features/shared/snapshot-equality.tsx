@@ -99,6 +99,8 @@ export function sameDeviceSnapshot(left: DeviceSnapshot | undefined, right: Devi
     && left.running === right.running
     && left.detecting === right.detecting
     && left.ready === right.ready
+    && left.missingAlias === right.missingAlias
+    && sameRows(left.identities, right.identities, ["resource", "key", "kind", "name", "port", "serial", "address", "conflict", "remembered"])
     && sameStringArray(left.resources, right.resources)
     && samePowerMeterResourceProfiles(left.resourceProfiles, right.resourceProfiles)
     && JSON.stringify(left.coefficientLibrary ?? null) === JSON.stringify(right.coefficientLibrary ?? null)
@@ -189,6 +191,7 @@ export function sameAutomaticTestState(
     && left.runContext?.selectedScriptId === right.runContext?.selectedScriptId
     && left.currentA === right.currentA
     && left.currentIndex === right.currentIndex
+    && left.agingRecordCount === right.agingRecordCount
     && left.currentDwellS === right.currentDwellS
     && left.currentDwellElapsedS === right.currentDwellElapsedS
     && left.progress === right.progress

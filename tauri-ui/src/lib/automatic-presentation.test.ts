@@ -1,3 +1,4 @@
+import { agingPlan, agingSummary, agingTime, defaultAgingSchedule } from "./aging.ts"
 import assert from "node:assert/strict"
 import test from "node:test"
 import { automaticPhase, automaticRunProgress, automaticStabilityPresentation, automaticStartPresentation, automaticStoragePresentation, formatTestDuration, powerStabilityPresentation } from "./automatic-presentation.ts"
@@ -6,6 +7,34 @@ import type { BackendSnapshot } from "./backend"
 type Automatic = BackendSnapshot["automaticTest"]
 const auto = (patch: Partial<Automatic>) => ({ state: "idle", currents: [2, 4, 6], currentIndex: 0, ...patch }) as Automatic
 const shutdown = (confirmed: boolean) => ({ requested: true, confirmed, measuredCurrentA: null, outputOffConfirmed: confirmed, reason: "" })
+
+test("timed aging counts scheduled readings instead of current steps and skips spectrum readiness", () => {
+  const config = { agingSchedule: defaultAgingSchedule, agingRecordMinutes: "" }
+  assert.equal(agingSummary(config).count, 25)
+  assert.equal(agingSummary({ agingRecordMinutes: "5, 10" }).count, 3)
+  assert.equal(agingSummary({ agingRecordMinutes: "0, 5, 10" }).count, 3)
+  assert.equal(agingTime(defaultAgingSchedule.durationMs, defaultAgingSchedule.durationUnit), 2)
+  assert.equal(agingTime(defaultAgingSchedule.intervalMs, defaultAgingSchedule.intervalUnit), 5)
+  assert.equal(agingTime(86_400_000, "d"), 1)
+  const plan = (durationMs: number, intervalMs: number) => agingSummary({
+    ...config, agingSchedule: { ...defaultAgingSchedule, durationMs, intervalMs },
+  })
+  assert.equal(plan(5000 * 3600000, 300000).count, 60001)
+  assert.equal(plan(61 * 60000, 300000).count, 14)
+  assert.equal(plan(1000, 300000).count, 2)
+  assert.ok(plan(60000, 0).error)
+  assert.deepEqual(agingPlan("0，0.5  3; 180"), { points: [0, 0.5, 3, 180], endMinutes: 180 })
+  for (const invalid of ["", "0", "1.5,1", "2,2", "-1,5", "1,,2", "NaN"]) assert.equal(agingPlan(invalid), null)
+  const running = auto({ state: "waiting_voltage", agingRecordCount: 4, savedPointCount: 2,
+    currentDwellElapsedS: 61, currentDwellS: 10800,
+    runContext: { sn: "A", station: "", testTemperatureC: "", selectedScriptId: "timed-aging" } })
+  assert.equal(automaticPhase(running, undefined).total, 4)
+  assert.equal(automaticRunProgress(running, undefined, 4).stage, "老化中")
+  assert.equal(automaticStabilityPresentation(running).time, "01:01")
+  const waiting = auto({ canStart: false, readiness: { ready: false, blockers: [{ code: "spectrum_pending", message: "等待光谱" }] } })
+  assert.equal(automaticStartPresentation(waiting, { sn: "A", outputDir: "X", selectedScriptId: "timed-aging" }).canStart, true)
+  assert.equal(automaticStartPresentation(waiting, { sn: "A", outputDir: "X", selectedScriptId: "standard" }).canStart, false)
+})
 
 test("run progress distinguishes the current point from durably recorded points and uses backend elapsed time", () => {
   const progress = automaticRunProgress(auto({ state: "waiting_stable", currentIndex: 2, savedPointCount: 1, elapsedS: 84, detail: "第 3 点等待功率稳定" }))

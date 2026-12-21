@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from combined_test.automation import (
+    AgingSchedule,
     AutomaticCurrentPoint,
     AutomaticTestOrchestrator,
     AutomaticTestSettings,
@@ -30,8 +31,9 @@ from combined_test.automatic_samples import (
     automatic_sample_path,
 )
 from combined_test.core import WavelengthStabilityDetector
+from combined_test.cotek_power_supply import CotekPowerSupply
 from combined_test.device_interfaces import PowerSupply
-from combined_test.excel_export import ExcelTestRecord, save_test_records
+from combined_test.excel_export import ExcelTestRecord, save_aging_records, save_test_records
 from combined_test.models import PowerMeterReading, SpectrumFrame
 from combined_test.record_store import AttemptValidity, SessionStatus
 from combined_test.runtime_logging import get_runtime_logger
@@ -45,6 +47,8 @@ from .station_support import (
     AGING_POWER_SAMPLE_INTERVAL_S,
     AGING_RAMP_INTERVAL_S,
     AGING_TEST_SCRIPT_ID,
+    TIMED_AGING_SCRIPT_ID,
+    aging_record_times_s,
     AUTOMATIC_PAUSE_ACTIONS,
     BUILTIN_TEST_SCRIPTS,
     SERIAL_SUPPLY_KINDS,
@@ -118,8 +122,7 @@ class StationAutomaticMixin:
             product_model=str(self.configuration.get("productModel", "")),
             batch=str(self.configuration.get("batch", "")),
             settings={
-                **self.configuration, "powerStability": self.power_stability.session_metadata(),
-                "powerMeterRelativeZero": self.power_meter_zero.snapshot(),
+                **self._recording_configuration(), "powerStability": self.power_stability.session_metadata(),
                 "testTemperatureC": run_context.get("testTemperatureC", self.configuration["testTemperatureC"]),
             },
             devices=self._device_snapshots(),
@@ -140,7 +143,13 @@ class StationAutomaticMixin:
         recorder = self.automatic_sample_recorder
         self.automatic_sample_recorder = None
         if recorder is not None:
-            recorder.close()
+            try:
+                recorder.close()
+            except Exception as exc:
+                if not (self.automatic.settings and self.automatic.settings.aging_record_times_s):
+                    raise
+                # Even a failed backup must not prevent the in-memory Excel export.
+                self.notify("error", "老化 CSV 保存失败", str(exc))
 
     def _start_emergency_ramp_down(self, reason: str) -> None:
         """Start physical shutdown independently of Excel or acquisition callbacks."""
@@ -480,6 +489,20 @@ class StationAutomaticMixin:
         records = tuple(store.snapshot())
         session = store.current_session
         path = store.workbook_path
+        if session is not None and session.mode == "automatic" and session.settings.get("selectedScriptId") == TIMED_AGING_SCRIPT_ID:
+            self.export_status = "exporting"
+            self.export_error = ""
+            try:
+                save_aging_records(session, self.build_aging_power_snapshot())
+            except Exception as exc:
+                self.export_status = "failed"
+                self.export_error = str(exc)
+                self.notify("error", "老化记录导出失败", str(exc))
+            else:
+                self.export_status = "completed"
+                self.export_path = str(session.workbook_path)
+                self.notify("info", "老化记录导出完成", self.export_path)
+            return
         if not records or session is None or path is None:
             self.export_status = "idle"
             return
@@ -568,7 +591,9 @@ class StationAutomaticMixin:
             AutomaticCurrentPoint(float(item["currentA"]), float(item["dwellS"]))
             for item in self.configuration["customCurrentPoints"]
         )
+        timed_aging = self.configuration["selectedScriptId"] == TIMED_AGING_SCRIPT_ID
         settings = AutomaticTestSettings(
+            aging_record_times_s=aging_record_times_s(self.configuration) if timed_aging else (),
             initial_current_a=float(self.configuration["initialCurrentA"]),
             target_current_a=float(self.configuration["targetCurrentA"]),
             current_step_a=float(self.configuration["currentStepA"]),
@@ -588,6 +613,14 @@ class StationAutomaticMixin:
                 and self.power_supply_kind in SERIAL_SUPPLY_KINDS
             ),
         )
+        if self.power_supply_kind == "cotek":
+            # Validate the original values before the shared planner rounds to centiamps.
+            for value in (settings.initial_current_a, settings.target_current_a,
+                          settings.current_step_a, settings.ramp_down_step_a):
+                CotekPowerSupply.validate_current(value)
+            if settings.current_plan_mode == "custom":
+                for point in points:
+                    CotekPowerSupply.validate_current(point.current_a)
         validated = validate_automatic_test_settings(
             settings,
             stable_window_s=max(
@@ -607,7 +640,7 @@ class StationAutomaticMixin:
             ),
             auto_integration=bool(self.configuration["autoIntegration"]),
         )
-        if self.power_supply_kind in {"ru", "xfr"} and self.power_supply_controller is not None:
+        if self.power_supply_kind in {"ru", "xfr", "cotek"} and self.power_supply_controller is not None:
             currents = build_test_currents(validated)
             previous = 0.0
             for current in currents:
@@ -669,6 +702,11 @@ class StationAutomaticMixin:
             block("output_current_not_zero", "开始自动测试前必须先将输出电流归零")
         if supply is not None and self.power_supply_kind in SERIAL_SUPPLY_KINDS and not supply.output_enabled:
             block(f"{self.power_supply_kind}_output_disabled", "请先开启电源输出")
+        if supply is not None and self.power_supply_kind == "cotek":
+            try:
+                self.power_supply_controller.require_voltage(self.configuration["cotekVoltageV"])
+            except ValueError as exc:
+                block("cotek_voltage_unconfirmed", str(exc))
 
         if self.spectrometer_reader is not None and not self._aging_test_selected():
             frame = self.latest_spectrum
@@ -680,6 +718,8 @@ class StationAutomaticMixin:
         if not str(self.configuration.get("powerMeterResource", "")).strip():
             block("power_meter_not_selected", "请选择功率计资源")
         try:
+            if self.configuration.get("powerMeterResource"):
+                self.backend.aliases.check("powerMeter", self.configuration, verify_port=False)
             self.backend.power_meter_profiles.require_ready()
             self._automatic_settings()
         except (TypeError, ValueError) as exc:
@@ -695,11 +735,22 @@ class StationAutomaticMixin:
         return self._automatic_settings()
 
     def _aging_test_selected(self) -> bool:
-        return str(self.configuration.get("selectedScriptId", "standard")) == AGING_TEST_SCRIPT_ID
+        return self.configuration.get("selectedScriptId") in (AGING_TEST_SCRIPT_ID, TIMED_AGING_SCRIPT_ID)
+
+    def _aging_label(self) -> str:
+        return "老化模式" if self.configuration.get("selectedScriptId") == TIMED_AGING_SCRIPT_ID else "AU 老化测试"
 
     def start_automatic(self, params: dict[str, Any]) -> None:
         with self.command_safety.command():
             self._start_automatic_impl(params)
+
+    def _shutdown_on_aging_start_failure(self, settings: AutomaticTestSettings) -> None:
+        # A serial supply is already enabled when the operator starts the run.
+        if settings.aging_record_times_s:
+            try:
+                self.safe_ramp_down()
+            except Exception as exc:
+                self.notify("error", "老化启动失败，电源下电未确认", str(exc))
 
     def _start_automatic_impl(self, params: dict[str, Any]) -> None:
         if self._automatic_thread is not None and self._automatic_thread.is_alive():
@@ -718,6 +769,7 @@ class StationAutomaticMixin:
             power_meter_ready=bool(self.power_meter_reader and self.power_meter_reader.is_ready),
             spectrum_meter_ready=bool(self.spectrometer_reader and self.spectrometer_reader.is_ready),
         )
+        self.automatic_hold_started_at = None
         self.automatic_started_at = time.monotonic()
         self.automatic_finished_at = None
         self.automatic_run_context = {
@@ -743,11 +795,17 @@ class StationAutomaticMixin:
         self._clear_automatic_pause()
         self._export_generation += 1
         try:
+            if settings.aging_record_times_s:
+                # Clear the prior run's signal before starting the meter. An
+                # immediate reader failure must survive the worker hand-off.
+                with self.command_safety.commit():
+                    self._automatic_stop.clear()
             if aging_test:
                 self.record_store = self._new_record_store()
-            else:
+            if not aging_test or settings.aging_record_times_s:
                 self._begin_recording_session(settings)
         except Exception as exc:
+            self._shutdown_on_aging_start_failure(settings)
             self.automatic = AutomaticTestOrchestrator()
             self.record_store = self._new_record_store()
             self.export_status = "failed"
@@ -778,6 +836,7 @@ class StationAutomaticMixin:
                         int(self.configuration["integrationTimeUs"])
                     )
         except Exception as exc:
+            self._shutdown_on_aging_start_failure(settings)
             if started_power_reader:
                 self.stop_power_meter()
             else:
@@ -796,7 +855,8 @@ class StationAutomaticMixin:
         try:
             with self.command_safety.commit():
                 self._automatic_command_generation = self.command_safety.token()
-                self._automatic_stop.clear()
+                if not settings.aging_record_times_s:
+                    self._automatic_stop.clear()
                 self._automatic_resume.set()
                 self._automatic_thread = threading.Thread(
                     target=self._run_automatic,
@@ -806,6 +866,7 @@ class StationAutomaticMixin:
                 self._automatic_thread.start()
         except Exception:
             self._automatic_stop.set()
+            self._shutdown_on_aging_start_failure(settings)
             self._restore_manual_power_stability()
             self.automatic.complete()
             self.automatic_finished_at = time.monotonic()
@@ -1099,15 +1160,17 @@ class StationAutomaticMixin:
         deadline = time.monotonic() + timeout_s
         while not self.automatic.power_meter_ready:
             if self._automatic_stop.wait(0.05):
-                raise RuntimeError(self.automatic_terminal_reason or "AU 老化测试已停止")
+                raise RuntimeError(self.automatic_terminal_reason or f"{self._aging_label()}已停止")
             if time.monotonic() >= deadline:
-                raise TimeoutError("功率计在 15 秒内未就绪，无法开始 AU 老化测试")
+                raise TimeoutError(f"功率计在 {timeout_s:g} 秒内未就绪，无法开始{self._aging_label()}")
 
-    def _record_aging_power_sample(self, elapsed_s: float) -> None:
+    def _record_aging_power_sample(
+        self, elapsed_s: float, *, hold_start: float | None = None,
+        sample: tuple[PowerMeterReading, float] | None = None,
+    ) -> None:
         with self._lock:
             reader = self.power_meter_reader
-            reading = self.latest_power
-            received_at = self.latest_power_received_monotonic_s
+            reading, received_at = sample or (self.latest_power, self.latest_power_received_monotonic_s)
             freshness_limit_s = max(
                 5.0,
                 float(self.configuration["powerMeterIntervalMs"]) / 1_000.0 * 3.0,
@@ -1120,15 +1183,18 @@ class StationAutomaticMixin:
                 or time.monotonic() - received_at > freshness_limit_s
                 or not math.isfinite(float(reading.power_w))
             ):
-                raise RuntimeError("AU 老化功率采样失败：功率计没有新鲜有效读数")
+                raise RuntimeError(f"{self._aging_label()}功率采样失败：功率计没有新鲜有效读数")
             elapsed_minutes = elapsed_s / 60.0
             power_w = float(reading.power_w)
-            self.aging_power_points.append(
-                {"elapsedMinutes": elapsed_minutes, "powerW": power_w}
-            )
+            point = {"elapsedMinutes": elapsed_minutes, "powerW": power_w}
+            if hold_start is not None:
+                point["receivedS"] = received_at - hold_start
+            self.aging_power_points.append(point)
             self.series_revisions["aging"] += 1
+            if hold_start is not None and self.automatic_sample_recorder is not None:
+                self.automatic_sample_recorder.write_aging(elapsed_minutes, power_w)
         self.automatic_detail = (
-            f"20 A 老化中：已记录 {elapsed_minutes:g} 分钟功率 {power_w:.6g} W"
+            f"{self.automatic.current_a or 0:g} A 老化中：已记录 {elapsed_minutes:g} 分钟功率 {power_w:.6g} W"
         )
 
     def _set_automatic_current(self, current_a: float) -> None:
@@ -1306,8 +1372,61 @@ class StationAutomaticMixin:
             if self._await_automatic_resume() is None:
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
 
+    def _run_timed_aging_hold(self, times_s: AgingSchedule | tuple[float, ...]) -> None:
+        # All deadlines share a monotonic origin. Never replay missed samples
+        # with the same reading or let an export delay the shutdown command.
+        start = time.monotonic()
+        self.automatic_hold_started_at = start
+        last_received = start
+        unit = (self.configuration.get("agingSchedule") or {}).get("durationUnit", "min")
+        divisor, label = {"min": (60, "分钟"), "h": (3600, "小时"), "d": (86400, "天")}[unit]
+        freshness_s = max(5.0, self.configuration["powerMeterIntervalMs"] * 0.003)
+        for index, due in enumerate(times_s):
+            self.automatic_detail = (
+                f"{self.automatic.current_a:g} A 老化中，记录 {index}/{len(times_s)}，"
+                f"下一点 {due / divisor:g} {label}，{times_s[-1] / divisor:g} {label}下电"
+            )
+            while True:
+                pause = self._await_automatic_resume()
+                if pause is None or self._automatic_stop.is_set():
+                    raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+                if self.automatic_sample_recorder is not None:
+                    self.automatic_sample_recorder.check_aging_writer()
+                start += pause
+                with self._lock:
+                    self.automatic_hold_started_at = start
+                    if pause and due == 0:
+                        self._aging_initial_sample = None
+                    now = time.monotonic()
+                    elapsed = now - start
+                    initial = None
+                    received = self.latest_power_received_monotonic_s
+                    if due == 0:
+                        initial = self._aging_initial_sample
+                        received = initial[1] if initial else None
+                    if (self.power_meter_reader is None or not self.power_meter_reader.is_ready
+                            or now - max(start, received or start) > freshness_s):
+                        raise RuntimeError("老化模式功率计未就绪或读数超时")
+                    if elapsed >= due:
+                        if index + 1 < len(times_s) and elapsed >= times_s[index + 1]:
+                            raise RuntimeError("错过老化记录点，停止测试以免重复记录")
+                        if received is not None and received > last_received and received >= start:
+                            self._record_aging_power_sample(due, hold_start=start, sample=initial)
+                            self._aging_initial_sample = None
+                            last_received = received
+                            break
+                        # A zero-minute point uses the first reading after the
+                        # final current command, never a value from the ramp.
+                        if elapsed >= times_s[-1]:
+                            raise RuntimeError("到达老化结束时间，功率计没有新读数")
+                wait_s = min(0.05, (due if elapsed < due else times_s[-1]) - elapsed)
+                if self._automatic_stop.wait(wait_s):
+                    raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+
     def _run_aging_cycle(self) -> None:
-        self._wait_for_aging_power_meter()
+        settings = self.automatic.settings
+        if not (self.power_supply_kind == "ch341" and settings and settings.aging_record_times_s):
+            self._wait_for_aging_power_meter()
         currents = self.automatic.currents
         for index, current_a in enumerate(currents):
             self.automatic.current_index = index
@@ -1317,9 +1436,12 @@ class StationAutomaticMixin:
             if index < len(currents) - 1 and not self._wait_automatic_duration(
                 AGING_RAMP_INTERVAL_S
             ):
-                raise RuntimeError(self.automatic_terminal_reason or "AU 老化测试已停止")
+                raise RuntimeError(self.automatic_terminal_reason or f"{self._aging_label()}已停止")
 
         self.automatic.set_state(AutomaticTestState.WAITING_VOLTAGE)
+        if settings is not None and settings.aging_record_times_s:
+            self._run_timed_aging_hold(settings.aging_record_times_s)
+            return
         self.automatic_hold_started_at = time.monotonic()
         self.automatic_detail = "已到达 20 A，不判稳，正在老化计时 2 小时"
         if not self._wait_automatic_duration(
@@ -1327,7 +1449,7 @@ class StationAutomaticMixin:
             interval_s=AGING_POWER_SAMPLE_INTERVAL_S,
             on_interval=self._record_aging_power_sample,
         ):
-            raise RuntimeError(self.automatic_terminal_reason or "AU 老化测试已停止")
+            raise RuntimeError(self.automatic_terminal_reason or f"{self._aging_label()}已停止")
 
     def _run_automatic(self) -> None:
         try:
@@ -1335,19 +1457,37 @@ class StationAutomaticMixin:
             if settings is None:
                 raise RuntimeError("自动测试配置不可用")
 
+            if settings.aging_record_times_s:
+                path = self.record_store.workbook_path.with_suffix(".aging.csv")
+                schedule = self.record_store.current_session.settings.get("agingSchedule")
+                unit = schedule["intervalUnit"] if schedule else "min"
+                self.automatic_sample_recorder = AutomaticSampleRecorder(path, aging_unit=unit)
+                self.automatic_sample_path = str(path)
             if self.power_supply_kind == "ch341":
+                if settings.aging_record_times_s:
+                    self._wait_for_aging_power_meter()
                 with self.command_safety.command(self._automatic_command_generation):
+                    if self._automatic_stop.is_set():
+                        raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
                     self.set_output({"enabled": True})
 
             if self._aging_test_selected():
                 self._run_aging_cycle()
                 self.safe_ramp_down()
+                if self._automatic_stop.is_set():
+                    raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+                reason = f"{self._aging_label()}已完成并安全下电"
+                if settings.aging_record_times_s:
+                    self._close_automatic_sample_recorder()
+                    self.record_store.complete_session(SessionStatus.COMPLETED, reason, shutdown_confirmed=True)
+                    self._queue_automatic_export()
+                else:
+                    self.export_status = "idle"
                 self.automatic.complete()
                 self.automatic_terminal_outcome = "succeeded"
-                self.automatic_terminal_reason = "AU 老化测试已完成并安全下电"
-                self.automatic_detail = "AU 老化测试已完成并安全下电"
-                self.export_status = "idle"
-                self.notify("info", "AU 老化测试", "2 小时老化已完成，电源已安全下电")
+                self.automatic_terminal_reason = reason
+                self.automatic_detail = reason
+                self.notify("info", self._aging_label(), reason)
                 return
 
             for index, current_a in enumerate(self.automatic.currents):
@@ -1489,6 +1629,8 @@ class StationAutomaticMixin:
             raise RuntimeError("CH341 端口身份校验失败，禁止下发电流指令；请先安全断开")
         supply = self._power_supply()
         if supply is None:
+            if self.automatic.state not in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED} and self._aging_test_selected():
+                raise RuntimeError("老化电源连接丢失，无法确认下电")
             return None, True
         if self.power_supply_kind == "ch341" and self.shutdown_requested and not self.shutdown_confirmed:
             return self._switch_off_lpower(supply), True

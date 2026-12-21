@@ -71,6 +71,297 @@ class StationRuntimeTests(unittest.TestCase):
         self.backend.export_worker.graceful_stop(timeout_s=5.0)
         self.temp_dir.cleanup()
 
+    def test_timed_aging_rejects_invalid_deadlines_without_mutating_settings(self):
+        station = self.backend.runtime
+        previous = dict(station.configuration)
+        for value in ("", "0", "-1,5", "2,2", "2,1", "5,,10", "NaN", "inf", True, None):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "老化记录点"):
+                station.configure({"selectedScriptId": "timed-aging", "agingRecordMinutes": value})
+            self.assertEqual(station.configuration, previous)
+
+    def test_timed_aging_all_supplies_keep_ramp_and_interlocks(self):
+        station = self.backend.runtime
+        for kind in ("ch341", "tdk", "ru", "xfr", "cotek"):
+            with self.subTest(kind=kind):
+                station.configure({
+                    "powerSupplyKind": kind, "selectedScriptId": "timed-aging",
+                    "agingRecordMinutes": "0，0.5  3; 180", "initialCurrentA": 2,
+                    "targetCurrentA": 7, "currentStepA": 2, "currentPlanMode": "custom",
+                    "customCurrentPoints": [{"currentA": 8, "dwellS": 1}],
+                })
+                settings = station._automatic_settings()
+                self.assertEqual(settings.aging_record_times_s, (0, 30, 180, 10800))
+                self.assertFalse(settings.use_spectrometer)
+                self.assertEqual(settings.current_plan_mode, "range")
+                station.power_supply_controller = _FakeController()
+                station.power_supply_controller.output_enabled = False
+                if kind != "ch341":
+                    with (patch.object(station.power_supply_controller, "require_voltage", create=True),
+                          patch.object(station.power_supply_controller, "validate_current", create=True)):
+                        codes = [b["code"] for b in station.automatic_readiness()["blockers"]]
+                        self.assertIn(f"{kind}_output_disabled", codes)
+                station.power_supply_controller = None
+        with self.assertRaises(ValueError):
+            station.configure({"targetCurrentA": 16})
+            station._automatic_settings()
+
+    def _run_timed_aging(self, *, kind="tdk", fault="", schedule="0, 0.01, 0.025"):
+        station = self.backend.runtime
+        station.configure({
+            "powerSupplyKind": kind, "selectedScriptId": "timed-aging",
+            ("agingSchedule" if isinstance(schedule, dict) else "agingRecordMinutes"): schedule,
+            "sn": "AGING-1", "outputDir": self.temp_dir.name, "powerMeterResource": "ASRL3::INSTR",
+            "initialCurrentA": 2, "targetCurrentA": 5, "currentStepA": 2, "rampDownStepA": 3,
+        })
+        controller = _FakeController()
+        controller.output_enabled = kind != "ch341"
+        controller.validate_current = MagicMock()
+        controller.require_voltage = MagicMock()
+        station.power_supply_controller = controller
+        station.spectrometer_reader = MagicMock(is_ready=False)
+        station.power_meter_reader = MagicMock(is_ready=True)
+        clock = SimpleNamespace(now=100.0)
+        clock.monotonic = lambda: clock.now
+        clock.sleep = lambda seconds: setattr(clock, "now", clock.now + seconds)
+        station.latest_power = PowerMeterReading(0, 99, False, 0, 3, 99, transaction_started_monotonic_s=clock.now)
+        station.latest_power_received_monotonic_s = clock.now
+        if fault == "off":
+            controller.set_output_enabled = MagicMock(side_effect=OSError("OFF failed"))
+
+        def advance(seconds):
+            clock.now += max(seconds, 0.000001)
+            if station.automatic.state == AutomaticTestState.WAITING_VOLTAGE:
+                if fault == "meter" and station.aging_power_points:
+                    station._on_power_failed("断开")
+                if fault == "stop" and station.aging_power_points:
+                    station.automatic_terminal_reason = "操作者提前结束测试"
+                    station._automatic_stop.set()
+                if fault != "stale":
+                    start = station.automatic_hold_started_at
+                    reading = PowerMeterReading(
+                        clock.now - start, 1.23456789 + len(station.aging_power_points),
+                        False, 0, 3, 111, transaction_started_monotonic_s=clock.now - 0.001,
+                    )
+                    if fault == "in_flight" and not station.aging_power_points:
+                        if clock.now - start < 0.075:
+                            # This measurement began while ramping but arrived after the command.
+                            station._on_power_reading(replace(reading, power_w=0.1, transaction_started_monotonic_s=start - 0.02))
+                        else:
+                            station._on_power_reading(reading)
+                            station._on_power_reading(replace(reading, power_w=1.4))
+                    else:
+                        station._on_power_reading(reading)
+            return station._automatic_stop.is_set()
+
+        with (patch("tauri_bridge.station_automatic.threading.Thread"),
+              patch.object(station, "start_spectrometer", side_effect=AssertionError("不使用光谱仪"))):
+            station.start_automatic({})
+        with (patch("tauri_bridge.station_automatic.time", clock),
+              patch("tauri_bridge.station_runtime.time", clock),
+              patch.object(station._automatic_stop, "wait", side_effect=advance),
+              patch.object(station, "_power_supply_command_delay", return_value=0),
+              patch.object(station, "_wait_for_automatic_stability", side_effect=AssertionError("不判稳"))):
+            station._run_automatic()
+        return controller
+
+    def test_timed_aging_interval_plan_includes_exact_endpoint_and_scales_to_5000_hours(self):
+        station = self.backend.runtime
+        plan = dict(station.configuration["agingSchedule"])
+        self.assertEqual(plan, {"durationUnit": "h", "intervalUnit": "min",
+                                "durationMs": 7200000, "intervalMs": 300000})
+        station.configure({"selectedScriptId": "timed-aging", "agingSchedule": {**plan, "durationMs": 18_000_000_000}})
+        times = station._automatic_settings().aging_record_times_s
+        self.assertEqual((len(times), times[0], times[1], times[-1]), (60001, 0, 300, 18000000))
+        self.assertEqual(sum(1 for _ in times), 60001)
+        for value in (0, -1, None, True, 1.5):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                station.configure({"agingSchedule": {**plan, "intervalMs": value}})
+        with self.assertRaisesRegex(ValueError, "时间单位"):
+            station.configure({"agingSchedule": {**plan, "durationUnit": "weeks"}})
+        with self.assertRaisesRegex(ValueError, "Excel"):
+            station.configure({"agingSchedule": {**plan, "intervalMs": 1}})
+        station.configure({"agingSchedule": {**plan, "durationMs": 1000}})
+        self.assertEqual(list(station._automatic_settings().aging_record_times_s), [0.0, 1.0])
+
+    def test_timed_aging_first_sample_excludes_inflight_ramp_read_and_keeps_first_fresh_value(self):
+        self._run_timed_aging(fault="in_flight", schedule="0.01, 0.025")
+        station = self.backend.runtime
+        self.assertEqual(station.automatic_terminal_outcome, "succeeded", station.automatic_terminal_reason)
+        points = station.build_aging_power_snapshot()
+        self.assertEqual([p["elapsedMinutes"] for p in points], [0, 0.01, 0.025])
+        self.assertEqual(points[0]["powerW"], 1.23456789)
+        self.assertAlmostEqual(points[0]["receivedS"], 0.10)
+        self.assertAlmostEqual(points[1]["receivedS"], 0.60, delta=0.000002)
+
+    def test_timed_aging_partial_interval_reaches_csv_and_excel_in_interval_units(self):
+        import csv
+        from openpyxl import load_workbook
+        controller = self._run_timed_aging(schedule={
+            "durationUnit": "h", "intervalUnit": "min", "durationMs": 1500, "intervalMs": 600,
+        })
+        station = self.backend.runtime
+        self.assertFalse(controller.output_enabled)
+        self.assertTrue(station.shutdown_confirmed)
+        self.assertEqual(station.export_status, "completed", station.export_error)
+        with Path(station.automatic_sample_path).open(encoding="utf-8-sig", newline="") as stream:
+            backup = list(csv.reader(stream))
+        self.assertEqual(backup[0], ["时间 (min)", "功率 (W)"])
+        self.assertEqual(len(backup), 5)
+        self.assertEqual(backup[1], ["0", "1.23456789"])
+        wb = load_workbook(station.export_path, read_only=True)
+        try:
+            rows = list(wb["老化记录"].values)
+            self.assertEqual(rows[0], tuple(backup[0]))
+            self.assertEqual(len(rows), 5)
+            self.assertEqual(rows[1], (0, 1.23456789))
+            for i, due in enumerate((0.0, 0.6, 1.2, 1.5), 1):
+                self.assertEqual(len(backup[i]), 2)
+                self.assertAlmostEqual(rows[i][0] * 60, due)
+                self.assertAlmostEqual(float(backup[i][0]) * 60, due)
+                self.assertAlmostEqual(float(backup[i][1]), rows[i][1])
+            conditions = dict(wb["测试条件"].values)
+            self.assertAlmostEqual(conditions["记录间隔 (min)"], 0.01)
+            self.assertAlmostEqual(conditions["老化总时长 (h)"], 1.5 / 3600)
+            self.assertEqual(conditions["目标电流 (A)"], 5)
+        finally:
+            wb.close()
+
+    def test_timed_aging_meter_fault_keeps_csv_even_if_excel_fails(self):
+        with patch("tauri_bridge.station_automatic.save_aging_records", side_effect=PermissionError("locked")):
+            self._run_timed_aging(fault="meter", schedule={
+                "durationUnit": "d", "intervalUnit": "h", "durationMs": 1500, "intervalMs": 600,
+            })
+        station = self.backend.runtime
+        self.assertTrue(station.shutdown_confirmed)
+        self.assertEqual(station.export_status, "failed")
+        lines = Path(station.automatic_sample_path).read_text(encoding="utf-8-sig").splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], "时间 (h),功率 (W)")
+        self.assertEqual(lines[1].split(",")[0], "0")
+        self.assertEqual(float(lines[1].split(",")[-1]), 1.23456789)
+
+    def test_timed_aging_preserves_all_times_and_exports_after_shutdown(self):
+        from openpyxl import load_workbook
+        station = self.backend.runtime
+        controller = self._run_timed_aging()
+        self.assertEqual(station.automatic_terminal_outcome, "succeeded", station.automatic_terminal_reason)
+        self.assertEqual(controller.writes, [2, 4, 5, 2, 0])
+        self.assertFalse(controller.output_enabled)
+        self.assertTrue(station.shutdown_confirmed)
+        self.assertEqual(station.export_status, "completed", station.export_error)
+        workbook = load_workbook(station.export_path, read_only=True)
+        try:
+            rows = list(workbook["老化记录"].values)[1:]
+            self.assertEqual([r[0] for r in rows], [0, 0.01, 0.025])
+            self.assertEqual(dict(workbook["测试条件"].values)["目标电流 (A)"], 5)
+            for index, row in enumerate(rows):
+                self.assertEqual(len(row), 2)
+                self.assertAlmostEqual(row[1], 1.23456789 + index)
+                received_s = station.aging_power_points[index]["receivedS"]
+                self.assertLessEqual(abs(received_s - row[0] * 60), 0.051)
+        finally:
+            workbook.close()
+
+    def test_timed_aging_report_matches_csv_for_minutes_hours_and_days(self):
+        import csv
+        from openpyxl import load_workbook
+        from combined_test.automatic_samples import AutomaticSampleRecorder
+        from combined_test.excel_export import save_aging_records
+
+        for unit, minutes, expected in (("min", 5, 5), ("h", 30, 0.5), ("d", 1440, 1)):
+            with self.subTest(unit=unit):
+                path = Path(self.temp_dir.name) / f"{unit}.xlsx"
+                schedule = {"durationUnit": "d" if unit != "d" else "h", "intervalUnit": unit,
+                            "durationMs": 3 * minutes * 60000, "intervalMs": minutes * 60000}
+                session = SimpleNamespace(workbook_path=path, sn="SIM", station="test", started_at_utc="",
+                                          settings={**self.backend.runtime.configuration, "agingSchedule": schedule},
+                                          termination_reason="完成", shutdown_confirmed=True)
+                points = [{"elapsedMinutes": i * minutes, "powerW": 300.123456789 - i} for i in range(1, 4)]
+                recorder = AutomaticSampleRecorder(path.with_suffix(".aging.csv"), aging_unit=unit)
+                try:
+                    for point in points:
+                        recorder.write_aging(point["elapsedMinutes"], point["powerW"])
+                finally:
+                    recorder.close()
+                save_aging_records(session, points)
+                with recorder.path.open(encoding="utf-8-sig", newline="") as stream:
+                    backup = list(csv.reader(stream))
+                workbook = load_workbook(path, read_only=True)
+                try:
+                    rows = list(workbook["老化记录"].values)
+                    self.assertEqual(rows[0], (f"时间 ({unit})", "功率 (W)"))
+                    self.assertEqual(backup[0], list(rows[0]))
+                    self.assertEqual([row[0] for row in rows[1:]], [expected, expected * 2, expected * 3])
+                    self.assertEqual([row[0] for row in backup[1:]], [f"{i * expected:g}" for i in range(1, 4)])
+                    for i, point in enumerate(points, 1):
+                        self.assertAlmostEqual(rows[i][1], point["powerW"], places=9)
+                        self.assertEqual(float(backup[i][1]), point["powerW"])
+                finally:
+                    workbook.close()
+
+    def test_timed_aging_export_failure_can_retry_after_shutdown(self):
+        station = self.backend.runtime
+
+        def fail_export(*args):
+            self.assertTrue(station.shutdown_confirmed)
+            raise PermissionError("busy")
+
+        with patch("tauri_bridge.station_automatic.save_aging_records", side_effect=fail_export):
+            self._run_timed_aging()
+        self.assertEqual(station.export_status, "failed")
+        self.assertEqual(station.export_error, "busy")
+        with self.assertRaises(ValueError):
+            station.reset_charts()
+        station.retry_automatic_export({"outputDir": str(Path(self.temp_dir.name) / "retry")})
+        self.assertEqual(station.export_status, "completed", station.export_error)
+        self.assertTrue(Path(station.export_path).is_file())
+        self.assertEqual(len(station.aging_power_points), 3)
+
+    def test_timed_aging_start_failure_shuts_down_enabled_serial_output(self):
+        station = self.backend.runtime
+        station.configure({"powerSupplyKind": "tdk", "selectedScriptId": "timed-aging",
+                           "sn": "AGING-2", "outputDir": self.temp_dir.name, "powerMeterResource": "ASRL3::INSTR"})
+        station.power_supply_controller = _FakeController()
+        with (patch.object(station, "start_power_meter", side_effect=RuntimeError("no meter")),
+              self.assertRaisesRegex(RuntimeError, "no meter")):
+            station.start_automatic({})
+        self.assertFalse(station.power_supply_controller.output_enabled)
+        self.assertTrue(station.shutdown_confirmed)
+
+    def test_timed_aging_ch341_powers_on_and_confirms_off(self):
+        controller = self._run_timed_aging(kind="ch341")
+        self.assertEqual(controller.writes, [2, 4, 5, 2, 0])
+        self.assertFalse(controller.output_enabled)
+        self.assertTrue(self.backend.runtime.shutdown_confirmed)
+
+    def test_timed_aging_meter_failure_keeps_partial_records(self):
+        controller = self._run_timed_aging(fault="meter")
+        station = self.backend.runtime
+        self.assertEqual(station.automatic_terminal_outcome, "aborted_shutdown_confirmed")
+        self.assertIn("断开", station.automatic_terminal_reason)
+        self.assertFalse(controller.output_enabled)
+        self.assertEqual(len(station.aging_power_points), 1)
+        self.assertTrue(Path(station.export_path).is_file())
+
+    def test_timed_aging_stops_before_next_deadline_on_stale_meter(self):
+        controller = self._run_timed_aging(fault="stale", schedule="5,120")
+        self.assertFalse(controller.output_enabled)
+        self.assertIn("读数超时", self.backend.runtime.automatic_terminal_reason)
+        self.assertFalse(self.backend.runtime.aging_power_points)
+
+    def test_timed_aging_operator_stop(self):
+        controller = self._run_timed_aging(fault="stop")
+        self.assertFalse(controller.output_enabled)
+        self.assertEqual(self.backend.runtime.automatic_terminal_outcome, "stopped_shutdown_confirmed")
+        self.assertEqual(len(self.backend.runtime.aging_power_points), 1)
+
+    def test_timed_aging_never_reports_failed_shutdown_as_success(self):
+        self._run_timed_aging(fault="off")
+        station = self.backend.runtime
+        self.assertEqual(station.automatic_terminal_outcome, "shutdown_unconfirmed")
+        self.assertFalse(station.shutdown_confirmed)
+        self.assertIn("OFF failed", station.automatic_terminal_reason)
+
     def test_invalid_spectrum_limits_leave_configuration_unchanged(self):
         station = self.backend.runtime
         previous = dict(station.configuration)

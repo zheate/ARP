@@ -292,6 +292,19 @@ export function useBackendSnapshot(view: SnapshotView) {
         if (method.startsWith("powerMeter.profile.")) {
           return publishDemo(runDemoPowerMeterProfileCommand(base, method, params))
         }
+        if (method === "device.rename") {
+          const device = params.device
+          if (device !== "powerSupply" && device !== "powerMeter") throw new Error("未知示例设备")
+          const current = base.devices[device]
+          const name = String(params.name).trim()
+          if (!current.identities?.some(row => row.key === params.key && row.resource === params.resource)) throw new Error("请重新识别设备")
+          if (name && [base.devices.powerMeter, base.devices.powerSupply].some(item =>
+            item.identities?.some(row => row.key !== params.key && row.name.toLowerCase() === name.toLowerCase()))) {
+            throw new Error("此名称已用于其他设备，请换一个名称")
+          }
+          const identities = current.identities.map(row => row.key === params.key ? { ...row, name } : row)
+          return publishDemo({ ...base, devices: { ...base.devices, [device]: { ...current, identities } } })
+        }
         if (method === "device.refresh") {
           const device = params.device
           if (device !== "powerSupply" && device !== "powerMeter" && device !== "spectrometer") {

@@ -18,8 +18,10 @@ from combined_test.tdk_power_supply import (
     probe_tdk_serial_resource,
 )
 from combined_test.ru_power_supply import probe_ru_serial_resource
+from combined_test.cotek_power_supply import CotekIdentity, probe_cotek_serial_resource
 from combined_test.sorensen_xfr_power_supply import probe_xfr_serial_resource
 
+from .device_aliases import Identity, port_locations, resource_field
 from .station_runtime import StationRuntime
 from .station_support import (
     SERIAL_SUPPLY_KINDS,
@@ -55,6 +57,7 @@ class DeviceDiscoveryService:
             station.configuration["powerMeterDriverKind"] = option.driver_kind
             station.configuration["powerMeterSerialNumber"] = serial_number
             service.apply_current()
+            station.power_stability.configure()
 
     def _rebind_remembered_power_meters(self, options: Sequence[PowerMeterOption]) -> None:
         backend = self._backend
@@ -179,6 +182,7 @@ class DeviceDiscoveryService:
             "coherent": "Coherent PowerMax",
             "laserpoint": "LaserPoint",
             "gentec": "Gentec-EO",
+            "fieldbest": "FieldBest",
             "ophir": "Ophir USB",
         }
         power_meter_options: list[PowerMeterOption] = []
@@ -193,13 +197,14 @@ class DeviceDiscoveryService:
         driver_kind = str(
             station.configuration.get("powerMeterDriverKind", "caihuang")
         ).lower()
-        if power_serial and power_resource:
+        port_only = driver_kind == "fieldbest"
+        if power_resource and (power_serial or port_only):
             option = PowerMeterOption(
                 resource=power_resource,
                 device_type=power_meter_types.get(driver_kind, driver_kind),
-                detail=f"已记住 | 探头 SN {power_serial} | 连接时校验",
+                detail="上次串口 | 连接时校验协议，无探头 SN" if port_only else f"已记住 | 探头 SN {power_serial} | 连接时校验",
                 driver_kind=driver_kind,
-                serial_number=power_serial,
+                serial_number="" if port_only else power_serial,
             )
             if option not in power_meter_options:
                 power_meter_options.append(option)
@@ -223,7 +228,8 @@ class DeviceDiscoveryService:
             backend.spectrometer_resources = spectrometer_resources
             if power_meter_options:
                 backend.power_meter_detection_detail = (
-                    f"识别完成：已恢复 {len(power_meter_options)} 台功率计，连接时校验探头 SN"
+                    "已恢复 FieldBest 串口，连接时校验协议，无法校验探头 SN" if port_only
+                    else f"识别完成：已恢复 {len(power_meter_options)} 台功率计，连接时校验探头 SN"
                 )
             if spectrometer_resources:
                 backend.spectrometer_detection_detail = (
@@ -266,11 +272,13 @@ class DeviceDiscoveryService:
 
     def _refresh_power_supply(self, station: StationRuntime) -> None:
         backend = self._backend
+        cotek_identities: dict[str, CotekIdentity] = {}
 
         def discover(report: Callable[[str], None]) -> tuple[str, list[Any]]:
             if controller_kind in SERIAL_SUPPLY_KINDS:
                 label = SUPPLY_LABELS["xfr"] if controller_kind == "xfr" else controller_kind.upper()
-                report(f"正在枚举 {label} RS232 串口")
+                interface = "RS485" if controller_kind == "cotek" else "RS232"
+                report(f"正在枚举 {label} {interface} 串口")
                 candidates = list_tdk_serial_resources()
                 confirmed_power_meter_resources = {
                     extract_power_resource_name(option.resource).upper()
@@ -288,7 +296,12 @@ class DeviceDiscoveryService:
                 verified: list[str] = []
                 for index, resource in enumerate(remaining, start=1):
                     report(f"正在验证 {label} 串口 {index}/{len(remaining)}：{resource}")
-                    if controller_kind == "xfr":
+                    if controller_kind == "cotek":
+                        identity = probe_cotek_serial_resource(resource, address=cotek_address)
+                        matched = identity is not None
+                        if identity is not None:
+                            cotek_identities[identity.resource] = identity
+                    elif controller_kind == "xfr":
                         matched = probe_xfr_serial_resource(resource, baud_rate=xfr_baud)
                     elif controller_kind == "ru":
                         matched = probe_ru_serial_resource(resource, baud_rate=ru_baud, address=ru_address)
@@ -302,10 +315,14 @@ class DeviceDiscoveryService:
 
         def on_completed(result: tuple[str, list[Any]]) -> None:
             kind, devices = result
-            with backend._lock:
+            locations = port_locations() if devices and kind in {"tdk", "ru", "xfr"} else {}
+            with station._lock, backend._lock:
                 if (
-                    kind == "tdk" and (station.power_supply_kind != kind or station.configuration["tdkBaudRate"] != tdk_baud)
-                    or kind == "xfr" and (station.power_supply_kind != kind or station.configuration["xfrBaudRate"] != xfr_baud)
+                    station.power_supply_kind != kind
+                    or kind == "ru" and (station.configuration["ruAddress"] != ru_address or station.configuration["ruBaudRate"] != ru_baud)
+                    or kind == "cotek" and station.configuration["cotekAddress"] != cotek_address
+                    or kind == "tdk" and station.configuration["tdkBaudRate"] != tdk_baud
+                    or kind == "xfr" and station.configuration["xfrBaudRate"] != xfr_baud
                 ):
                     backend.power_supply_detection_detail = ""
                     return
@@ -321,43 +338,43 @@ class DeviceDiscoveryService:
                     backend.ch341_descriptors = list(devices)
                     backend.ch341_discovery_state = "ready" if devices else "empty"
                     backend.ch341_scan_error = ""
-                    self._select_ch341_after_scan(station, devices)
                     backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 CH341 设备"
-            if kind in {"ru", "xfr"}:
-                with station._lock:
-                    baud = xfr_baud if kind == "xfr" else ru_baud
-                    if (station.power_supply_kind == kind and station.power_supply_controller is None
-                            and station.configuration[f"{kind}BaudRate"] == baud
-                            and (kind != "ru" or station.configuration["ruAddress"] == ru_address)):
-                        resource_key = f"{kind}Resource"
-                        selected = station.configuration[resource_key]
-                        if devices and selected not in devices:
-                            station.configuration[resource_key] = str(devices[0])
-                            backend._persist_configuration()
-            if kind == "tdk":
-                with station._lock:
-                    if (
-                        len(devices) == 1
-                        and station.power_supply_kind == kind
-                        and station.power_supply_controller is None
-                        and station.configuration["tdkBaudRate"] == tdk_baud
-                        and station.configuration["tdkResource"] == tdk_resource
-                        and tdk_resource != devices[0]
-                    ):
-                        station.configuration["tdkResource"] = str(devices[0])
+                if kind == "cotek":
+                    station.cotek_identities = cotek_identities
+                resources = [d.location_path for d in devices] if kind == "ch341" else devices
+                aliases = backend.aliases
+                match = aliases.install(kind, [
+                    Identity.supply(kind, resource, station.configuration, locations, cotek_identities)
+                    for resource in resources
+                ])
+                field = resource_field(kind)
+                previous = station.configuration[field]
+                if station.power_supply_controller is None and previous == original_resource:
+                    if kind in aliases.pins:
+                        station.configuration[field] = match.resource if match else ""
+                        if not match:
+                            backend.power_supply_detection_detail += "，绑定设备缺失或身份重复，请核对"
+                    elif kind == "ch341":
+                        self._select_ch341_after_scan(station, devices)
+                    elif resources and previous not in resources and (kind in {"ru", "xfr"} or len(resources) == 1):
+                        station.configuration[field] = str(resources[0])
+                    if station.configuration[field] != previous:
                         try:
                             backend._persist_configuration()
                         except Exception as exc:
-                            station.configuration["tdkResource"] = tdk_resource
-                            backend.notify("error", "TDK 串口保存失败", str(exc))
+                            station.configuration[field] = previous
+                            aliases.scans[kind] = []
+                            station.cotek_identities.clear()
+                            backend.power_supply_resources = []
+                            if kind == "ch341":
+                                backend.ch341_descriptors = []
+                                backend.ch341_discovery_state = "error"
+                                backend.ch341_scan_error = str(exc)
+                            backend.power_supply_detection_detail = "保存失败，请重新识别"
+                            backend.notify("error", f"{kind.upper()} 串口保存失败", str(exc))
                             return
-                backend.notify("info" if devices else "warning", "TDK 识别", backend.power_supply_detection_detail)
-            if kind == "ch341":
-                backend.notify(
-                    "info",
-                    "CH341 识别",
-                    backend.power_supply_detection_detail,
-                )
+            if kind in {"tdk", "cotek", "ch341"}:
+                backend.notify("info" if devices or kind == "ch341" else "warning", f"{kind.upper()} 识别", backend.power_supply_detection_detail)
 
         def on_status(message: str) -> None:
             with backend._lock:
@@ -365,7 +382,10 @@ class DeviceDiscoveryService:
             backend.set_status(str(message))
 
         def on_failed(message: str) -> None:
-            with backend._lock:
+            with station._lock, backend._lock:
+                backend.aliases.scans[controller_kind] = []
+                if station.power_supply_kind == controller_kind:
+                    backend.power_supply_resources = []
                 if controller_kind == "ch341":
                     backend.ch341_discovery_state = "error"
                     backend.ch341_scan_error = str(message)
@@ -391,10 +411,12 @@ class DeviceDiscoveryService:
             if backend.power_supply_detect_thread is not None:
                 return
             tdk_baud = station.configuration["tdkBaudRate"]
-            tdk_resource = station.configuration["tdkResource"]
+            original_resource = station.configuration[resource_field(controller_kind)]
             ru_baud = station.configuration["ruBaudRate"]
             ru_address = station.configuration["ruAddress"]
             xfr_baud = station.configuration["xfrBaudRate"]
+            station.cotek_identities.clear()
+            cotek_address = station.configuration["cotekAddress"]
             backend.power_supply_detection_detail = "正在准备电源识别"
             backend.power_supply_detection_kind = controller_kind
             backend.power_supply_detect_thread = thread
@@ -420,10 +442,15 @@ class DeviceDiscoveryService:
             backend.power_meter_detection_detail = "正在准备功率计识别"
 
         def on_detected(options: list[PowerMeterOption]) -> None:
-            # Never nest the shared backend lock around the station lock.
-            with backend._lock:
-                backend.power_meter_options = list(options)
+            locations = port_locations() if any(not item.serial_number for item in options) else {}
+            rows = [Identity.meter(option, locations) for option in options]
             with backend.runtime._lock:
+                with backend._lock:
+                    previous_options = backend.power_meter_options
+                    backend.power_meter_options = list(options)
+                aliases = backend.aliases
+                previous_rows = aliases.scans.get("powerMeter", [])
+                match = aliases.install("powerMeter", rows)
                 import copy
                 old_config = dict(backend.runtime.configuration)
                 old_profiles = copy.deepcopy(backend.device_profiles)
@@ -434,12 +461,24 @@ class DeviceDiscoveryService:
                             option.driver_kind, _power_meter_serial_number(option),
                             wavelength=976.0 if key not in backend.device_profiles["powerMeters"] else None,
                         )
-                    self._rebind_remembered_power_meters(options)
-                    self._select_power_meter_after_scan(backend.runtime, options)
+                    if "powerMeter" in aliases.pins:
+                        if match:
+                            self._bind_power_meter_option(backend.runtime, next(
+                                item for item in options if item.resource == match.resource
+                            ))
+                        else:
+                            backend.configuration["powerMeterResource"] = ""
+                    else:
+                        self._rebind_remembered_power_meters(options)
+                        self._select_power_meter_after_scan(backend.runtime, options)
                     backend._persist_configuration()
                 except Exception as exc:
+                    with backend._lock:
+                        backend.power_meter_options = previous_options
+                    aliases.scans["powerMeter"] = previous_rows
                     backend.runtime.configuration = old_config
                     backend.device_profiles = old_profiles
+                    backend.runtime.power_stability.configure()
                     on_failed(str(exc))
                     return
             with backend._lock:
@@ -458,7 +497,10 @@ class DeviceDiscoveryService:
             backend.set_status(str(message))
 
         def on_failed(message: str) -> None:
-            with backend._lock:
+            with backend.runtime._lock, backend._lock:
+                if "powerMeter" in backend.aliases.pins:
+                    backend.aliases.scans["powerMeter"] = []
+                    backend.power_meter_options = []
                 backend.power_meter_detection_detail = f"识别失败：{message}"
             backend.notify("error", "功率计扫描", message)
 

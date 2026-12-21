@@ -1,3 +1,4 @@
+import { defaultAgingSchedule } from "@/lib/aging"
 import type { BackendSnapshot, PowerMeterCoefficientLibrary } from "./backend"
 
 const DEMO_SPECTRUM = {
@@ -66,6 +67,9 @@ export const DEMO_SNAPSHOT: BackendSnapshot = {
     xfrResource: "",
     xfrBaudRate: 9600,
     xfrVoltageV: 0,
+    cotekResource: "",
+    cotekAddress: 1,
+    cotekVoltageV: 0,
     tdkResource: "TDK RS232",
     tdkBaudRate: 115200,
     setCurrentA: 8,
@@ -101,6 +105,8 @@ export const DEMO_SNAPSHOT: BackendSnapshot = {
     targetCurrentA: 12,
     currentStepA: 2,
     selectedScriptId: "standard",
+    agingRecordMinutes: "",
+    agingSchedule: defaultAgingSchedule,
     currentPlanMode: "range",
     customCurrentPoints: [{ currentA: 3, dwellS: 300 }, { currentA: 5, dwellS: 300 }],
     pointTimeoutS: 120,
@@ -111,12 +117,14 @@ export const DEMO_SNAPSHOT: BackendSnapshot = {
   testScripts: [
     { id: "standard", name: "标准测试", builtin: true, currentPlanMode: "range" },
     { id: "hold-points", name: "增加停留点", builtin: true, currentPlanMode: "custom" },
+    { id: "timed-aging", name: "老化模式", builtin: true, currentPlanMode: "range" },
     { id: "aging", name: "AU 老化测试", builtin: true, currentPlanMode: "custom", powerSupplyKinds: ["ch341"] },
   ],
   devices: {
     powerSupply: {
       state: "connected",
       label: "电源",
+      identities: [{ kind: "tdk", key: "tdk:port:0:1-2", resource: "TDK RS232", port: "1-2", name: "", serial: "" }],
       detail: "TDK RS232 · 示例",
       connected: true,
       outputEnabled: true,
@@ -132,6 +140,10 @@ export const DEMO_SNAPSHOT: BackendSnapshot = {
     powerMeter: {
       state: "connected", label: "功率计", detail: "彩煌功率计 (ASRL3::INSTR)", connected: true, running: true, ready: true, stable: true, stableElapsedS: 8, powerW: 0.86, sampledAt: "2026-07-19T12:00:00.000Z", ageMs: 0, quality: "live",
       resources: ["Caihuang CHLP-P | ASRL3::INSTR | 探头 SN W500-DEMO-001", "Coherent PowerMax | ASRL4::INSTR | 探头 SN PM-DEMO-2048"],
+      identities: [
+        { resource: "ASRL3::INSTR", key: "caihuang:sn:W500-DEMO-001", kind: "caihuang", serial: "W500-DEMO-001", port: "", name: "" },
+        { resource: "ASRL4::INSTR", key: "coherent:sn:PM-DEMO-2048", kind: "coherent", serial: "PM-DEMO-2048", port: "", name: "" },
+      ],
       coefficientLibrary: DEMO_POWER_METER_LIBRARIES["ASRL3::INSTR"],
       resourceProfiles: [
         { resource: "ASRL3::INSTR", driverKind: "caihuang", serialNumber: "W500-DEMO-001", softwareGain: 1.018, coefficientLibrary: DEMO_POWER_METER_LIBRARIES["ASRL3::INSTR"] },

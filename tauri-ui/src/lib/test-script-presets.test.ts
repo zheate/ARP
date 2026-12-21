@@ -25,6 +25,33 @@ test("recall restores all script parameters, preserves hardware and sample ident
   assert.equal(scriptPresetChanged(restored, preset), true)
 })
 
+test("interval presets recall separate units without inheriting a previous list", () => {
+  const agingSchedule = { durationMs: 18_000_000_000, intervalMs: 300000, durationUnit: "h", intervalUnit: "min" } as const
+  const parameters = captureScriptParameters({ ...config, selectedScriptId: "timed-aging", agingSchedule })
+  const preset = { id: "preset-long", name: "5000 h", parameters }
+  const restored = applyScriptPreset({ ...config, agingRecordMinutes: "0, 1, 10" }, preset)
+  assert.deepEqual(restored.agingSchedule, agingSchedule)
+  assert.equal(restored.agingRecordMinutes, "")
+  assert.equal(scriptPresetChanged(restored, preset), false)
+  const legacy = captureScriptParameters({ ...config, selectedScriptId: "timed-aging", agingRecordMinutes: "1, 4" })
+  assert.equal(applyScriptPreset(restored, { ...preset, parameters: legacy }).agingSchedule, null)
+})
+
+test("timed aging preserves custom minutes across supplies and isolates non-aging presets", () => {
+  const timed = { ...config, selectedScriptId: "timed-aging", currentPlanMode: "range" as const,
+    targetCurrentA: 12, agingRecordMinutes: "0, 1.5, 60" }
+  const preset = { id: "preset-aging", name: "1 h", parameters: captureScriptParameters(timed) }
+  for (const powerSupplyKind of ["ch341", "tdk", "xfr", "ru", "cotek"] as const) {
+    const current = { ...config, powerSupplyKind }
+    assert.ok(scriptPresetCompatible(current, preset))
+    const restored = applyScriptPreset(current, preset)
+    assert.equal(restored.agingRecordMinutes, timed.agingRecordMinutes)
+    assert.equal(restored.powerSupplyKind, powerSupplyKind)
+    assert.ok(scriptPresetChanged({ ...restored, agingRecordMinutes: "10" }, preset))
+  }
+  assert.equal(captureScriptParameters(config).agingRecordMinutes, undefined)
+})
+
 test("script selection prevents incompatible currents and AU on TDK", () => {
   const preset = { id: "preset-one", name: "36 A", parameters: captureScriptParameters(config) }
   assert.equal(scriptPresetCompatible(config, preset), true)
@@ -32,6 +59,16 @@ test("script selection prevents incompatible currents and AU on TDK", () => {
   const aging = { ...preset, parameters: { ...preset.parameters, selectedScriptId: "aging", targetCurrentA: 20 } }
   assert.equal(scriptPresetCompatible(config, aging), false)
   assert.equal(scriptPresetCompatible({ ...config, powerSupplyKind: "ch341" }, aging), true)
+})
+
+test("COTEK checks both the range and the enabled hold points against 15 A", () => {
+  const cotek = { ...config, powerSupplyKind: "cotek" as const }
+  const preset = { id: "cotek-plan", name: "test", parameters: captureScriptParameters(config) }
+  assert.equal(scriptPresetCompatible(cotek, preset), false)
+  preset.parameters.targetCurrentA = 15
+  assert.equal(scriptPresetCompatible(cotek, preset), true)
+  preset.parameters.customCurrentPoints[0].currentA = 15.01
+  assert.equal(scriptPresetCompatible(cotek, preset), false)
 })
 
 test("RU preset recall preserves its independent serial configuration and excludes AU", () => {

@@ -1,3 +1,4 @@
+import { defaultAgingSchedule } from "@/lib/aging"
 import { sameRows } from "@/features/shared/snapshot-equality"
 import { type AppConfiguration, type TestScript } from "@/lib/backend"
 import { powerMeterDerivedConfigurationKeys } from "@/lib/power-meter-configuration"
@@ -19,6 +20,9 @@ export const emptyConfig: AppConfiguration = {
   xfrResource: "",
   xfrBaudRate: 9600,
   xfrVoltageV: 0,
+  cotekResource: "",
+  cotekAddress: 1,
+  cotekVoltageV: 0,
   tdkResource: "",
   tdkBaudRate: 115200,
   setCurrentA: 0,
@@ -54,6 +58,8 @@ export const emptyConfig: AppConfiguration = {
   targetCurrentA: 20,
   currentStepA: 3,
   selectedScriptId: "standard",
+  agingRecordMinutes: "",
+  agingSchedule: defaultAgingSchedule,
   currentPlanMode: "range",
   customCurrentPoints: [
     { currentA: 3, dwellS: 300 },
@@ -76,16 +82,18 @@ export function configurationPayload(config: AppConfiguration): Record<string, u
 export function configurationsEqual(left: AppConfiguration, right: AppConfiguration): boolean {
   if ((left.selectedScriptPresetId ?? "") !== (right.selectedScriptPresetId ?? "")) return false
   if (JSON.stringify(left.testScriptPresets ?? []) !== JSON.stringify(right.testScriptPresets ?? [])) return false
+  if (JSON.stringify(left.agingSchedule) !== JSON.stringify(right.agingSchedule)) return false
   if (!sameRows(left.customCurrentPoints, right.customCurrentPoints, ["currentA", "dwellS"])) return false
   if (!sameRows(left.ch341PortBindings, right.ch341PortBindings, ["locationPath", "name"])) return false
   return configurationKeys.every((key) => (
-    key === "customCurrentPoints" || key === "ch341PortBindings" || left[key] === right[key]
+    key === "customCurrentPoints" || key === "agingSchedule" || key === "ch341PortBindings" || left[key] === right[key]
   ))
 }
 
 export const BUILTIN_TEST_SCRIPT_OPTIONS: TestScript[] = [
   { id: "standard", name: "标准测试", builtin: true, currentPlanMode: "range" },
   { id: "hold-points", name: "增加停留点", builtin: true, currentPlanMode: "custom" },
+  { id: "timed-aging", name: "老化模式", builtin: true, currentPlanMode: "range" },
   { id: "aging", name: "AU 老化测试", builtin: true, currentPlanMode: "custom", powerSupplyKinds: ["ch341"] },
 ]
 

@@ -1,3 +1,4 @@
+import { identityFor, resourceLabel } from "@/lib/device-identity"
 import { PanelPointControls } from "./panel-point-controls"
 import { Button } from "@/components/ui/button"
 import { PowerMeterZeroStatus } from "@/features/devices/power-meter-zero-status"
@@ -13,8 +14,8 @@ import { formatFixedNumber, formatNumber, formatTrimmedNumber, NumberInput, Real
 import { sameDeviceSnapshot, sameMeasurements, sameTecSnapshot } from "@/features/shared/snapshot-equality"
 import { type AppConfiguration, type BackendSnapshot } from "@/lib/backend"
 import { type CurveLineStyle, type LatestPointMarkerStyle } from "@/lib/appearance"
-import { powerMeterCoefficientLibraryForResource, powerMeterResourceValue } from "@/lib/power-meter-resource"
-import { serialPowerSupply, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
+import { powerMeterCoefficientLibraryForResource, powerMeterProfileForResource, powerMeterResourceValue } from "@/lib/power-meter-resource"
+import { COTEK_MAX_VOLTAGE_V, serialPowerSupply, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
 import { ChevronRight, Gauge, Play, Power, Radio, Square } from "lucide-react"
 import { memo, useEffect, useRef, useState } from "react"
 import "./current-controls.css"
@@ -51,8 +52,8 @@ export const ManualPage = memo(function ManualPage({
   const spectrum = snapshot?.devices.spectrometer
   const powerMeterResources = meter?.resources ?? []
   const selectedPowerMeterResource = config.powerMeterResource.trim()
-  const selectedPowerMeterResourceAvailable = powerMeterResources.some((item) => powerMeterResourceValue(item) === selectedPowerMeterResource)
-  const displayedPowerMeterResource = selectedPowerMeterResourceAvailable ? selectedPowerMeterResource : ""
+  const selectedPowerMeterResourceAvailable = !identityFor(meter, selectedPowerMeterResource)?.conflict && powerMeterResources.some((item) => powerMeterResourceValue(item) === selectedPowerMeterResource)
+  const displayedPowerMeterResource = selectedPowerMeterResourceAvailable ? resourceLabel(identityFor(meter, selectedPowerMeterResource), selectedPowerMeterResource) : ""
   const [openSettings, setOpenSettings] = useState<DeviceSettingsKind | null>(null)
   const powerMeterLibrary = powerMeterCoefficientLibraryForResource(
     meter,
@@ -60,7 +61,10 @@ export const ManualPage = memo(function ManualPage({
     snapshot?.configuration?.powerMeterResource,
   )
   const selectedRevision = selectedPowerMeterRevision(powerMeterLibrary)
-  const softwareGain = selectedRevision?.softwareGain ?? config.softwareGain
+  const meterProfile = powerMeterProfileForResource(meter?.resourceProfiles, selectedPowerMeterResource)
+  const meterDriver = meterProfile?.driverKind ?? config.powerMeterDriverKind
+  const fieldBest = meterDriver === "fieldbest"
+  const softwareGain = selectedRevision?.softwareGain ?? meterProfile?.softwareGain ?? config.softwareGain
   const wavelengthNm = selectedRevision?.wavelengthNm ?? config.powerMeterWavelengthNm
   const spectrometerResources = spectrum?.resources ?? []
   const selectedSpectrometerResourceAvailable = spectrometerResources.includes(config.spectrometerResource)
@@ -169,7 +173,10 @@ export const ManualPage = memo(function ManualPage({
   const isSpectrumActive = Boolean(spectrum?.running)
   const serialLabel = serial?.optionLabel
   const serialResourceLabel = serial ? config[serial.resourceKey].trim() || "未选串口" : ""
-  const psuIdentitySummary = serial
+  const supplyName = identityFor(psu, serial ? config[serial.resourceKey] : config.ch341SelectedLocationPath, config.powerSupplyKind)?.name
+  const psuIdentitySummary = config.powerSupplyKind === "cotek"
+    ? `COTEK · ${serialResourceLabel.replace(/^ASRL(\d+)::INSTR$/i, "COM$1")}`
+    : serial
     ? (serialResourceLabel === serialLabel ? serialResourceLabel : `${serialLabel} · ${serialResourceLabel}`)
     : (config.ch341SelectedLocationPath ? `CH341 I²C · ${config.ch341SelectedLocationPath}` : "CH341 I²C · 自动分配")
 
@@ -209,8 +216,8 @@ export const ManualPage = memo(function ManualPage({
               <Power className={`size-4 transition-colors ${isPsuActive ? "text-primary" : "text-muted-foreground"}`} />
             </div>
             <div className="manual-device-card__header-summary">
-              <span className="manual-device-card__identity truncate font-medium text-xs" title={psuIdentitySummary}>
-                {psuIdentitySummary}
+              <span className="manual-device-card__identity truncate font-medium text-xs" title={config.powerSupplyKind === "cotek" ? `${serialLabel} · ${serialResourceLabel} · 地址 ${config.cotekAddress}` : psuIdentitySummary}>
+                {supplyName ? supplyName + " · " : ""}{psuIdentitySummary}
               </span>
               <span className="manual-device-card__state shrink-0 flex items-center gap-1.5 text-xs text-muted-foreground">
                 <StatusDot state={shutdownUnconfirmed ? "error" : psu?.detecting ? "connecting" : psu?.connected ? "connected" : "disconnected"} />
@@ -232,7 +239,7 @@ export const ManualPage = memo(function ManualPage({
               <div className="manual-tdk-actions manual-power-parameters" data-serial={config.powerSupplyKind !== "ch341"}>
                 {config.powerSupplyKind !== "ch341" && <div className="manual-power-setpoint">
                   <Label className="text-xs font-normal text-muted-foreground" htmlFor="manual-psu-voltage">设置电压 (V)</Label>
-                  <NumberInput className="h-9" disabled={!canApplyVoltage} id="manual-psu-voltage" min={0} max={config.powerSupplyKind === "xfr" ? XFR_MAX_VOLTAGE_V : undefined} onChange={(value) => update(voltageKey, value)} step="0.1" value={config[voltageKey]} />
+                  <NumberInput className="h-9" disabled={!canApplyVoltage} id="manual-psu-voltage" min={0} max={config.powerSupplyKind === "cotek" ? COTEK_MAX_VOLTAGE_V : config.powerSupplyKind === "xfr" ? XFR_MAX_VOLTAGE_V : undefined} onChange={(value) => update(voltageKey, value)} step="0.1" value={config[voltageKey]} />
                   <Button aria-busy={applyingVoltage} aria-disabled={pending || !canApplyVoltage} className="manual-action-button manual-action-button--voltage h-9 text-sm font-medium" disabled={!canApplyVoltage} onClick={() => void applyVoltage()} variant="outline"><span className="manual-device-button__label">设置电压</span></Button>
                 </div>}
                 <div className="manual-power-setpoint">
@@ -263,7 +270,7 @@ export const ManualPage = memo(function ManualPage({
                   const ch341Ready = Boolean(port?.online && psu?.ch341?.discoveryState === "ready")
                   const serialSupply = config.powerSupplyKind !== "ch341"
                   const label = psu?.connected ? "安全断开" : serialSupply
-                    ? `连接 ${config.powerSupplyKind === "xfr" ? "XFR" : config.powerSupplyKind === "ru" ? "RU" : "TDK"}`
+                    ? `连接 ${config.powerSupplyKind.toUpperCase()}`
                     : port?.online ? `连接 Device ${port.deviceIndex}` : "连接电源"
                   return <Button
                     className={`manual-action-button manual-action-button--disconnect h-9 text-sm font-medium ${psu?.connected ? "power-settings-disconnect" : ""}`}
@@ -287,7 +294,7 @@ export const ManualPage = memo(function ManualPage({
               </div>
               <div className="manual-power-readouts text-muted-foreground" aria-label="电源反馈读数">
                 <span>输出电压： <span data-measurement="outputVoltageV" data-available={measuredVoltageV != null && Number.isFinite(measuredVoltageV)}><NumericReadout value={formatNumber(measuredVoltageV, "", 2)} /></span> V</span>
-                <span className={shutdownUnconfirmed ? "manual-power-measurement--unconfirmed" : undefined}>输出电流： <span data-measurement="outputCurrentA" data-available={measuredCurrentA != null && Number.isFinite(measuredCurrentA)}><NumericReadout value={config.powerSupplyKind === "ch341" ? formatNumber(measuredCurrentA, "", 2) : formatFixedNumber(measuredCurrentA, shutdownUnconfirmed ? 3 : 1)} /></span> A</span>
+                <span className={shutdownUnconfirmed ? "manual-power-measurement--unconfirmed" : undefined}>输出电流： <span data-measurement="outputCurrentA" data-available={measuredCurrentA != null && Number.isFinite(measuredCurrentA)}><NumericReadout value={config.powerSupplyKind === "ch341" ? formatNumber(measuredCurrentA, "", 2) : formatFixedNumber(measuredCurrentA, shutdownUnconfirmed ? 3 : config.powerSupplyKind === "cotek" ? 2 : 1)} /></span> A</span>
               </div>
               </>}
             </div>
@@ -335,20 +342,20 @@ export const ManualPage = memo(function ManualPage({
             <div className="manual-device-card__body">
               <div className="manual-acquisition-profile">
                 <span>当前方案</span>
-                <strong title={selectedRevision?.name}>{selectedRevision?.name ?? "未选择"}{selectedRevision ? ` · v${selectedRevision.version}` : ""}</strong>
+                <strong title={selectedRevision?.name}>{fieldBest ? "FieldBest 表头读数" : selectedRevision?.name ?? "未选择"}{selectedRevision ? ` · v${selectedRevision.version}` : ""}</strong>
               </div>
               <dl className="manual-acquisition-metrics">
                 <div><dt>功率系数</dt><dd>×{formatTrimmedNumber(softwareGain, 4)}</dd></div>
-                <div><dt>校准波长</dt><dd>{wavelengthNm != null ? <>{formatTrimmedNumber(wavelengthNm, 1)}<span>nm</span></> : "待补充"}</dd></div>
+                <div><dt>校准波长</dt><dd>{fieldBest ? "见表头" : wavelengthNm != null ? <>{formatTrimmedNumber(wavelengthNm, 1)}<span>nm</span></> : "待补充"}</dd></div>
               </dl>
-              <PowerMeterZeroStatus driver={config.powerMeterDriverKind} meter={meter} presentation="summary" />
+              <PowerMeterZeroStatus driver={meterDriver} meter={meter} presentation="summary" />
             </div>
 
             <div className="manual-device-card__footer">
               <Button
                 className={`h-9 transition-colors text-sm font-medium ${meter?.running ? "btn-running-pulse" : ""}`}
                 disabled={!active || meter?.detecting || (!meter?.running && !selectedPowerMeterResourceAvailable)}
-                onClick={() => void runManualCommand(meter?.running ? "powerMeter.stop" : "powerMeter.start", {}, true)}
+                onClick={() => void (meter?.running ? runManualCommand("powerMeter.stop") : runManualCommand("powerMeter.start", {}, true))}
                 variant={meter?.running ? "destructive" : "default"}
               >
                 {meter?.running ? <Square className="size-3.5 mr-1.5" /> : <Play className="size-3.5 mr-1.5" />}
@@ -410,7 +417,7 @@ export const ManualPage = memo(function ManualPage({
               <Button
                 className={`h-9 transition-colors text-sm font-medium ${spectrum?.running ? "btn-running-pulse" : ""}`}
                 disabled={!active || spectrum?.detecting || (!spectrum?.running && !selectedSpectrometerResourceAvailable)}
-                onClick={() => void runManualCommand(spectrum?.running ? "spectrometer.stop" : "spectrometer.start", {}, true)}
+                onClick={() => void (spectrum?.running ? runManualCommand("spectrometer.stop") : runManualCommand("spectrometer.start", {}, true))}
                 variant={spectrum?.running ? "destructive" : "default"}
               >
                 {spectrum?.running ? <Square className="size-3.5 mr-1.5" /> : <Play className="size-3.5 mr-1.5" />}

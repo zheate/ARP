@@ -1,5 +1,6 @@
 import { applyTestScript, BUILTIN_TEST_SCRIPT_OPTIONS, configurationPayload, configurationsEqual, emptyConfig, type UpdateConfig } from "@/features/configuration/model"
 import type { AppConfiguration, BackendSnapshot } from "@/lib/backend"
+import { mergeDiscoveredDevices } from "@/lib/device-identity"
 import { ConfigurationDraft } from "@/lib/configuration-draft"
 import { mergeAuthoritativePowerMeterConfiguration } from "@/lib/power-meter-configuration"
 import { applyScriptPreset, captureScriptParameters, removeScriptPreset, scriptPresetCompatible } from "@/lib/test-script-presets"
@@ -13,7 +14,7 @@ export function useConfigurationEditor(snapshot: BackendSnapshot | null, operati
   const store = storeRef.current
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const flight = useRef<Promise<void> | null>(null)
-  const observed = useRef<{ runtimeId?: string; tdkResource: string } | null>(null)
+  const observed = useRef<{ runtimeId?: string; config: AppConfiguration } | null>(null)
   const deletionAllowed = useRef(false)
   deletionAllowed.current = operational && Boolean(snapshot && ["idle", "completed"].includes(snapshot.automaticTest.state))
 
@@ -23,13 +24,10 @@ export function useConfigurationEditor(snapshot: BackendSnapshot | null, operati
     const runtimeId = snapshot.backend.runtimeId
     const previous = observed.current
     const current = store.getSnapshot().value
-    observed.current = { runtimeId, tdkResource: saved.tdkResource }
-    // Discovery can finish before the next configuration acknowledgement is
-    // observed. Accept its port without replacing a different local edit.
-    if (previous && previous.runtimeId === runtimeId && saved.powerSupplyKind === "tdk"
-      && current.powerSupplyKind === "tdk" && current.tdkBaudRate === saved.tdkBaudRate
-      && previous.tdkResource === current.tdkResource && saved.tdkResource && saved.tdkResource !== current.tdkResource) {
-      store.mergeAuthoritative(value => ({ ...value, tdkResource: saved.tdkResource }))
+    observed.current = { runtimeId, config: saved }
+    if (previous && previous.runtimeId === runtimeId) {
+      const merged = mergeDiscoveredDevices(current, previous.config, saved)
+      if (merged !== current) store.mergeAuthoritative(() => merged)
     }
     store.hydrate(saved)
   }, [snapshot?.backend.runtimeId, snapshot?.configuration, state.dirty, store])

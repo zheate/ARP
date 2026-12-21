@@ -600,6 +600,150 @@ class CoherentPowerMeter:
                 release_visa_resource_manager(rm)
 
 
+class FieldBestPowerMeter:
+    """FieldBest serial protocol (vendor Unit1.cpp). No probe SN or wavelength query."""
+
+    device_type = "FieldBest"
+    driver_kind = "fieldbest"
+    probe_serial_number = ""
+    # The sample GUI uses 9600. RS232 Setting.txt also lists 115200.
+    _baud_rates = (9600, 115200)
+
+    def __init__(self, resource: str, *, timeout_ms: int = 250) -> None:
+        self.resource = normalize_resource(resource)
+        self.sensor_type = ""
+        self.rm = acquire_visa_resource_manager()
+        self.inst = None
+        try:
+            self.inst = self.rm.open_resource(self.resource)
+            self.inst.timeout = timeout_ms
+            self.inst.data_bits = 8
+            self.inst.parity = constants.Parity.none
+            self.inst.stop_bits = constants.StopBits.one
+            self.inst.flow_control = constants.ControlFlow.none
+            self.inst.end_input = constants.SerialTermination.none
+            self.inst.end_output = constants.SerialTermination.none
+            self.inst.write_termination = ""
+            self.inst.read_termination = None
+        except Exception:
+            self.close()
+            raise
+
+    @classmethod
+    def probe(
+        cls, resource: str, timeout_ms: int = 250, *, raise_open_error: bool = False,
+    ) -> ProbeResult | None:
+        try:
+            meter = cls(resource, timeout_ms=timeout_ms)
+        except (pyvisa.errors.VisaIOError, OSError):
+            if raise_open_error:
+                raise
+            return None
+        try:
+            meter._identify()
+            return ProbeResult(
+                meter.resource, cls.device_type,
+                f"探头类型 {meter.sensor_type} · {meter.unit} · {meter.inst.baud_rate}",
+                cls.driver_kind,
+            )
+        except (pyvisa.errors.VisaIOError, OSError, RuntimeError):
+            return None
+        finally:
+            meter.close()
+
+    def _query(self, command: str) -> str:
+        # The vendor reads the receive buffer, without requiring CR/LF.
+        # Wait for the first byte with the VISA timeout, then for a quiet gap.
+        self.inst.write(command)
+        data = bytearray(self.inst.read_bytes(1))
+        last_byte = time.monotonic()
+        while True:
+            available = self.inst.bytes_in_buffer
+            if available:
+                if len(data) + available > 64:
+                    raise RuntimeError(f"FieldBest {command} 响应过长")
+                data.extend(self.inst.read_bytes(available))
+                last_byte = time.monotonic()
+            elif time.monotonic() - last_byte >= 0.015:
+                break
+            else:
+                time.sleep(0.002)
+        return data.decode("ascii", errors="replace").strip(" \t\r\n\x00").removesuffix("%").strip()
+
+    def _sensor_type(self) -> str:
+        reply = self._query("?ST%")
+        if not re.fullmatch(r"[0-9]", reply):
+            raise RuntimeError(f"FieldBest 探头类型无效：{reply!r}")
+        return reply
+
+    @property
+    def unit(self) -> str:
+        # Unit1.cpp::get_sensor_type and Reading_TimerTimer.
+        return "mW" if self.sensor_type in {"0", "1", "6"} else "W"
+
+    def _identify(self) -> None:
+        self.sensor_type = ""
+        for baud in self._baud_rates:
+            self.inst.baud_rate = baud
+            self.inst.flush(
+                constants.BufferOperation.discard_read_buffer_no_io
+                | constants.BufferOperation.discard_receive_buffer
+            )
+            try:
+                sensor = self._sensor_type()
+                # A bare digit alone could come from another serial instrument.
+                calibration = self._query("?cala%")
+                if not re.fullmatch(r"cala\s*=\s*\+?\d+(?:\.\d+)?", calibration, re.I):
+                    raise RuntimeError(f"FieldBest 校准参数响应无效：{calibration!r}")
+            except pyvisa.errors.VisaIOError as exc:
+                if exc.error_code != constants.StatusCode.error_timeout:
+                    raise
+            except RuntimeError:
+                if baud == self._baud_rates[-1]:
+                    raise
+            else:
+                self.sensor_type = sensor
+                return
+        raise RuntimeError(f"FieldBest 未响应，请检查 {self.resource} 并重新识别")
+
+    def test(self) -> str:
+        self._identify()
+        # Verify the measurement path before the reader signals automatic readiness.
+        self.read_power_w()
+        return "OK"
+
+    def read_power_w(self) -> float:
+        if not self.sensor_type or self._sensor_type() != self.sensor_type:
+            raise RuntimeError("FieldBest 探头类型不匹配，请重新识别功率计")
+        reply = self._query("?pw%")
+        # Observed ?pw% reply: b"0.00\x005". Treat the single digit after
+        # NUL as padding only for a complete decimal, never join the digits.
+        padded = re.fullmatch(r"([+-]?\d+\.\d+)\x00[0-9]", reply)
+        if padded:
+            reply = padded[1]
+        match = re.fullmatch(r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)\s*(mW|W)?", reply)
+        if not match or (match[2] and match[2] != self.unit):
+            raise RuntimeError(f"FieldBest 功率响应或单位无效：{reply!r}")
+        value = float(match[1])
+        # The vendor checks these limits in the original unit, before conversion.
+        if not -100 <= value <= 9999:
+            raise RuntimeError(f"FieldBest 功率读数超出有效范围：{reply}")
+        return value / 1000.0 if self.unit == "mW" else value
+
+    def set_relative_zero(self, enabled: bool) -> None:
+        raise RuntimeError("请在 FieldBest 表头上调零")
+
+    def close(self) -> None:
+        inst, self.inst = self.inst, None
+        rm, self.rm = self.rm, None
+        try:
+            if inst is not None:
+                inst.close()
+        finally:
+            if rm is not None:
+                release_visa_resource_manager(rm)
+
+
 class GentecPowerMeter:
     """ASCII power measurements for Gentec-EO MAESTRO, U-LINK and INTEGRA."""
 
@@ -1315,6 +1459,7 @@ class PowerReaderThread(WorkerThread):
                 "coherent": CoherentPowerMeter,
                 "laserpoint": LaserPointPowerMeter,
                 "gentec": GentecPowerMeter,
+                "fieldbest": FieldBestPowerMeter,
                 "ophir": OphirPowerMeter,
             }
             meter_class = meter_classes.get(self.driver_kind)
@@ -1325,14 +1470,17 @@ class PowerReaderThread(WorkerThread):
                 raise RuntimeError("device test did not return OK")
             if self.driver_kind == "coherent" and hasattr(meter, "set_power_mode"):
                 meter.set_power_mode()
-            meter.set_wavelength(self.wavelength_nm)
+            if self.driver_kind != "fieldbest":
+                meter.set_wavelength(self.wavelength_nm)
             self.status.emit(
                 f"Connected: {meter.device_type} on {normalize_resource(self.resource)}"
             )
             start = time.monotonic()
             self._running = True
             while self._running:
-                power = round(meter.read_power_w() * self.software_gain, 2)
+                power = meter.read_power_w() * self.software_gain
+                if self.driver_kind != "fieldbest":
+                    power = round(power, 2)
                 self.sample.emit(time.monotonic() - start, power)
                 self.msleep(self.interval_ms)
         except Exception as exc:
@@ -1362,7 +1510,7 @@ def discover_power_meters(resources: Iterable[str] | None = None) -> list[ProbeR
 
         detected: list[ProbeResult] = []
         for resource in candidates:
-            for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter, GentecPowerMeter):
+            for meter_class in (CaihuangPowerMeter, CoherentPowerMeter, LaserPointPowerMeter, GentecPowerMeter, FieldBestPowerMeter):
                 result = meter_class.probe(resource)
                 if result is not None:
                     detected.append(result)
@@ -1380,6 +1528,7 @@ def _open_diagnostic_meter(driver_kind: str, resource: str) -> Any:
         "coherent": CoherentPowerMeter,
         "laserpoint": LaserPointPowerMeter,
         "gentec": GentecPowerMeter,
+        "fieldbest": FieldBestPowerMeter,
         "ophir": OphirPowerMeter,
     }
     if driver_kind == "auto":
@@ -1399,7 +1548,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resource", default="", help="VISA 或 OPHIR::USB 资源")
     parser.add_argument(
         "--driver",
-        choices=("auto", "caihuang", "coherent", "laserpoint", "gentec", "ophir"),
+        choices=("auto", "caihuang", "coherent", "laserpoint", "gentec", "fieldbest", "ophir"),
         default="auto",
     )
     parser.add_argument("--wavelength", type=float, default=976.0, help="校准波长，单位 nm")
@@ -1428,7 +1577,8 @@ def main(argv: list[str] | None = None) -> int:
             if args.samples:
                 if getattr(meter, "driver_kind", "") == "coherent" and hasattr(meter, "set_power_mode"):
                     meter.set_power_mode()
-                meter.set_wavelength(args.wavelength)
+                if meter.driver_kind != "fieldbest":
+                    meter.set_wavelength(args.wavelength)
                 for index in range(args.samples):
                     print(json.dumps({"sample": index + 1, "power_w": meter.read_power_w()}, ensure_ascii=False))
                     if index + 1 < args.samples:
