@@ -31,6 +31,7 @@ from combined_test.automatic_samples import (
     automatic_sample_path,
 )
 from combined_test.core import WavelengthStabilityDetector
+from combined_test.az_power_supply import AzPowerSupply
 from combined_test.cotek_power_supply import CotekPowerSupply
 from combined_test.device_interfaces import PowerSupply
 from combined_test.excel_export import ExcelTestRecord, save_aging_records, save_test_records
@@ -613,14 +614,16 @@ class StationAutomaticMixin:
                 and self.power_supply_kind in SERIAL_SUPPLY_KINDS
             ),
         )
-        if self.power_supply_kind == "cotek":
+        if self.power_supply_kind in {"az", "cotek"}:
+            validate_plan_current = (AzPowerSupply.validate_plan_current if self.power_supply_kind == "az"
+                                     else CotekPowerSupply.validate_current)
             # Validate the original values before the shared planner rounds to centiamps.
             for value in (settings.initial_current_a, settings.target_current_a,
                           settings.current_step_a, settings.ramp_down_step_a):
-                CotekPowerSupply.validate_current(value)
+                validate_plan_current(value)
             if settings.current_plan_mode == "custom":
                 for point in points:
-                    CotekPowerSupply.validate_current(point.current_a)
+                    validate_plan_current(point.current_a)
         validated = validate_automatic_test_settings(
             settings,
             stable_window_s=max(
@@ -640,7 +643,7 @@ class StationAutomaticMixin:
             ),
             auto_integration=bool(self.configuration["autoIntegration"]),
         )
-        if self.power_supply_kind in {"ru", "xfr", "cotek"} and self.power_supply_controller is not None:
+        if self.power_supply_kind in {"ru", "xfr", "cotek", "az"} and self.power_supply_controller is not None:
             currents = build_test_currents(validated)
             previous = 0.0
             for current in currents:
@@ -702,11 +705,11 @@ class StationAutomaticMixin:
             block("output_current_not_zero", "开始自动测试前必须先将输出电流归零")
         if supply is not None and self.power_supply_kind in SERIAL_SUPPLY_KINDS and not supply.output_enabled:
             block(f"{self.power_supply_kind}_output_disabled", "请先开启电源输出")
-        if supply is not None and self.power_supply_kind == "cotek":
+        if supply is not None and self.power_supply_kind in {"cotek", "az"}:
             try:
-                self.power_supply_controller.require_voltage(self.configuration["cotekVoltageV"])
+                self.power_supply_controller.require_voltage(self.configuration[f"{self.power_supply_kind}VoltageV"])
             except ValueError as exc:
-                block("cotek_voltage_unconfirmed", str(exc))
+                block(f"{self.power_supply_kind}_voltage_unconfirmed", str(exc))
 
         if self.spectrometer_reader is not None and not self._aging_test_selected():
             frame = self.latest_spectrum

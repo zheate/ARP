@@ -15,6 +15,8 @@ import pyvisa
 from pyvisa import constants
 
 from combined_test.concurrency import Signal, WorkerThread
+from combined_test.runtime_logging import get_runtime_logger
+from tools.laserpoint_v2 import PcPlugV2
 from tools.visa_session import acquire_visa_resource_manager, release_visa_resource_manager
 
 
@@ -31,6 +33,7 @@ OPHIR_SAMPLE_TIMEOUT_S = 2.0
 # physically different preset.
 OPHIR_WAVELENGTH_MATCH_TOLERANCE_NM = 1e-6
 LASERPOINT_RANGE_SYNC_ATTEMPTS = 4
+LASERPOINT_RESPONSE_S = 0.050  # PcPlug-R rev.03, sec. 3.2
 GENTEC_COMMAND_INTERVAL_S = 0.1
 GENTEC_STATUS_ROW = re.compile(r":([01])\s*([0-9a-f]{4})\s*([0-9a-f]{2})\s*([0-9a-f]{2})", re.I)
 
@@ -264,15 +267,26 @@ def parse_laserpoint_serial(raw: str) -> str:
     return match.group(1)
 
 
+def _discard_laserpoint_input(inst: pyvisa.resources.Resource) -> None:
+    """Only between setup transactions, never during acquisition."""
+    if hasattr(inst, "flush"):
+        inst.flush(
+            constants.BufferOperation.discard_read_buffer_no_io
+            | constants.BufferOperation.discard_receive_buffer
+        )
+
+
 def query_laserpoint_serial(inst: pyvisa.resources.Resource) -> str:
     """Read the serial number, recovering from one stale response frame."""
+    _discard_laserpoint_input(inst)
     raw = inst.query("*SERNU")
     try:
         return parse_laserpoint_serial(raw)
     except RuntimeError:
-        # Auto-detection tries the Caihuang protocol first.  A PCPlug V3 can
-        # leave that protocol error in its input buffer, so the first SERNU
-        # query consumes the stale frame and the second returns the serial.
+        # A delayed error from another protocol may have displaced the first
+        # SERNU reply. Let it finish before requesting a fresh identity.
+        time.sleep(LASERPOINT_RESPONSE_S)
+        _discard_laserpoint_input(inst)
         return parse_laserpoint_serial(inst.query("*SERNU"))
 
 
@@ -931,6 +945,8 @@ class LaserPointPowerMeter:
 
     device_type = "LaserPoint"
     driver_kind = "laserpoint"
+    _expects_setting_ack = False
+    _v2: PcPlugV2 | None = None
 
     def __init__(self, resource: str) -> None:
         self.resource = normalize_resource(resource)
@@ -987,28 +1003,54 @@ class LaserPointPowerMeter:
 
     def test(self) -> str:
         self.probe_serial_number = query_laserpoint_serial(self.inst)
+        # Identify the binary protocol positively. A failed *POWER alone
+        # never establishes that this is a V2 or that the unit is watts.
+        firmware = self.inst.query("*FHV").strip().removesuffix(";")
+        self._v2 = PcPlugV2(self.inst) if firmware == "#HB2FUb07" else None
         return "OK"
 
-    def _setting_command(self, command: str) -> None:
-        self.inst.write(command)
-        # PCPlug V3 acknowledges setters (for example ``#ok;`` and
-        # ``#LAMBDA00940;``).  Consume that acknowledgement so it cannot be
-        # mistaken for the following OUTPM response.  Some older controllers
-        # are write-only, so only read when VISA reports buffered bytes.
+    def _setting_reply(self) -> str | None:
+        # Older controllers may be write-only. Keep this wait out of OUTPM.
         deadline = time.monotonic() + 0.15
-        while time.monotonic() < deadline:
+        time.sleep(LASERPOINT_RESPONSE_S)
+        while True:
             try:
                 buffered = int(self.inst.bytes_in_buffer)
             except (AttributeError, NotImplementedError):
-                return
+                return None
             if buffered > 0:
-                reply = self.inst.read().strip()
-                if reply.lstrip("#").startswith("?"):
-                    raise RuntimeError(f"LaserPoint 设置命令失败：{command} -> {reply}")
-                return
+                return self.inst.read().strip()
+            if time.monotonic() >= deadline:
+                return None
             time.sleep(0.005)
 
+    def _setting_command(self, command: str, *, expected_echo: str = "") -> None:
+        # SETX1, SETLAM and POWER set absolute values. Only these idempotent
+        # commands may be resent, and only on a protocol error (PcPlug-R 3.3).
+        for attempt in range(2):
+            if attempt or command == "*POWER":
+                time.sleep(LASERPOINT_RESPONSE_S)
+            _discard_laserpoint_input(self.inst)
+            self.inst.write(command)
+            reply = self._setting_reply()
+            if reply is None and not self._expects_setting_ack:
+                return  # Preserve legacy write-only operation until the first reply.
+            self._expects_setting_ack = True
+            value = (reply or "").removeprefix("#").removesuffix(";").strip().upper()
+            if value == "OK" or (expected_echo and value == expected_echo):
+                return
+            if value == "??" and not attempt:
+                get_runtime_logger("devices").warning(
+                    "LaserPoint 设置命令返回 ??，清理接收缓冲后重试一次 | resource=%s | command=%s",
+                    self.resource, command,
+                )
+                continue
+            context = "重试后" if attempt else ""
+            raise RuntimeError(f"LaserPoint 设置命令失败：{command} -> {context}{reply or '未收到确认'}")
+
     def set_power_mode(self) -> None:
+        if self._v2 is not None:
+            return  # K05 power-only mode is checked during configuration.
         self._setting_command("*POWER")
         self._power_ranges_to_w.clear()
 
@@ -1016,14 +1058,27 @@ class LaserPointPowerMeter:
         value = int(mode)
         if value < 0 or value > 3:
             raise ValueError("LaserPoint 增益模式必须在 0 至 3 之间")
+        if self._v2 is not None:
+            if value == 2:
+                raise ValueError("LaserPoint V2 不支持 100 倍增益")
+            self._v2.gain_mode = value
+            return
         self._setting_command(f"*SETX1 {value}")
         self._power_ranges_to_w.clear()
 
     def set_wavelength(self, wavelength_nm: float) -> None:
-        self._setting_command(f"*SETLAM{format_laserpoint_wavelength_nm(wavelength_nm)}")
+        field = format_laserpoint_wavelength_nm(wavelength_nm)
+        if self._v2 is not None:
+            self._v2.configure(int(field))
+            return
+        self._setting_command(f"*SETLAM{field}", expected_echo=f"LAMBDA{field}")
         self._power_ranges_to_w.clear()
 
     def read_power_w(self) -> float:
+        if self._v2 is not None:
+            watts = self._v2.read_power_w()
+            self.measurement_configuration_token = self._v2.token
+            return watts
         for _attempt in range(LASERPOINT_RANGE_SYNC_ATTEMPTS):
             gain_before = parse_laserpoint_gain_index(self.inst.query("*X1D"))
             power = parse_laserpoint_power_w(self.inst.query("*OUTPM"))
@@ -1054,7 +1109,11 @@ class LaserPointPowerMeter:
         self.rm = None
         try:
             if inst is not None:
-                inst.close()
+                try:
+                    if self._v2 is not None:
+                        self._v2.stop()
+                finally:
+                    inst.close()
         finally:
             if rm is not None:
                 release_visa_resource_manager(rm)

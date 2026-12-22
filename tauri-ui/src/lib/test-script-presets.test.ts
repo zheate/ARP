@@ -41,7 +41,7 @@ test("timed aging preserves custom minutes across supplies and isolates non-agin
   const timed = { ...config, selectedScriptId: "timed-aging", currentPlanMode: "range" as const,
     targetCurrentA: 12, agingRecordMinutes: "0, 1.5, 60" }
   const preset = { id: "preset-aging", name: "1 h", parameters: captureScriptParameters(timed) }
-  for (const powerSupplyKind of ["ch341", "tdk", "xfr", "ru", "cotek"] as const) {
+  for (const powerSupplyKind of ["ch341", "tdk", "xfr", "ru", "cotek", "az"] as const) {
     const current = { ...config, powerSupplyKind }
     assert.ok(scriptPresetCompatible(current, preset))
     const restored = applyScriptPreset(current, preset)
@@ -59,6 +59,16 @@ test("script selection prevents incompatible currents and AU on TDK", () => {
   const aging = { ...preset, parameters: { ...preset.parameters, selectedScriptId: "aging", targetCurrentA: 20 } }
   assert.equal(scriptPresetCompatible(config, aging), false)
   assert.equal(scriptPresetCompatible({ ...config, powerSupplyKind: "ch341" }, aging), true)
+})
+
+test("AZ3000-250 allows rated current but rejects excess custom points", () => {
+  const az = { ...config, powerSupplyKind: "az" as const }
+  const preset = { id: "az-plan", name: "test", parameters: captureScriptParameters(config) }
+  assert.equal(scriptPresetCompatible(az, preset), false)
+  preset.parameters.targetCurrentA = 12
+  assert.equal(scriptPresetCompatible(az, preset), true)
+  preset.parameters.customCurrentPoints[0].currentA = 12.001
+  assert.equal(scriptPresetCompatible(az, preset), false)
 })
 
 test("COTEK checks both the range and the enabled hold points against 15 A", () => {

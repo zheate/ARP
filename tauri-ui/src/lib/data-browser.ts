@@ -442,6 +442,7 @@ export function firstLatestChange(rows: ReturnType<typeof historyMetricRows>, me
 // Only known persisted fields are interpreted. No device identity is inferred from a resource string.
 const CONDITION_FIELDS = [
   ["powerSupplyKind", "电源控制器"], ["tdkResource", "TDK 电源资源"], ["ruResource", "RU 电源资源"], ["ruBaudRate", "RU 波特率"], ["ruAddress", "RU 地址"], ["ruVoltageV", "RU 设定电压"], ["ch341SelectedLocationPath", "CH341 物理端口"],
+  ["azResource", "格平电源资源"], ["azAddress", "格平地址"], ["azBaudRate", "格平波特率"], ["azVoltageV", "格平设定电压"],
   ["cotekResource", "COTEK 电源资源"], ["cotekAddress", "COTEK 地址"], ["cotekVoltageV", "COTEK 设定电压"],
   ["xfrResource", "XFR 电源资源"], ["xfrBaudRate", "XFR 波特率"], ["xfrVoltageV", "XFR 设定电压"],
   ["powerMeterResource", "功率计资源"], ["powerMeterSerialNumber", "功率计探头 SN", "功率计探头 SN"],

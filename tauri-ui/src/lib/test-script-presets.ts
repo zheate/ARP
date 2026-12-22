@@ -1,4 +1,4 @@
-import { COTEK_MAX_CURRENT_A } from "./power-supply.ts"
+import { AZ_MAX_CURRENT_A, COTEK_MAX_CURRENT_A } from "./power-supply.ts"
 import type { AppConfiguration } from "./backend.ts"
 
 export const scriptParameterKeys = [
@@ -32,10 +32,15 @@ export function scriptPresetChanged(config: AppConfiguration, preset: TestScript
 export function scriptPresetCompatible(config: AppConfiguration, preset: TestScriptPreset): boolean {
   const p = preset.parameters
   if (p.selectedScriptId === "aging" && config.powerSupplyKind !== "ch341") return false
-  if (config.powerSupplyKind === "cotek") {
+  if (config.powerSupplyKind === "cotek" || config.powerSupplyKind === "az") {
+    const maximum = config.powerSupplyKind === "az" ? AZ_MAX_CURRENT_A : COTEK_MAX_CURRENT_A
     const currents = [p.initialCurrentA, p.targetCurrentA]
     if (p.currentPlanMode === "custom") currents.push(...p.customCurrentPoints.map(point => point.currentA))
-    return currents.every(value => value <= COTEK_MAX_CURRENT_A)
+    if (config.powerSupplyKind === "az") {
+      currents.push(p.currentStepA, p.rampDownStepA)
+      return currents.every(value => value >= 0 && value <= maximum && Number(value.toFixed(2)) === value)
+    }
+    return currents.every(value => value <= maximum)
   }
   return config.powerSupplyKind !== "ch341" || (
     [p.initialCurrentA, p.targetCurrentA, p.currentStepA, p.rampDownStepA, ...p.customCurrentPoints.map((point) => point.currentA)]

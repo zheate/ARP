@@ -15,7 +15,7 @@ import { sameDeviceSnapshot, sameMeasurements, sameTecSnapshot } from "@/feature
 import { type AppConfiguration, type BackendSnapshot } from "@/lib/backend"
 import { type CurveLineStyle, type LatestPointMarkerStyle } from "@/lib/appearance"
 import { powerMeterCoefficientLibraryForResource, powerMeterProfileForResource, powerMeterResourceValue } from "@/lib/power-meter-resource"
-import { COTEK_MAX_VOLTAGE_V, serialPowerSupply, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
+import { AZ_MAX_VOLTAGE_V, COTEK_MAX_VOLTAGE_V, serialPowerSupply, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
 import { ChevronRight, Gauge, Play, Power, Radio, Square } from "lucide-react"
 import { memo, useEffect, useRef, useState } from "react"
 import "./current-controls.css"
@@ -95,7 +95,8 @@ export const ManualPage = memo(function ManualPage({
   const canApplyCurrent = currentControlReady && !applyingCurrent
   const maximumCurrentA = currentInputMaximum(config, snapshot)
   const voltageKey = serial?.voltageKey ?? "tdkVoltageV"
-  const canApplyVoltage = Boolean(config.powerSupplyKind !== "ch341" && active && manualControlsAllowed &&
+  const azSupply = config.powerSupplyKind === "az"
+  const canApplyVoltage = Boolean((!azSupply || !psu?.outputEnabled) && config.powerSupplyKind !== "ch341" && active && manualControlsAllowed &&
     psu?.connected && !psu.detecting && !applyingVoltage && !closingOutput && !powerStopping && !shutdownUnconfirmed)
   useEffect(() => {
     if (!manualControlsAllowed) {
@@ -174,7 +175,9 @@ export const ManualPage = memo(function ManualPage({
   const serialLabel = serial?.optionLabel
   const serialResourceLabel = serial ? config[serial.resourceKey].trim() || "未选串口" : ""
   const supplyName = identityFor(psu, serial ? config[serial.resourceKey] : config.ch341SelectedLocationPath, config.powerSupplyKind)?.name
-  const psuIdentitySummary = config.powerSupplyKind === "cotek"
+  const psuIdentitySummary = azSupply
+    ? serialResourceLabel.replace(/^ASRL(\d+)::INSTR$/i, "COM$1")
+    : config.powerSupplyKind === "cotek"
     ? `COTEK · ${serialResourceLabel.replace(/^ASRL(\d+)::INSTR$/i, "COM$1")}`
     : serial
     ? (serialResourceLabel === serialLabel ? serialResourceLabel : `${serialLabel} · ${serialResourceLabel}`)
@@ -216,7 +219,7 @@ export const ManualPage = memo(function ManualPage({
               <Power className={`size-4 transition-colors ${isPsuActive ? "text-primary" : "text-muted-foreground"}`} />
             </div>
             <div className="manual-device-card__header-summary">
-              <span className="manual-device-card__identity truncate font-medium text-xs" title={config.powerSupplyKind === "cotek" ? `${serialLabel} · ${serialResourceLabel} · 地址 ${config.cotekAddress}` : psuIdentitySummary}>
+              <span className="manual-device-card__identity truncate font-medium text-xs" title={azSupply ? `${serialLabel} · ${psuIdentitySummary} · 地址 ${config.azAddress.toString(16).toUpperCase()}` : config.powerSupplyKind === "cotek" ? `${serialLabel} · ${serialResourceLabel} · 地址 ${config.cotekAddress}` : psuIdentitySummary}>
                 {supplyName ? supplyName + " · " : ""}{psuIdentitySummary}
               </span>
               <span className="manual-device-card__state shrink-0 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -239,7 +242,7 @@ export const ManualPage = memo(function ManualPage({
               <div className="manual-tdk-actions manual-power-parameters" data-serial={config.powerSupplyKind !== "ch341"}>
                 {config.powerSupplyKind !== "ch341" && <div className="manual-power-setpoint">
                   <Label className="text-xs font-normal text-muted-foreground" htmlFor="manual-psu-voltage">设置电压 (V)</Label>
-                  <NumberInput className="h-9" disabled={!canApplyVoltage} id="manual-psu-voltage" min={0} max={config.powerSupplyKind === "cotek" ? COTEK_MAX_VOLTAGE_V : config.powerSupplyKind === "xfr" ? XFR_MAX_VOLTAGE_V : undefined} onChange={(value) => update(voltageKey, value)} step="0.1" value={config[voltageKey]} />
+                  <NumberInput className="h-9" disabled={!canApplyVoltage} id="manual-psu-voltage" min={0} max={azSupply ? AZ_MAX_VOLTAGE_V : config.powerSupplyKind === "cotek" ? COTEK_MAX_VOLTAGE_V : config.powerSupplyKind === "xfr" ? XFR_MAX_VOLTAGE_V : undefined} onChange={(value) => update(voltageKey, value)} step="0.1" value={config[voltageKey]} />
                   <Button aria-busy={applyingVoltage} aria-disabled={pending || !canApplyVoltage} className="manual-action-button manual-action-button--voltage h-9 text-sm font-medium" disabled={!canApplyVoltage} onClick={() => void applyVoltage()} variant="outline"><span className="manual-device-button__label">设置电压</span></Button>
                 </div>}
                 <div className="manual-power-setpoint">
@@ -270,7 +273,7 @@ export const ManualPage = memo(function ManualPage({
                   const ch341Ready = Boolean(port?.online && psu?.ch341?.discoveryState === "ready")
                   const serialSupply = config.powerSupplyKind !== "ch341"
                   const label = psu?.connected ? "安全断开" : serialSupply
-                    ? `连接 ${config.powerSupplyKind.toUpperCase()}`
+                    ? azSupply ? "连接格平" : `连接 ${config.powerSupplyKind.toUpperCase()}`
                     : port?.online ? `连接 Device ${port.deviceIndex}` : "连接电源"
                   return <Button
                     className={`manual-action-button manual-action-button--disconnect h-9 text-sm font-medium ${psu?.connected ? "power-settings-disconnect" : ""}`}
@@ -293,8 +296,8 @@ export const ManualPage = memo(function ManualPage({
                 </>}
               </div>
               <div className="manual-power-readouts text-muted-foreground" aria-label="电源反馈读数">
-                <span>输出电压： <span data-measurement="outputVoltageV" data-available={measuredVoltageV != null && Number.isFinite(measuredVoltageV)}><NumericReadout value={formatNumber(measuredVoltageV, "", 2)} /></span> V</span>
-                <span className={shutdownUnconfirmed ? "manual-power-measurement--unconfirmed" : undefined}>输出电流： <span data-measurement="outputCurrentA" data-available={measuredCurrentA != null && Number.isFinite(measuredCurrentA)}><NumericReadout value={config.powerSupplyKind === "ch341" ? formatNumber(measuredCurrentA, "", 2) : formatFixedNumber(measuredCurrentA, shutdownUnconfirmed ? 3 : config.powerSupplyKind === "cotek" ? 2 : 1)} /></span> A</span>
+                <span>输出电压： <span data-measurement="outputVoltageV" data-available={measuredVoltageV != null && Number.isFinite(measuredVoltageV)}><NumericReadout value={formatNumber(measuredVoltageV, "", azSupply ? 3 : 2)} /></span> V</span>
+                <span className={shutdownUnconfirmed ? "manual-power-measurement--unconfirmed" : undefined}>输出电流： <span data-measurement="outputCurrentA" data-available={measuredCurrentA != null && Number.isFinite(measuredCurrentA)}><NumericReadout value={config.powerSupplyKind === "ch341" ? formatNumber(measuredCurrentA, "", 2) : formatFixedNumber(measuredCurrentA, shutdownUnconfirmed || azSupply ? 3 : config.powerSupplyKind === "cotek" ? 2 : 1)} /></span> A</span>
               </div>
               </>}
             </div>

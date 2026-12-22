@@ -18,6 +18,7 @@ from combined_test.tdk_power_supply import (
     probe_tdk_serial_resource,
 )
 from combined_test.ru_power_supply import probe_ru_serial_resource
+from combined_test.az_power_supply import AzIdentity, probe_az_serial_resource
 from combined_test.cotek_power_supply import CotekIdentity, probe_cotek_serial_resource
 from combined_test.sorensen_xfr_power_supply import probe_xfr_serial_resource
 
@@ -272,12 +273,13 @@ class DeviceDiscoveryService:
 
     def _refresh_power_supply(self, station: StationRuntime) -> None:
         backend = self._backend
-        cotek_identities: dict[str, CotekIdentity] = {}
+        serials: dict[str, CotekIdentity | AzIdentity] = {}
+        az_errors: list[str] = []
 
         def discover(report: Callable[[str], None]) -> tuple[str, list[Any]]:
             if controller_kind in SERIAL_SUPPLY_KINDS:
-                label = SUPPLY_LABELS["xfr"] if controller_kind == "xfr" else controller_kind.upper()
-                interface = "RS485" if controller_kind == "cotek" else "RS232"
+                label = SUPPLY_LABELS[controller_kind] if controller_kind in {"xfr", "az"} else controller_kind.upper()
+                interface = "RS485" if controller_kind in {"cotek", "az"} else "RS232"
                 report(f"正在枚举 {label} {interface} 串口")
                 candidates = list_tdk_serial_resources()
                 confirmed_power_meter_resources = {
@@ -296,11 +298,19 @@ class DeviceDiscoveryService:
                 verified: list[str] = []
                 for index, resource in enumerate(remaining, start=1):
                     report(f"正在验证 {label} 串口 {index}/{len(remaining)}：{resource}")
-                    if controller_kind == "cotek":
-                        identity = probe_cotek_serial_resource(resource, address=cotek_address)
+                    if controller_kind in {"cotek", "az"}:
+                        if controller_kind == "az":
+                            try:
+                                identity = probe_az_serial_resource(resource, address=az_address, baud_rate=az_baud)
+                            except Exception as exc:
+                                reason = "无应答" if "VI_ERROR_TMO" in str(exc) else str(exc)
+                                az_errors.append(f"{resource} {reason}")
+                                continue
+                        else:
+                            identity = probe_cotek_serial_resource(resource, address=cotek_address)
                         matched = identity is not None
                         if identity is not None:
-                            cotek_identities[identity.resource] = identity
+                            serials[identity.resource] = identity
                     elif controller_kind == "xfr":
                         matched = probe_xfr_serial_resource(resource, baud_rate=xfr_baud)
                     elif controller_kind == "ru":
@@ -320,6 +330,7 @@ class DeviceDiscoveryService:
                 if (
                     station.power_supply_kind != kind
                     or kind == "ru" and (station.configuration["ruAddress"] != ru_address or station.configuration["ruBaudRate"] != ru_baud)
+                    or kind == "az" and (station.configuration["azAddress"] != az_address or station.configuration["azBaudRate"] != az_baud)
                     or kind == "cotek" and station.configuration["cotekAddress"] != cotek_address
                     or kind == "tdk" and station.configuration["tdkBaudRate"] != tdk_baud
                     or kind == "xfr" and station.configuration["xfrBaudRate"] != xfr_baud
@@ -327,9 +338,14 @@ class DeviceDiscoveryService:
                     backend.power_supply_detection_detail = ""
                     return
                 if kind in SERIAL_SUPPLY_KINDS:
-                    label = SUPPLY_LABELS["xfr"] if kind == "xfr" else kind.upper()
+                    label = SUPPLY_LABELS[kind] if kind in {"xfr", "az"} else kind.upper()
                     backend.power_supply_resources = [str(resource) for resource in devices]
                     backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 {label} 串口"
+                    if kind == "az" and not devices:
+                        backend.power_supply_detection_detail += (
+                            f"（{az_baud} baud，地址 {az_address:X}，地址 0 不应答）"
+                            + ("，".join(az_errors) if az_errors else "无可用串口")
+                        )
                     if kind == "tdk" and not devices:
                         backend.power_supply_detection_detail += (
                             f"（{tdk_baud} baud，地址 {TDK_DEFAULT_ADDRESS}）"
@@ -340,11 +356,11 @@ class DeviceDiscoveryService:
                     backend.ch341_scan_error = ""
                     backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 CH341 设备"
                 if kind == "cotek":
-                    station.cotek_identities = cotek_identities
+                    station.cotek_identities = {r: i for r, i in serials.items() if isinstance(i, CotekIdentity)}
                 resources = [d.location_path for d in devices] if kind == "ch341" else devices
                 aliases = backend.aliases
                 match = aliases.install(kind, [
-                    Identity.supply(kind, resource, station.configuration, locations, cotek_identities)
+                    Identity.supply(kind, resource, station.configuration, locations, serials)
                     for resource in resources
                 ])
                 field = resource_field(kind)
@@ -373,7 +389,7 @@ class DeviceDiscoveryService:
                             backend.power_supply_detection_detail = "保存失败，请重新识别"
                             backend.notify("error", f"{kind.upper()} 串口保存失败", str(exc))
                             return
-            if kind in {"tdk", "cotek", "ch341"}:
+            if kind in {"tdk", "cotek", "az", "ch341"}:
                 backend.notify("info" if devices or kind == "ch341" else "warning", f"{kind.upper()} 识别", backend.power_supply_detection_detail)
 
         def on_status(message: str) -> None:
@@ -412,6 +428,8 @@ class DeviceDiscoveryService:
                 return
             tdk_baud = station.configuration["tdkBaudRate"]
             original_resource = station.configuration[resource_field(controller_kind)]
+            az_baud = station.configuration["azBaudRate"]
+            az_address = station.configuration["azAddress"]
             ru_baud = station.configuration["ruBaudRate"]
             ru_address = station.configuration["ruAddress"]
             xfr_baud = station.configuration["xfrBaudRate"]

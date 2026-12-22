@@ -155,7 +155,7 @@ export interface AppConfiguration {
   station: string
   testTemperatureC: string
   outputDir: string
-  powerSupplyKind: "ch341" | "tdk" | "ru" | "xfr" | "cotek"
+  powerSupplyKind: "ch341" | "tdk" | "ru" | "xfr" | "cotek" | "az"
   ch341SelectedLocationPath: string
   ch341PortBindings: Ch341PortBinding[]
   ruResource: string
@@ -165,6 +165,10 @@ export interface AppConfiguration {
   xfrResource: string
   xfrBaudRate: number
   xfrVoltageV: number
+  azResource: string
+  azAddress: number
+  azBaudRate: number
+  azVoltageV: number
   cotekResource: string
   cotekAddress: number
   cotekVoltageV: number
