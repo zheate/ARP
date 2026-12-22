@@ -42,12 +42,103 @@ class LaserPointInstrument:
         if self.failure:
             raise self.failure
         return {
-            "*SERNU": f"#S{self.serial};", "*X1D": "#0;",
+            "*SERNU": f"#S{self.serial};", "*FHV": "#HB3FUb01;", "*X1D": "#0;",
             "*OUTPM": f"#{self.power};", "*FSWX1 0": "#3000_W;",
         }[command]
 
     def close(self):
         self.closed = True
+
+
+class BufferedLaserPointInstrument(LaserPointInstrument):
+    """Keep unread frames across commands, as a VISA serial port does."""
+
+    def __init__(self, responses, pending=()):
+        super().__init__()
+        self.responses = responses
+        self.pending = list(pending)
+
+    @property
+    def bytes_in_buffer(self):
+        return sum(map(len, self.pending))
+
+    def flush(self, mask):
+        self.pending.clear()
+
+    def query(self, command):
+        self.pending.append(super().query(command))
+        return self.read()
+
+    def write(self, command):
+        self.writes.append(command)
+        reply = self.responses[command].pop(0) if command in self.responses else "#ok;"
+        if reply:
+            self.pending.append(reply)
+
+    def read(self):
+        return self.pending.pop(0)
+
+
+class LaserPointSetupTests(unittest.TestCase):
+    def acquire_once(self, instrument):
+        reader = PowerMeterReaderThread(PowerMeterSettings(
+            resource="ASRL8::INSTR", wavelength_nm=974, software_gain=1,
+            interval_ms=0, stable_window_s=5, stability_limit_percent=0.2,
+            driver_kind="laserpoint", serial_number="222483",
+        ))
+        failures, readings = [], []
+        reader.failed.connect(failures.append)
+        reader.reading.connect(lambda reading: (readings.append(reading.raw_power_w), reader.stop()))
+        with (
+            patch.object(power_meter_mvp, "acquire_visa_resource_manager") as visa,
+            patch.object(power_meter_mvp, "release_visa_resource_manager"),
+        ):
+            visa.return_value.open_resource.return_value = instrument
+            reader.run()
+        self.assertTrue(instrument.closed)
+        return failures, readings
+
+    def test_setup_retries_only_the_rejected_command_before_first_sample(self):
+        commands = ["*POWER", "*SETX1 3", "*SETLAM00974"]
+        for index, command in enumerate(commands):
+            with self.subTest(command=command):
+                ack = "#LAMBDA00974;" if index == 2 else "#ok;"
+                instrument = BufferedLaserPointInstrument({command: ["??", ack]})
+                self.assertEqual(self.acquire_once(instrument), ([], [0.25]))
+                self.assertEqual(instrument.writes, commands[:index] + [command] + commands[index:])
+                self.assertEqual(instrument.pending, [])
+
+    def test_stale_frames_cannot_supply_identity_or_shift_setup_replies(self):
+        for pending in (["??;", "??;"], ["#S999999;"]):
+            with self.subTest(pending=pending):
+                instrument = BufferedLaserPointInstrument({}, pending)
+                self.assertEqual(self.acquire_once(instrument), ([], [0.25]))
+                self.assertEqual(instrument.queries.count("*SERNU"), 1)
+                self.assertEqual(instrument.writes.count("*POWER"), 1)
+
+    def test_failed_power_mode_confirmation_never_starts_sampling(self):
+        for replies in (["??;", "#??;"], ["??", None], ["??", "#S222483;"], ["#NA;"]):
+            with self.subTest(replies=replies):
+                instrument = BufferedLaserPointInstrument({"*POWER": replies.copy()})
+                failures, readings = self.acquire_once(instrument)
+                self.assertEqual(readings, [])
+                self.assertEqual(len(failures), 1)
+                self.assertIn("*POWER", failures[0])
+                self.assertEqual(instrument.writes, ["*POWER"] * len(replies))
+                self.assertNotIn("*OUTPM", instrument.queries)
+
+    def test_acknowledging_meter_must_confirm_later_settings(self):
+        for responses in ({"*SETX1 3": [None]}, {"*SETLAM00974": ["#LAMBDA00976;"]}):
+            with self.subTest(responses=responses):
+                failures, readings = self.acquire_once(BufferedLaserPointInstrument(responses))
+                self.assertEqual(readings, [])
+                self.assertIn(next(iter(responses)), failures[0])
+
+    def test_write_only_controller_still_works_without_duplicate_commands(self):
+        commands = ["*POWER", "*SETX1 3", "*SETLAM00974"]
+        instrument = BufferedLaserPointInstrument({command: [None] for command in commands})
+        self.assertEqual(self.acquire_once(instrument), ([], [0.25]))
+        self.assertEqual(instrument.writes, commands)
 
 
 class LaserPointRelativeZeroTests(unittest.TestCase):
@@ -86,6 +177,17 @@ class LaserPointRelativeZeroTests(unittest.TestCase):
         self.assertFalse(self.state()["enabled"])
         self.assertEqual(self.state()["offsetW"], 0.0)
         self.acquire.assert_not_called()
+
+    def test_zero_retries_power_mode_and_keeps_baseline_on_persistent_error(self):
+        instrument = BufferedLaserPointInstrument({"*POWER": ["??;", "#ok;", "??;", "??;"]})
+        self.acquire.return_value.open_resource.return_value = instrument
+        self.toggle(True)
+        self.assertEqual(self.state()["offsetW"], 0.25)
+        instrument.power = 2.0
+        with self.assertRaisesRegex(RuntimeError, r"\*POWER"):
+            self.toggle(True)
+        self.assertEqual(self.state()["offsetW"], 0.25)
+        self.assertEqual(instrument.queries.count("*OUTPM"), 1)
 
     def test_repeated_zero_replaces_baseline_with_new_unadjusted_reading(self):
         self.toggle(True)

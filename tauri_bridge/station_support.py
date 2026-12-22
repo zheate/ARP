@@ -90,11 +90,11 @@ class AutomaticPointQualityError(RuntimeError):
         self.hold_current = bool(hold_current)
 
 
-SERIAL_SUPPLY_KINDS = frozenset({"tdk", "ru", "xfr", "cotek"})
+SERIAL_SUPPLY_KINDS = frozenset({"tdk", "ru", "xfr", "cotek", "az"})
 VERIFIED_SHUTDOWN_SUPPLY_KINDS = SERIAL_SUPPLY_KINDS | {"ch341"}
 SUPPLY_LABELS = {
     "ch341": "CH341 I²C", "tdk": "TDK RS232", "ru": "VARIED RU RS232",
-    "xfr": "Sorensen XFR 150-18", "cotek": "COTEK AEK-3000-200",
+    "xfr": "Sorensen XFR 150-18", "cotek": "COTEK AEK-3000-200", "az": "格平 AZ3000-250",
 }
 
 DEFAULT_CONFIGURATION: dict[str, Any] = {
@@ -116,6 +116,10 @@ DEFAULT_CONFIGURATION: dict[str, Any] = {
     "xfrResource": "",
     "xfrBaudRate": 9600,
     "xfrVoltageV": 0.0,
+    "azResource": "",
+    "azAddress": 1,
+    "azBaudRate": 9600,
+    "azVoltageV": 0.0,
     "cotekResource": "",
     "cotekAddress": 1,
     "cotekVoltageV": 0.0,

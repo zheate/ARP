@@ -55,6 +55,7 @@ from combined_test.tdk_power_supply import (
     compensate_tdk_output_voltage,
 )
 from combined_test.ru_power_supply import RU_BAUD_RATES, RuPowerSupply
+from combined_test.az_power_supply import AZ_BAUD_RATES, AZ_MAX_CURRENT_A, AZ_MAX_VOLTAGE_V, AzPowerSupply
 from combined_test.cotek_power_supply import COTEK_MAX_CURRENT_A, COTEK_MAX_VOLTAGE_V, CotekIdentity, CotekPowerSupply
 from combined_test.sorensen_xfr_power_supply import (
     XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V, SorensenXfrPowerSupply,
@@ -559,7 +560,7 @@ class StationRuntime(StationAutomaticMixin):
                     "serialNumber": self.power_supply_controller.serial_number,
                     "address": self.power_supply_controller.address,
                     "voltageV": self.power_supply_controller.applied_voltage_v,
-                } if isinstance(self.power_supply_controller, CotekPowerSupply) else None),
+                } if isinstance(self.power_supply_controller, (CotekPowerSupply, AzPowerSupply)) else None),
             ),
             DeviceSnapshot(
                 role="功率计",
@@ -630,6 +631,7 @@ class StationRuntime(StationAutomaticMixin):
                     "tdk": ("tdkResource", "tdkBaudRate"),
                     "ru": ("ruResource", "ruBaudRate", "ruAddress"),
                     "xfr": ("xfrResource", "xfrBaudRate"),
+                    "az": ("azResource", "azBaudRate", "azAddress"),
                     "cotek": ("cotekResource", "cotekAddress"),
                 }.get(kind, ())
                 if any(key in params and params[key] != candidate[key] for key in connection_keys):
@@ -714,11 +716,15 @@ class StationRuntime(StationAutomaticMixin):
                 )
                 if key == "xfrVoltageV":
                     maximum = XFR_MAX_VOLTAGE_V
+                elif key == "azVoltageV":
+                    maximum = AZ_MAX_VOLTAGE_V
                 elif key == "cotekVoltageV":
                     maximum = COTEK_MAX_VOLTAGE_V
                 elif key == "cotekAddress":
                     maximum = 7
                 value = finite_number(candidate[key], key, maximum=maximum)
+                if key == "rampDownStepA" and candidate["powerSupplyKind"] == "az":
+                    AzPowerSupply.validate_plan_current(value)
                 if key == "rampDownStepA" and candidate["powerSupplyKind"] == "cotek":
                     CotekPowerSupply.validate_current(value)
                 if key in positive and value <= 0:
@@ -747,6 +753,10 @@ class StationRuntime(StationAutomaticMixin):
         candidate["customCurrentPoints"] = cleaned_points
         if candidate["tdkBaudRate"] not in TDK_BAUD_RATES:
             raise ValueError("TDK 波特率不在支持范围内")
+        if candidate["azBaudRate"] not in AZ_BAUD_RATES:
+            raise ValueError("格平波特率不在手册支持范围内")
+        if not 1 <= candidate["azAddress"] <= 15:
+            raise ValueError("格平地址必须为 1–15，禁止广播地址 0")
         if candidate["ruBaudRate"] not in RU_BAUD_RATES:
             raise ValueError("RU 波特率不在手册支持范围内")
         if not 1 <= candidate["ruAddress"] <= 255:
@@ -764,12 +774,16 @@ class StationRuntime(StationAutomaticMixin):
             binding = self.backend.aliases.check(kind, self.configuration)
             if kind in SERIAL_SUPPLY_KINDS:
                 # Changing baud rate can clear the displayed scan kind mid-probe.
-                if kind in {"tdk", "cotek"} and self.backend.power_supply_detect_thread is not None:
+                if kind in {"tdk", "cotek", "az"} and self.backend.power_supply_detect_thread is not None:
                     raise RuntimeError(f"电源正在识别，请等待识别完成后再连接 {kind.upper()}")
                 resource = str(self.configuration[f"{kind}Resource"]).strip()
                 if not resource:
                     raise ValueError("请选择电源串口资源")
-                if kind == "cotek":
+                if kind == "az":
+                    supply = AzPowerSupply(resource, self.configuration["azBaudRate"], self.configuration["azAddress"],
+                                           check_enable=self.command_safety.check)
+                    binding = binding or self.backend.aliases.selected(kind)
+                elif kind == "cotek":
                     supply = CotekPowerSupply(resource, self.configuration["cotekAddress"],
                                               check_enable=self.command_safety.check,
                                               identity=self.cotek_identities.pop(resource, None))
@@ -782,14 +796,14 @@ class StationRuntime(StationAutomaticMixin):
                 connected, detail = supply.connect_device(0)
                 if not connected:
                     raise RuntimeError(str(detail))
-                if kind == "cotek" and binding and supply.serial_number.strip().upper() != binding.serial:
+                if kind in {"az", "cotek"} and binding and supply.serial_number.strip().upper() != binding.serial:
                     supply.disconnect_device()
-                    raise RuntimeError("COTEK 序列号与绑定设备不符，请重新识别电源")
+                    raise RuntimeError(f"{kind.upper()} 序列号与绑定设备不符，请重新识别电源")
                 self.power_supply_controller = supply
                 self.power_supply_identity_error = ""
                 try:
                     measured_current_a = float(supply.read_output_current())
-                    self.active_current_a = 0.0 if kind in {"xfr", "cotek"} else measured_current_a
+                    self.active_current_a = 0.0 if kind in {"xfr", "cotek", "az"} else measured_current_a
                     self.latest_power_supply_output_current_a = measured_current_a
                 except Exception:
                     supply.disconnect_device()
@@ -799,13 +813,13 @@ class StationRuntime(StationAutomaticMixin):
                 # Only restore the verification after all live reads succeeded.
                 if kind == "cotek":
                     self.cotek_identities[resource] = supply.identity
-                if kind == "cotek" and supply.output_enabled:
+                if kind in {"cotek", "az"} and supply.output_enabled:
                     # Do not adopt a setpoint from before the current session.
                     self._record_shutdown_result(
                         confirmed=False, measured_current_a=measured_current_a, output_off_confirmed=False,
-                        reason="连接时 COTEK 输出已开启，请先关闭输出",
+                        reason=f"连接时 {kind.upper()} 输出已开启，请先关闭输出",
                     )
-                self.notify("info", "电源连接", detail if kind == "cotek" else f"{kind.upper()} 电源已连接：{resource}")
+                self.notify("info", "电源连接", detail if kind in {"cotek", "az"} else f"{kind.upper()} 电源已连接：{resource}")
                 return
 
             # CH341 connection
@@ -877,6 +891,8 @@ class StationRuntime(StationAutomaticMixin):
     def _maximum_current_a(self) -> float | None:
         if self.power_supply_kind == "ch341":
             return 20.0
+        if self.power_supply_kind == "az":
+            return AZ_MAX_CURRENT_A
         if self.power_supply_kind == "cotek":
             return COTEK_MAX_CURRENT_A
         if self.power_supply_kind == "ru":
@@ -975,8 +991,8 @@ class StationRuntime(StationAutomaticMixin):
                     if self.power_supply_kind == "ch341" and current_a > 20.0:
                         raise ValueError("CH341 最大电流不能超过 20 A")
                     supply = self._require_power_supply()
-                    if self.power_supply_kind == "cotek" and current_a > 0 and supply.output_enabled:
-                        supply.controller.require_voltage(self.configuration["cotekVoltageV"])
+                    if self.power_supply_kind in {"cotek", "az"} and current_a > 0 and supply.output_enabled:
+                        supply.controller.require_voltage(self.configuration[f"{self.power_supply_kind}VoltageV"])
                     if self.power_supply_kind == "ch341" and current_a > 0 and not supply.output_enabled:
                         raise ValueError("请先开启 LPOWER 模块输出")
                     with self._supply_io_lock:
@@ -993,7 +1009,7 @@ class StationRuntime(StationAutomaticMixin):
                             except ValueError:
                                 raise
                             except Exception as exc:
-                                if self.power_supply_kind in {"xfr", "cotek"}:
+                                if self.power_supply_kind in {"xfr", "cotek", "az"}:
                                     self._record_shutdown_result(confirmed=False, measured_current_a=None,
                                                                  output_off_confirmed=False, reason=str(exc))
                                 raise
@@ -1046,7 +1062,7 @@ class StationRuntime(StationAutomaticMixin):
                 except ValueError:
                     raise
                 except Exception as exc:
-                    if self.power_supply_kind in {"xfr", "cotek"}:
+                    if self.power_supply_kind in {"xfr", "cotek", "az"}:
                         self._record_shutdown_result(confirmed=False, measured_current_a=None,
                                                      output_off_confirmed=False, reason=str(exc))
                     raise
@@ -1188,10 +1204,10 @@ class StationRuntime(StationAutomaticMixin):
                 if enabled:
                     self.command_safety.check()
                     self._require_output_safety()
-                    if self.power_supply_kind == "cotek":
+                    if self.power_supply_kind in {"cotek", "az"}:
                         if supply.output_enabled is not False:
-                            raise ValueError("请先确认 COTEK 输出已关闭")
-                        supply.controller.require_voltage(self.configuration["cotekVoltageV"])
+                            raise ValueError(f"请先确认 {self.power_supply_kind.upper()} 输出已关闭")
+                        supply.controller.require_voltage(self.configuration[f"{self.power_supply_kind}VoltageV"])
                     self._invalidate_manual_power_capture("开启输出前归零，未完成的测试点已取消")
                     self._prepare_zero_output(supply)
                     self.command_safety.check()

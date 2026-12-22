@@ -50,9 +50,9 @@ class Identity:
         return cls(option.driver_kind, option.resource, serial, port)
 
     @classmethod
-    def supply(cls, kind: str, resource: str, config: dict, locations: dict, cotek: dict) -> Identity:
-        if kind == "cotek":
-            return cls(kind, resource, cotek[resource].serial_number.strip().upper())
+    def supply(cls, kind: str, resource: str, config: dict, locations: dict, serials: dict) -> Identity:
+        if kind in {"cotek", "az"}:
+            return cls(kind, resource, serials[resource].serial_number.strip().upper())
         if kind == "ch341":
             return cls(kind, resource, port=resource)
         return cls(kind, resource, port=locations.get(resource, ""),

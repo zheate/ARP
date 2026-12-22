@@ -24,6 +24,7 @@ export function mergeDiscoveredDevices(current: AppConfiguration, previous: AppC
   const matchingParameters = kind === "ch341"
     || (kind === "tdk" && current.tdkBaudRate === saved.tdkBaudRate)
     || (kind === "ru" && current.ruAddress === saved.ruAddress && current.ruBaudRate === saved.ruBaudRate)
+    || (kind === "az" && current.azAddress === saved.azAddress && current.azBaudRate === saved.azBaudRate)
     || (kind === "cotek" && current.cotekAddress === saved.cotekAddress)
     || (kind === "xfr" && current.xfrBaudRate === saved.xfrBaudRate)
   if (current.powerSupplyKind === kind && matchingParameters

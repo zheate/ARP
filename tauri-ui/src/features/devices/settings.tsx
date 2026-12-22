@@ -16,7 +16,7 @@ import { BUILTIN_TEST_SCRIPT_OPTIONS, UpdateConfig, applyTestScript } from "@/fe
 import { NumberField, NumberInput, RunCommand, StatusDot, formatDuration, formatMeasurementAge, formatNumber, formatTrimmedNumber } from "@/features/shared/controls"
 import { type AppConfiguration, type BackendSnapshot, type DeviceSnapshot, type PowerMeterCoefficientLibrary, type PowerMeterCoefficientRevision } from "@/lib/backend"
 import { powerMeterCoefficientLibraryForResource, powerMeterIdentityForResource, powerMeterResourceValue } from "@/lib/power-meter-resource"
-import { COTEK_MAX_CURRENT_A, COTEK_MAX_VOLTAGE_V, serialPowerSupplies, serialPowerSupply, TDK_BAUD_RATES, XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
+import { AZ_BAUD_RATES, AZ_MAX_CURRENT_A, AZ_MAX_VOLTAGE_V, COTEK_MAX_CURRENT_A, COTEK_MAX_VOLTAGE_V, serialPowerSupplies, serialPowerSupply, TDK_BAUD_RATES, XFR_BAUD_RATES, XFR_MAX_VOLTAGE_V } from "@/lib/power-supply"
 import { ChevronRight, Gauge, Play, Plus, Power, Radio, RotateCcw, Save, Settings, SlidersHorizontal, Square, Trash2, X, type LucideIcon } from "lucide-react"
 import { Tooltip } from "radix-ui"
 import { memo, useEffect, useId, useRef, useState } from "react"
@@ -342,13 +342,14 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
   const psu = snapshot?.devices.powerSupply
   const resources = psu?.resources ?? []
   const serialSupply = serialPowerSupply(config.powerSupplyKind)
+  const azSupply = config.powerSupplyKind === "az"
   const cotekSupply = config.powerSupplyKind === "cotek"
   const ruSupply = config.powerSupplyKind === "ru"
   const xfrSupply = config.powerSupplyKind === "xfr"
   const shutdownUnconfirmed = (!serialSupply || serialSupply.confirmedShutdown) && snapshot?.safety.shutdown.requested === true
     && !snapshot.safety.shutdown.confirmed
   const outputNeedsClosing = Boolean(psu?.outputEnabled || shutdownUnconfirmed)
-  const serialLabel = cotekSupply ? "COTEK" : xfrSupply ? "XFR 150-18" : serialSupply?.model
+  const serialLabel = azSupply ? "格平" : cotekSupply ? "COTEK" : xfrSupply ? "XFR 150-18" : serialSupply?.model
   const resourceKey = serialSupply?.resourceKey ?? "tdkResource"
   const voltageKey = serialSupply?.voltageKey ?? "tdkVoltageV"
   const selectedResource = config[resourceKey].trim()
@@ -359,7 +360,7 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
       <section className="power-settings-section">
         <div className="power-settings-section-heading">
           <p className="power-settings-section-title">{mode === "manual" ? "硬件配置与读取" : "手动控制"}</p>
-          <p className="power-settings-section-description">{cotekSupply ? "额定 200 V / 15 A · 连接后先设置电压，再开启输出" : mode === "manual" ? "选择控制器与硬件资源，并执行状态读取" : "连接设备并执行输出控制与状态读取"}</p>
+          <p className="power-settings-section-description">{azSupply ? "额定 250 V / 12 A · 先设置电压，再开启输出" : cotekSupply ? "额定 200 V / 15 A · 连接后先设置电压，再开启输出" : mode === "manual" ? "选择控制器与硬件资源，并执行状态读取" : "连接设备并执行输出控制与状态读取"}</p>
         </div>
         <div className="power-settings-fields">
           <Field label="控制器"><NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={config.powerSupplyKind} onChange={(v) => updatePowerSupplyKind(config, update, v as AppConfiguration["powerSupplyKind"])}>
@@ -375,7 +376,7 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
               </NativeSelect></Field>
             </ControlGrid>
           )}
-          {serialSupply ? <Field label={`${serialLabel} 串口`}>
+          {serialSupply ? <Field label={azSupply ? "格平串口" : `${serialLabel} 串口`}>
             <DeviceResourceRow key={supplyIdentity?.key ?? config.powerSupplyKind + selectedResource} device="powerSupply" row={supplyIdentity}
               missing={psu?.missingAlias} disabled={!active || pending || Boolean(psu?.detecting || psu?.connected)} run={run}>
               <NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={selectedResource} onChange={(value) => update(resourceKey, value)}>
@@ -396,6 +397,16 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
               update={update}
               onRefresh={() => run("device.refresh", { device: "powerSupply" }, true)}
             />
+          )}
+          {azSupply && (
+            <ControlGrid className="power-settings-value-grid">
+              <Field label="波特率"><NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={String(config.azBaudRate)} onChange={(value) => update("azBaudRate", Number(value))}>
+                {AZ_BAUD_RATES.map((baud) => <option key={baud} value={baud}>{baud}</option>)}
+              </NativeSelect></Field>
+              <Field label="电源地址"><NativeSelect disabled={!active || pending || psu?.detecting || psu?.connected} value={String(config.azAddress)} onChange={(value) => update("azAddress", Number(value))}>
+                {Array.from({ length: 15 }, (_, i) => i + 1).map((address) => <option key={address} value={address}>{address.toString(16).toUpperCase()}</option>)}
+              </NativeSelect></Field>
+            </ControlGrid>
           )}
           {cotekSupply && (
             <ControlGrid className="power-settings-value-grid">
@@ -435,17 +446,17 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
             <>
               {serialSupply ? <>
                 <ControlGrid className="power-settings-action-grid">
-                  <Button className={psu?.connected ? "power-settings-disconnect" : undefined} aria-disabled={psu?.detecting || undefined} disabled={!active || pending} onClick={() => void run(psu?.connected ? "powerSupply.disconnect" : "powerSupply.connect", {}, true)} variant={psu?.connected ? "destructive" : "default"}><span className="device-settings-button__label">{psu?.connected ? "安全断开" : `连接 ${serialLabel}`}</span></Button>
-                  <Button className={psu?.outputEnabled ? "btn-power-active" : ""} disabled={!active || pending || !psu?.connected} onClick={() => void run("powerSupply.setOutput", { enabled: !outputNeedsClosing }, cotekSupply && !outputNeedsClosing)} variant={outputNeedsClosing ? "destructive" : "default"}>{psu?.outputEnabled && <span className="size-2 rounded-full bg-white animate-pulse shrink-0 mr-1.5 inline-block" />}<span className="device-settings-button__label">{outputNeedsClosing ? "关闭输出" : "开启输出"}</span></Button>
+                  <Button className={psu?.connected ? "power-settings-disconnect" : undefined} aria-disabled={psu?.detecting || undefined} disabled={!active || pending} onClick={() => void run(psu?.connected ? "powerSupply.disconnect" : "powerSupply.connect", {}, true)} variant={psu?.connected ? "destructive" : "default"}><span className="device-settings-button__label">{psu?.connected ? "安全断开" : azSupply ? "连接格平" : `连接 ${serialLabel}`}</span></Button>
+                  <Button className={psu?.outputEnabled ? "btn-power-active" : ""} disabled={!active || pending || !psu?.connected} onClick={() => void run("powerSupply.setOutput", { enabled: !outputNeedsClosing }, (cotekSupply || azSupply) && !outputNeedsClosing)} variant={outputNeedsClosing ? "destructive" : "default"}>{psu?.outputEnabled && <span className="size-2 rounded-full bg-white animate-pulse shrink-0 mr-1.5 inline-block" />}<span className="device-settings-button__label">{outputNeedsClosing ? "关闭输出" : "开启输出"}</span></Button>
                 </ControlGrid>
                 <ControlGrid className="power-settings-value-grid">
                   <ParameterControl>
-                    <NumberField label="输出电压 (V)" value={config[voltageKey]} onChange={(v) => update(voltageKey, v)} max={cotekSupply ? COTEK_MAX_VOLTAGE_V : xfrSupply ? XFR_MAX_VOLTAGE_V : undefined} step="0.1" />
-                    <Button disabled={!active || pending || !psu?.connected || shutdownUnconfirmed} onClick={() => void run("powerSupply.setVoltage", { voltageV: config[voltageKey] }, true)} variant="outline"><span className="device-settings-button__label">设置电压</span></Button>
+                    <NumberField label="输出电压 (V)" value={config[voltageKey]} onChange={(v) => update(voltageKey, v)} max={azSupply ? AZ_MAX_VOLTAGE_V : cotekSupply ? COTEK_MAX_VOLTAGE_V : xfrSupply ? XFR_MAX_VOLTAGE_V : undefined} step="0.1" />
+                    <Button disabled={!active || pending || !psu?.connected || shutdownUnconfirmed || (azSupply && !!psu.outputEnabled)} onClick={() => void run("powerSupply.setVoltage", { voltageV: config[voltageKey] }, true)} variant="outline"><span className="device-settings-button__label">设置电压</span></Button>
                   </ParameterControl>
                   <ParameterControl>
                     <NumberField label="设定电流 (A)" value={config.setCurrentA} onChange={(v) => update("setCurrentA", v)} max={currentInputMaximum(config, snapshot)} step="0.1" />
-                    <Button disabled={!active || pending || !psu?.connected || (cotekSupply && !psu.outputEnabled) || (shutdownUnconfirmed && config.setCurrentA > 0)} onClick={() => void run("powerSupply.setCurrent", { currentA: config.setCurrentA }, true)} variant="outline"><span className="device-settings-button__label">设置电流</span></Button>
+                    <Button disabled={!active || pending || !psu?.connected || ((cotekSupply || azSupply) && !psu.outputEnabled) || (shutdownUnconfirmed && config.setCurrentA > 0)} onClick={() => void run("powerSupply.setCurrent", { currentA: config.setCurrentA }, true)} variant="outline"><span className="device-settings-button__label">设置电流</span></Button>
                   </ParameterControl>
                 </ControlGrid>
               </> : <>
@@ -1386,6 +1397,7 @@ export function currentInputMaximum(config: AppConfiguration, snapshot: BackendS
   const connectedKind = snapshot?.devices.powerSupply.connected
     ? snapshot.configuration?.powerSupplyKind ?? config.powerSupplyKind
     : config.powerSupplyKind
+  if (connectedKind === "az") return AZ_MAX_CURRENT_A
   if (connectedKind === "cotek") return COTEK_MAX_CURRENT_A
   if (connectedKind === "ch341") return I2C_CURRENT_LIMIT_A
   return connectedKind === "ru" && snapshot?.configuration?.powerSupplyKind === "ru"
@@ -1395,7 +1407,7 @@ export function currentInputMaximum(config: AppConfiguration, snapshot: BackendS
 export function updatePowerSupplyKind(config: AppConfiguration, update: UpdateConfig, kind: AppConfiguration["powerSupplyKind"]) {
   if (config.selectedScriptId === "aging" && kind !== "ch341") return
   update("powerSupplyKind", kind)
-  if (kind === "cotek") update("setCurrentA", 0)
+  if (kind === "cotek" || kind === "az") update("setCurrentA", 0)
   if (kind !== "ch341") return
   update("setCurrentA", Math.min(config.setCurrentA, I2C_CURRENT_LIMIT_A))
   update("initialCurrentA", Math.min(config.initialCurrentA, I2C_CURRENT_LIMIT_A))
