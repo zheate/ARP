@@ -1,0 +1,811 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>Power Test · 激光器测试工作台</title>
+<style>
+:root {
+  color-scheme:dark; --bg:#0f1112; --side:#17191a; --panel:#181a1b; --inset:#1d1f20;
+  --line:#303437; --strong:#474b4e; --text:#f1f2f3; --secondary:#c2c4c6; --muted:#9ba0a4;
+  --accent:#ff7a1a; --accent-ink:#ff9546; --on-accent:#201205; --cyan:#63d5c7;
+  --green:#78c99b; --red:#ff9696; --stop:#c73636; --grid:#323638;
+  --orange-wash:color-mix(in srgb,var(--accent) 10%,var(--panel));
+  --red-wash:color-mix(in srgb,var(--red) 8%,var(--panel));
+  --side-width:clamp(156px,12vw,184px); --gap:12px;
+  --sans:"MiSans","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;
+  --digits:"DIN 2014","DIN Alternate","Bahnschrift","Arial",sans-serif;
+  --mono:ui-monospace,"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+}
+:root[data-theme="light"] {
+  color-scheme:light; --bg:#f4f6f8; --side:#fff; --panel:#fff; --inset:#f7f8fa;
+  --line:#dfe3e8; --strong:#c5cbd3; --text:#20242a; --secondary:#4f5863; --muted:#626d77;
+  --accent:#ea580c; --accent-ink:#b94408; --on-accent:#181008; --cyan:#0a827c;
+  --green:#237448; --red:#ad3036; --stop:#c42f35; --grid:#dfe4e7;
+}
+* {box-sizing:border-box}
+html,body {margin:0;height:100%;overflow:hidden}
+body {background:var(--bg);color:var(--text);font:14px/1.4 var(--sans);font-variant-numeric:tabular-nums}
+button,input,select {font:inherit;color:inherit}
+button {cursor:pointer}
+button:disabled,input:disabled,select:disabled {cursor:default;opacity:.55}
+button:focus-visible,input:focus-visible,select:focus-visible,[tabindex]:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+button {border:0;background:transparent}
+[hidden] {display:none!important}
+h1,h2,h3,p,dl,dd {margin:0}
+h1 {font-size:25px;line-height:1.15;font-weight:620;letter-spacing:-.04em}
+h2 {font-size:15px;font-weight:600;line-height:1.3}
+h3 {font-size:13px;font-weight:600}
+svg.i {width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.65;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.btn,.icon-btn,.seg button,.nav-btn {display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;transition:background-color .15s,color .15s,border-color .15s}
+.btn {min-height:31px;padding:4px 11px;border:1px solid var(--strong);border-radius:6px;color:var(--secondary);font-size:12px;font-weight:520}
+.btn .i {width:15px;height:15px}
+.btn:hover,.icon-btn:hover,.seg button:hover,.nav-btn:hover,.device-open:hover {background:var(--inset);color:var(--text)}
+.btn.primary {background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:650}
+.btn.primary:hover,.btn.emergency:hover {filter:brightness(1.06)}
+.btn.emergency {background:var(--stop);border-color:var(--stop);color:white;min-width:76px;font-weight:650}
+.btn.danger-lite {background:var(--red-wash);border-color:color-mix(in srgb,var(--red) 34%,var(--line));color:var(--red)}
+.btn.positive {color:var(--green);border-color:color-mix(in srgb,var(--green) 42%,var(--line))}
+.icon-btn {width:28px;height:28px;border-radius:5px;color:var(--muted);padding:0}
+.icon-btn .i {width:15px;height:15px}
+.num {font-family:var(--digits);font-variant-numeric:tabular-nums lining-nums}
+.mono {font-family:var(--mono);font-variant-numeric:tabular-nums}
+.muted,.unit {color:var(--muted)}
+.dot {display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.good {color:var(--green)} .warm {color:var(--accent-ink)}
+.row {display:flex;align-items:center;gap:8px;min-width:0}
+.between {justify-content:space-between}
+.global {height:52px;position:fixed;inset:0 0 auto;z-index:5;background:var(--side);display:flex;align-items:center;justify-content:space-between;padding:0 20px;border-bottom:1px solid var(--line)}
+.brand {display:flex;align-items:center;gap:10px;font:650 20px/1 var(--digits);letter-spacing:-.6px}
+.brandmark {width:28px;height:28px;color:var(--accent)}
+.brand .dot {margin-left:1px}
+.preview {position:fixed;inset:52px 0 auto;height:40px;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:0 20px;border-bottom:1px solid var(--line);background:var(--inset);z-index:4;font-size:11px}
+.preview-label {display:flex;gap:8px;align-items:center;color:var(--secondary);font-size:12px}
+.preview-label .i {width:14px;height:14px;color:var(--accent-ink)}
+.preview-tools,.switch-group {display:flex;align-items:center;gap:8px}
+.preview-tools {gap:16px}
+.seg {display:inline-flex;border:1px solid var(--line);border-radius:6px;padding:2px;background:var(--bg);gap:2px}
+.seg button {font-size:11px;padding:2px 8px;border-radius:3px;color:var(--muted);min-height:20px;line-height:1.25}
+.seg button[aria-pressed="true"] {background:var(--panel);box-shadow:0 0 0 1px var(--strong);color:var(--text)}
+.seg .i {width:12px;height:12px}
+.preview .btn {min-height:25px;padding:2px 9px;font-size:11px}
+.shell {position:fixed;inset:92px 0 0;display:grid;grid-template-columns:var(--side-width) minmax(0,1fr)}
+aside {background:var(--side);border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0;padding:18px 10px 12px}
+.nav-group {display:grid;gap:3px;margin-bottom:20px}
+.group-name {font-size:11px;font-weight:550;color:var(--muted);margin:0 10px 8px}
+.nav-btn {justify-content:start;gap:11px;text-align:left;min-height:37px;padding:0 12px;border-radius:6px;color:var(--secondary);font-size:13px;position:relative}
+.nav-btn[aria-current="page"] {background:var(--orange-wash);color:var(--accent-ink);font-weight:600}
+.nav-btn[aria-current="page"]:before {content:"";position:absolute;left:0;top:10px;bottom:10px;width:3px;border-radius:3px;background:var(--accent)}
+.rail-foot {margin-top:auto;border-top:1px solid var(--line);padding:14px 9px 0}
+.rail-foot .i {color:var(--muted)}
+.rail-foot b {font-weight:550;font-size:12px}
+.rail-foot small {display:block;font:11px/1.6 var(--sans);color:var(--muted);margin-left:25px}
+main {min-width:0;min-height:0;padding:16px;display:flex;flex-direction:column;gap:var(--gap);overflow:auto}
+main.dashboard {overflow:hidden}
+.page-head {display:flex;align-items:center;justify-content:space-between;gap:12px;flex:0 0 34px;min-width:0}
+.page-head .row {gap:12px}
+.page-code {font:11px var(--mono);color:var(--muted);letter-spacing:.05em}
+.chip {display:inline-flex;align-items:center;gap:5px;white-space:nowrap;font-size:11px;font-weight:520;padding:2px 7px;border-radius:4px;background:var(--inset);color:var(--secondary)}
+.chip.good {color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--panel))}
+.chip.warm {color:var(--accent-ink);background:var(--orange-wash)}
+.panel,.strip,.device {background:var(--panel);border:1px solid var(--line);border-radius:9px;min-width:0}
+.strip {display:flex;align-items:center;flex:0 0 60px;padding:8px 14px;gap:0;min-width:0}
+.field-block,.fact {display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:2px;min-width:0;padding:0 clamp(10px,1.1vw,18px);border-left:1px solid var(--line)}
+.strip > :first-child {border:0;padding-left:0}
+.field-block {flex:0 1 auto}
+.field-block label,.field-block small,.fact small,.field > span,.sub,.chart-meta,.label {font-size:11px;color:var(--muted)}
+.field-block strong {font-weight:550;font-size:13px}
+.field-block input,.field-block select {font-size:13px;background:transparent;border:0;border-radius:3px;min-width:0;width:100%;padding:0;color:var(--text);height:21px}
+.field-block input:hover,.field-block select:hover {background:var(--inset)}
+.field-block input[readonly] {cursor:default}
+.field-block.sn {width:135px;flex-shrink:0}
+.sn input {font-family:var(--mono);font-weight:600;letter-spacing:.02em}
+.field-block.temp {width:116px}.field-block.station {width:100px}
+.field-block.path {flex:1 1 170px}.path input {font-size:12px;font-family:var(--mono)}
+.field-block.script {width:138px}
+select option {background:var(--panel);color:var(--text)}
+.script-tools {display:flex;align-items:center;gap:2px}
+.script-tools .icon-btn {border:1px solid var(--line)}
+.summary {gap:0}
+.summary .fact {flex:0 1 auto;white-space:nowrap;padding:0 clamp(12px,1.25vw,20px)}
+.fact b {font-weight:550;font-size:14px}
+.summary .summary-title {padding-left:0;gap:3px}
+.summary .summary-title b {font-size:15px}
+.summary .end-actions {margin-left:auto;display:flex;gap:6px}
+.devices {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gap);flex:0 0 auto}
+.device {display:flex;flex-direction:column;padding:12px 14px;gap:7px}
+.device-open {width:100%;padding:0;border-radius:4px;display:flex;align-items:center;gap:9px;text-align:left;min-width:0}
+.device-icon {width:32px;height:32px;display:grid;place-items:center;background:var(--inset);border:1px solid var(--line);border-radius:7px;color:var(--secondary);flex:none}
+.device-open .device-names {min-width:0;flex:1}
+.device-open strong {font-weight:600;font-size:14px;display:block}
+.device-open small {font:11px/1.4 var(--sans);color:var(--muted);display:block;white-space:nowrap}
+.device-open > .i {width:14px;height:14px;color:var(--muted)}
+.device-values {display:flex;align-items:center;justify-content:space-between;margin-top:1px;gap:8px}
+.device-value {font:550 23px/1.1 var(--digits);letter-spacing:-.025em}
+.device-value em,.readout em,.metric em {font:normal 12px var(--sans);color:var(--muted);letter-spacing:0}
+.device-actions {display:flex;align-items:center;gap:6px;margin-top:auto;padding-top:2px}
+.device-actions .btn {flex:1;min-height:27px;font-size:11px}
+.plots {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) clamp(165px,14vw,218px);gap:var(--gap);flex:0.94 1 0;min-height:0}
+.chart-panel,.control,.spectrum {display:flex;flex-direction:column;min-height:0;padding:12px 14px}
+.panel-head {display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;min-height:20px}
+.panel-head h2,.icon-title {display:flex;align-items:center;gap:8px}
+.panel-head h2 .i {color:var(--muted);width:16px;height:16px}
+.readout {font:550 24px/1.2 var(--digits);letter-spacing:-.025em;display:flex;align-items:baseline;gap:5px;margin-top:5px}
+.readout small {font:11px var(--mono);color:var(--muted);letter-spacing:0}
+.legend {display:flex;align-items:center;flex-wrap:wrap;gap:12px;color:var(--secondary);font-size:11px}
+.legend span {display:inline-flex;align-items:center;gap:5px}
+.swatch {width:13px;height:2px;background:var(--accent);display:inline-block}
+.swatch.cyan {background:var(--cyan)}.swatch.dash {background:none;border-top:2px dashed var(--cyan)}
+.chart {position:relative;flex:1 1 0;min-height:0;min-width:0}
+.chart svg.plot {width:100%;height:100%;display:block;position:absolute;inset:0;overflow:hidden}
+.plot text {font-family:var(--mono);font-size:10px;fill:var(--muted)}
+.plot .peak {font-weight:600;fill:var(--secondary)}
+.plot .main-peak {fill:var(--accent-ink)}
+.plot .axis-unit {font-family:var(--sans)}
+.chart-tip {display:none;position:absolute;z-index:1;pointer-events:none;padding:3px 6px;border:1px solid var(--strong);border-radius:4px;background:var(--panel);color:var(--text);font:10px var(--mono);white-space:nowrap}
+.control {gap:9px}
+.control .phase {font-size:14px;font-weight:550}
+.control .steps {display:flex;gap:3px}
+.steps i {height:4px;flex:1;border-radius:2px;background:var(--line)}
+.steps .done {background:var(--accent)}
+.ctrl-line {display:flex;align-items:center;justify-content:space-between;color:var(--muted);font-size:11px}
+.ctrl-line b {font-weight:550;color:var(--secondary);font-family:var(--mono)}
+.control .btn {margin-top:auto;width:100%}
+.spectrum {flex:1.18 1 0;min-height:0;gap:10px}
+.spectrum-body {flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) clamp(150px,13.5vw,210px);gap:16px}
+.spectrum .chart {height:100%}
+.metric-rail {display:flex;flex-direction:column;border-left:1px solid var(--line);padding-left:18px;min-height:0}
+.metric {display:flex;flex-direction:column;justify-content:center;flex:1;border-bottom:1px solid var(--line);min-height:0}
+.metric:last-child {border:0}
+.metric dt {color:var(--muted);font-size:11px}
+.metric dd {font:540 clamp(19px,2vw,30px)/1.13 var(--digits);letter-spacing:-.035em}
+.metric:first-child dd {color:var(--accent-ink)}
+.toast {position:fixed;z-index:7;right:16px;top:100px;display:flex;align-items:center;gap:9px;max-width:calc(100vw - 32px);padding:8px 10px 8px 12px;border:1px solid var(--strong);border-radius:7px;background:var(--panel);box-shadow:0 4px 16px #0002;font-size:12px;color:var(--secondary)}
+.toast > .i {color:var(--accent-ink);width:15px;height:15px}
+.toast .icon-btn {height:20px;width:20px}
+.content-split {display:grid;grid-template-columns:minmax(288px,.72fr) minmax(0,1.55fr);align-items:start;gap:var(--gap)}
+.form-panel,.table-panel,.preferences,.report-sheet {padding:18px}
+.section-head {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
+.form-row {display:grid;grid-template-columns:106px minmax(0,1fr);align-items:center;gap:8px;margin:6px 0;font-size:12px;color:var(--secondary)}
+input.control-field,select.control-field {min-height:30px;min-width:0;width:100%;border:1px solid var(--strong);border-radius:5px;background:var(--inset);padding:4px 8px;font-size:12px;color:var(--text)}
+fieldset {border:0;margin:0;padding:0;min-width:0}
+.form-divider {font-size:11px;color:var(--muted);border-top:1px solid var(--line);padding-top:12px;margin:12px 0 7px}
+.form-foot {display:flex;align-items:center;justify-content:flex-end;gap:8px;margin-top:13px}
+input[type=checkbox] {accent-color:var(--accent);width:15px;height:15px}
+.stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--gap)}
+.stat {padding:14px}
+.stat b {display:block;font:550 25px var(--digits);margin-top:6px}
+.stack {display:grid;gap:var(--gap);min-width:0}
+.pd-plot {height:clamp(230px,37vh,365px)}
+.table-panel {overflow:auto}
+table {width:100%;border-collapse:collapse;font-size:12px;white-space:nowrap;text-align:left}
+th {font-weight:500;color:var(--muted);background:var(--inset);font-size:11px}
+td,th {padding:11px 12px;border-bottom:1px solid var(--line)}
+td:not(:first-child) {font-variant-numeric:tabular-nums}
+.table-filter {display:flex;align-items:center;gap:8px}
+.table-filter input {width:165px}
+.empty {text-align:center;padding:36px;color:var(--muted)}
+.report-sheet .report-title {border-bottom:2px solid var(--accent);padding:9px 0 18px}
+.report-title small,.report-info {color:var(--muted);font-size:12px}
+.report-title h2 {font-size:24px;margin:5px 0}
+.report-info {padding:15px 0}
+.pref-line {padding:14px 0;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:12px}
+.pref-line:last-child {border:0}
+.preferences {max-width:820px}
+.pref-line .control-field {width:240px}
+dialog {padding:0;border:1px solid var(--strong);border-radius:12px;background:var(--panel);color:var(--text);width:min(690px,calc(100vw - 32px));max-height:calc(100vh - 40px);box-shadow:0 16px 64px #0004;overflow:auto}
+dialog::backdrop {background:rgb(8 10 12 / .64)}
+dialog.narrow {width:min(440px,calc(100vw - 32px))}
+.modal-head,.modal-foot {display:flex;align-items:center;justify-content:space-between;padding:14px 18px;gap:10px}
+.modal-head {border-bottom:1px solid var(--line)}
+.modal-head h2 {font-size:17px}
+.modal-body {padding:16px 18px}
+.modal-grid {display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.modal-grid > section+section {border-left:1px solid var(--line);padding-left:18px}
+.modal-body h3 {margin-bottom:10px}
+.field {display:grid;gap:4px;margin:8px 0;min-width:0}
+.field > .row > .control-field {flex:1}
+.field-pair {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.modal-foot {border-top:1px solid var(--line);justify-content:flex-end}
+.modal-feedback {font-size:12px;color:var(--green);margin-right:auto}
+@media (max-height:800px) and (min-width:1051px) {
+  :root {--gap:9px}
+  main {padding:10px 12px}
+  .page-head {flex-basis:28px} h1 {font-size:22px}
+  .strip {flex-basis:54px;padding-block:6px}
+  .device {padding:9px 12px;gap:5px}
+  .device-value {font-size:21px}
+  .chart-panel,.control,.spectrum {padding:9px 11px}
+  .control {gap:6px}
+  .spectrum {gap:4px}
+  .readout {font-size:21px;margin-top:3px}
+}
+@media (max-width:1200px) {
+  :root {--side-width:144px}
+  .strip {padding-inline:10px}
+  .field-block,.summary .fact {padding-inline:9px}
+  .field-block.sn {width:110px}.field-block.temp,.field-block.station {width:90px}
+  .device-open {gap:7px}.script-tools .icon-btn {width:25px}
+}
+@media (max-width:1050px),(max-height:660px) {
+  main.dashboard {overflow:auto}
+  .plots {flex:0 0 215px}.spectrum {flex:0 0 245px}
+  .strip {min-height:54px;overflow-x:auto;flex-shrink:0}
+  .field-block {flex-shrink:0}.field-block.path {min-width:175px}
+}
+@media (max-width:850px) {
+  :root {--side-width:58px}
+  aside {padding-inline:7px}.group-name,.nav-text,.rail-foot {display:none}
+  .nav-btn {justify-content:center;padding:0}.nav-group {margin:0 0 12px}
+  .preview-tools {gap:6px}.switch-group>small {display:none}
+  .plots {grid-template-columns:1fr 1fr}.control {grid-column:1/-1}
+  .plots {flex-basis:auto;grid-template-rows:210px auto}
+  .control .steps {max-width:150px}.control .btn {max-width:150px}
+  .devices {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .device-open {flex-wrap:wrap}.device-open>.i {display:none}
+  .device-open small {white-space:normal}
+  .content-split {grid-template-columns:1fr}
+}
+@media (max-width:620px) {
+  .preview {padding:0 6px}.preview-label {font-size:0;gap:0}
+  .preview-tools {gap:4px}.seg button {padding-inline:4px}
+  .global {padding:0 8px}.global .btn {padding:4px 7px;min-width:0}
+  .brand {font-size:16px;gap:5px}.brandmark {width:22px}
+  .global .row {gap:4px}.shell {grid-template-columns:44px 1fr}
+  main {padding:8px}.page-code {display:none}
+  .devices,.plots,.spectrum-body,.modal-grid {grid-template-columns:1fr}
+  .plots {grid-template-rows:200px 200px auto}
+  .spectrum {flex-basis:270px}.spectrum-body {grid-template-rows:1fr auto;gap:4px}
+  .metric-rail {flex-direction:row;border:0;padding:0}.metric {border:0}
+  .modal-grid > section+section {padding:12px 0 0;border:0;border-top:1px solid var(--line)}
+  .table-filter {flex-wrap:wrap}.page-head {flex-wrap:wrap}
+}
+@media (prefers-reduced-motion:reduce) {* {transition:none!important}}
+</style>
+</head>
+<body>
+<header class="global">
+  <div class="brand"><svg class="brandmark" viewBox="0 0 30 30" aria-hidden="true"><rect x="1" y="1" width="28" height="28" rx="7" fill="currentColor"/><path d="M5 19h5l3-10 3 13 3-9 2 4h4" fill="none" stroke="#291507" stroke-width="2.1" stroke-linejoin="round" stroke-linecap="round"/></svg>Power Test <span class="dot good" id="global-dot" role="img" aria-label="运行中"></span></div>
+  <div class="row" id="global-actions"></div>
+</header>
+<div class="preview">
+  <span class="preview-label" id="preview-label"></span>
+  <div class="preview-tools">
+    <div class="switch-group"><small class="muted">主题</small><div class="seg" id="themes" role="group" aria-label="主题"></div></div>
+    <div class="switch-group"><small class="muted">自动测试状态</small><div class="seg" id="states" role="group" aria-label="自动测试状态"></div></div>
+    <button type="button" class="btn" data-act="power">电源设置弹窗</button>
+  </div>
+</div>
+<div class="shell"><aside><nav aria-label="主导航" id="nav"></nav><div class="rail-foot" id="rail-foot"></div></aside><main id="main" aria-labelledby="page-name"></main></div>
+<div class="toast" id="toast" role="status" hidden></div>
+<dialog id="modal" aria-labelledby="modal-title"></dialog>
+<noscript>请启用 JavaScript 以使用交互式模板。</noscript>
+<script>
+'use strict';
+
+const $ = (s,root=document) => root.querySelector(s);
+const $$ = (s,root=document) => Array.from(root.querySelectorAll(s));
+const glyphs = {
+  auto:'<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m10 8 6 4-6 4z"/>',
+  manual:'<path d="M3 6h6m4 0h8M3 12h12m4 0h2M3 18h2m4 0h12"/><circle cx="11" cy="6" r="2"/><circle cx="17" cy="12" r="2"/><circle cx="7" cy="18" r="2"/>',
+  pd:'<path d="M2 14h4l3-8 5 13 3-10 2 5h3"/>',
+  data:'<ellipse cx="12" cy="5" rx="8.5" ry="3"/><path d="M3.5 5v14c0 1.6 3.8 3 8.5 3s8.5-1.4 8.5-3V5M3.5 12c0 1.6 3.8 3 8.5 3s8.5-1.4 8.5-3"/>',
+  report:'<path d="M5 2.5h9L19 8v13.5H5zM14 3v5h5M8.5 17v-3m3.5 3v-6m3.5 6v-4"/>',
+  settings:'<path d="m9.5 3 .6-1h3.8l.6 2 2 .9 2-.6 1.9 3.3-1.4 1.6.2 2.5 1.4 1.4-1.9 3.3-2.1-.2-2 1.2-.7 2.1h-3.8l-.7-2.1-2-1.2-2.1.2-1.9-3.3 1.4-1.4.2-2.5-1.4-1.6L6.1 4.3l2 .6 1.4-.8z" transform="translate(0 1)"/><circle cx="12" cy="12" r="2.8"/>',
+  power:'<path d="M12 2v10m-4.8-7.2a8.5 8.5 0 1 0 9.6 0"/>',
+  meter:'<path d="M3 17a9 9 0 1 1 18 0zM12 14l4-5M5 12l2 1m10 0 2-1M12 5v2"/><circle cx="12" cy="14" r="1"/>',
+  spectrum:'<path d="M2 18h4l2-5 2 5 3-14 3 14 2-6 2 6h2"/>',
+  liv:'<path d="M3 3v17h18M6 16l5-6 4 2 5-7"/>',
+  control:'<path d="M4 5h16v14H4zM8 9l4 3-4 3m6 0h3"/>',
+  layers:'<path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',
+  link:'<path d="m10 13 4-4M8 15l-1 1a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0m2 10a3.5 3.5 0 0 0 5 0l4-4a3.5 3.5 0 0 0-5-5l-1 1" transform="translate(1 0) scale(.92)"/>',
+  pause:'<path d="M8 5v14M16 5v14" stroke-width="3"/>',play:'<path d="m7 4 13 8-13 8z"/>',
+  stop:'<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  emergency:'<path d="m8 2 8 0 6 6v8l-6 6H8l-6-6V8zM12 7v6m0 3v1"/>',
+  sun:'<circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>',
+  moon:'<path d="M20.5 15A9 9 0 0 1 9 3.5 9 9 0 1 0 20.5 15z"/>',
+  close:'<path d="m6 6 12 12M18 6 6 18"/>',right:'<path d="m9 5 7 7-7 7"/>',
+  edit:'<path d="m4 16-1 5 5-1L20 8l-4-4zM14 6l4 4"/>',
+  add:'<path d="M12 4v16M4 12h16"/>',
+  save:'<path d="M3 3h14l4 4v14H3zM7 3v6h10V3M7 21v-8h10v8"/>',
+  delete:'<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>',
+  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/>',
+  clock:'<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+  monitor:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-5 0h10"/>',
+  redo:'<path d="M4 10a8 8 0 1 1 1 8M4 4v6h6"/>',
+  scope:'<circle cx="12" cy="12" r="7"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/>'
+};
+function icon(name) {return `<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${glyphs[name] || ''}</svg>`}
+function esc(value) {return String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function btn(action,label,style='',symbol='',attrs='') {
+  return `<button type="button" class="btn ${style}" data-act="${action}" ${attrs}>${symbol?icon(symbol):''}${label}</button>`;
+}
+function tool(action,label,symbol) {return `<button type="button" class="icon-btn" data-act="${action}" aria-label="${label}" title="${label}">${icon(symbol)}</button>`}
+function chip(label,tone='') {return `<span class="chip ${tone}"><i class="dot"></i>${label}</span>`}
+function input(name,value,type='text',attrs='') {return `<input class="control-field" name="${name}" type="${type}" value="${esc(value)}" ${attrs}>`}
+function select(name,options,value) {return `<select class="control-field" name="${name}">${options.map(o=>`<option value="${esc(o)}"${o===value?' selected':''}>${esc(o)}</option>`).join('')}</select>`}
+const group=(label,content)=>`<label class="field"><span>${label}</span>${content}</label>`;
+const formRow=(label,control)=>`<label class="form-row"><span>${label}</span>${control}</label>`;
+const pages={auto:'自动测试',manual:'手动配置',pd:'PD 采集',data:'数据浏览',report:'出货报告',settings:'系统设置'};
+const states={running:'运行中',ended:'已提前结束',ready:'就绪'};
+const st={
+  page:'auto',mode:'running',paused:false,theme:'dark',sample:'DEMO-001',temp:'水冷25℃',station:'站别 1',path:'/data/test/DEMO-001',
+  script:'标准测试',scripts:['标准测试','快速测试'],connected:true,output:true,manualOutput:false,manualMeter:false,manualSpec:false,manualPoints:0,
+  pdActive:false,pdSeen:false,pdHasData:false,pdRun:null,pd:{board:'Dev1',channel:'ai0',terminal:'差分 DIFF',range:'±10 V',rate:'10000',block:'1000',scale:'1.00',offset:'0.00',unit:'V',dir:'/data/pd',raw:true},
+  config:{voltage:'1.92',current:'12.00',port:'ASRL6::INSTR',controller:'TDK RS232',initial:'4',target:'24',step:'4',timeout:'60',downStep:'2',interval:'1.1',integration:'1000',average:'3',gain:'1.000'},
+  systemDir:'/data/test',stationName:'站别 1',filter:'',historySelection:0,reportSample:'DEMO-001',reportLot:'LIV-1130',reportReady:false
+};
+const details={power:['电源','TDK-Lambda · RS-232','power'],meter:['功率计','Ophir · USB 功率计','meter'],spectrum:['光谱仪','Ocean Insight · OceanDirect','spectrum']};
+const rows=[[4,4.312,1.72],[8,9.846,1.83],[12,15.824,1.92]];
+function efficiency(p) {return 100*p[1]/(p[0]*p[2])}
+function live() {return st.page==='manual'?st.manualMeter:st.mode==='running' && !st.paused}
+function hasOutput() {return st.connected && (st.page==='manual'?st.manualOutput:st.output)}
+function statusText() {return st.paused?'已暂停':states[st.mode]}
+function themeSwitch() {
+  return [['dark','深色','moon'],['light','浅色','sun']].map(([value,label,symbol])=>`<button type="button" data-act="theme" data-value="${value}" aria-pressed="${st.theme===value}">${icon(symbol)}${label}</button>`).join('');
+}
+function drawShell() {
+  document.documentElement.dataset.theme=st.theme;
+  $('#preview-label').innerHTML=icon('layers')+'UI 改进模板预览';
+  $('#themes').innerHTML=themeSwitch();
+  $('#states').innerHTML=Object.entries(states).map(([key,label])=>`<button type="button" data-act="mode" data-value="${key}" aria-pressed="${key===st.mode}">${label}</button>`).join('');
+  $('#global-actions').innerHTML=btn('couple','功率耦合','','link')+(st.mode==='running'?btn('pause',st.paused?'继续测试':'暂停测试','',st.paused?'play':'pause'):'')+btn('emergency','急停','emergency','emergency');
+  const dot=$('#global-dot');
+  dot.className='dot '+(st.mode==='running'&&!st.paused?'good':'muted');
+  dot.setAttribute('aria-label',statusText());dot.title=statusText();
+  $('#nav').innerHTML=[['测试工作台',['auto','manual','pd']],['记录与交付',['data','report']],['系统',['settings']]].map(([name,keys])=>`<section class="nav-group"><p class="group-name">${name}</p>${keys.map(k=>`<button type="button" class="nav-btn" data-act="page" data-value="${k}" aria-label="${pages[k]}" ${st.page===k?'aria-current="page"':''}>${icon(k)}<span class="nav-text">${pages[k]}</span></button>`).join('')}</section>`).join('');
+  $('#rail-foot').innerHTML=`<div class="row">${icon('monitor')}<b>${esc(st.stationName)}</b></div><small>本地演示工作站</small>`;
+}
+function titleBar(badge='',meta='') {return `<div class="page-head"><div class="row"><h1 id="page-name">${pages[st.page]}</h1>${badge}</div><span class="page-code">${meta}</span></div>`}
+function sampleBar(manual) {
+  const lock=(!manual && st.mode==='running')?'readonly':'';
+  const fields=[['sn','当前样品','sample'],['temp','测试温度','temp'],['station','测试站别','station'],['path','输出目录','path']];
+  const strip=fields.map(([cls,label,key])=>`<div class="field-block ${cls}"><label for="sample-${key}">${label}</label><input id="sample-${key}" data-sample="${key}" value="${esc(st[key])}" ${lock}></div>`).join('');
+  const script=`<div class="field-block script"><label for="script-choice">脚本选择</label><select id="script-choice">${st.scripts.map(s=>`<option value="${esc(s)}"${s===st.script?' selected':''}>${esc(s)}</option>`).join('')}</select></div><div class="script-tools" aria-label="脚本操作">${tool('script-new','新建脚本','add')}${tool('script-save','保存脚本','save')}${tool('script-edit','编辑脚本','edit')}${tool('script-delete','删除脚本','delete')}</div>`;
+  return `<section class="strip" aria-label="${manual?'手动配置参数':'样品与脚本'}">${strip}${manual?btn('save-sample','保存参数','','save'):script}</section>`;
+}
+function summary() {
+  const fact=(label,value)=>`<div class="fact"><small>${label}</small><b>${value}</b></div>`;
+  return `<section class="strip summary" aria-label="测试结果摘要"><div class="fact summary-title"><b class="warm">已提前结束</b><small>${esc(st.sample)}</small></div>${fact('耗时','<span class="mono">02:36</span>')}${fact('测试点','3 / 6')}<div class="fact"><small>数据</small><div class="row"><b class="good">本地已保存</b><small>Excel 已生成</small></div></div>${fact('安全下电','<span class="good">已确认</span>')}<div class="end-actions">${btn('view-data','查看数据','','data')}${btn('next','下一颗 <span aria-hidden="true">›</span>','primary','', 'aria-label="下一颗"')}</div></section>`;
+}
+function deviceCards(manual) {
+  const active=live(), output=hasOutput(), readingSpec=manual?st.manualSpec:active;
+  const info={
+    power:[output?Number(st.config.voltage).toFixed(2):'0.00','V',output?'输出中':st.connected?'已连接':'已断开',output],
+    meter:[active?'15.824':'0.000','W',active?'采集中':'未采集',active],
+    spectrum:[readingSpec?'976.2':'—','nm',readingSpec?'采集中':'未采集',readingSpec]
+  };
+  const actions={
+    power:btn('manual-output',st.manualOutput?'关闭输出':'开启输出','', 'power')+btn('connect',st.connected?'安全断开':'连接电源',st.connected?'danger-lite':''),
+    meter:btn('manual-meter',st.manualMeter?'停止采集':'开始采集',st.manualMeter?'danger-lite':'',st.manualMeter?'stop':'play')+btn('meter','采集设置'),
+    spectrum:btn('manual-spec',st.manualSpec?'停止采集':'开始采集',st.manualSpec?'danger-lite':'',st.manualSpec?'stop':'play')+btn('spectrum','采集设置')
+  };
+  return `<div class="devices">${Object.entries(details).map(([k,[name,subtitle,symbol]])=>{
+    const [value,unit,status,ok]=info[k];
+    if(k==='power' && st.config.controller!=='TDK RS232') subtitle=st.config.controller;
+    return `<section class="device" data-device="${k}"><button type="button" class="device-open" data-act="${k}" aria-label="${name}设置"><span class="device-icon">${icon(symbol)}</span><span class="device-names"><strong>${name}</strong><small>${subtitle}</small></span>${icon('settings')}</button><div class="device-values"><div class="device-value">${value} <em>${unit}</em></div>${chip(status,ok?'good':'')}</div>${manual?`<div class="device-actions">${actions[k]}</div>`:''}</section>`;
+  }).join('')}</div>`;
+}
+function plotHost(kind,name) {return `<div class="chart" data-chart="${kind}"><svg class="plot" role="img" aria-label="${name}"></svg><span class="chart-tip" aria-hidden="true"></span></div>`}
+function chartTitle(symbol,title,extra='') {return `<div class="panel-head"><h2>${icon(symbol)}${title}</h2>${extra}</div>`}
+function charts(manual) {
+  const active=live(),records=manual?st.manualPoints:(st.mode==='ready'?0:3);
+  const power=`<section class="panel chart-panel">${chartTitle('pd','实时功率',active?'<span class="sub">最近 30 s</span>':chip('上次记录'))}<div class="readout">${active?'15.824':'0.000'} <em>W</em><small>@ ${active&&hasOutput()?'12.00':'00.00'} A</small></div>${plotHost('power','最近 30 秒的功率曲线')}</section>`;
+  const liv=`<section class="panel chart-panel">${chartTitle('liv','LIV 曲线')}<div class="legend" style="min-height:29px"><span><i class="swatch"></i>功率</span><span><i class="swatch dash"></i>效率</span>${!records?'<span class="muted">上次记录</span>':''}</div>${plotHost('liv','电流与功率、转换效率双轴曲线')}</section>`;
+  const phase=manual?'手动记录':st.mode==='ended'?'测试已结束':st.mode==='ready'?'等待开始':st.paused?'测试已暂停':'功率判稳';
+  const button=manual?btn('record','记录当前点','','add'):st.mode==='ended'?btn('retry','重测当前','','redo'):st.mode==='ready'?btn('start','开始测试','primary','play'):btn('finish','提前结束','','stop');
+  const ctrl=`<section class="panel control">${chartTitle('control',manual?'记录控制':'测试控制')}<p class="phase">${phase}</p><div class="steps" aria-hidden="true">${Array.from({length:6},(_,i)=>`<i class="${i<records?'done':''}"></i>`).join('')}</div><div class="ctrl-line"><span>${manual?'手动记录':'测试点'}</span><b>${manual?records+' 点':records+' / 6'}</b></div>${st.mode==='running'&&!manual?'<div class="ctrl-line"><span>已用时间</span><b>02:36</b></div>':''}${button}</section>`;
+  const lastSpec=manual?!st.manualSpec:!active;
+  const spectrum=`<section class="panel spectrum">${chartTitle('spectrum','光谱',`<span class="chart-meta">${lastSpec?'上次记录 · ':''}972–980 nm</span>`)}<div class="spectrum-body">${plotHost('spectrum','光谱强度与波长，标出三个峰位')}<dl class="metric-rail">${[['中心波长','976.2','nm'],['FWHM','0.776','nm'],['PIB','96.85','%']].map(([k,v,u])=>`<div class="metric"><dt>${k}</dt><dd>${v} <em>${u}</em></dd></div>`).join('')}</dl></div></section>`;
+  const endedControl=`<section class="panel control">${chartTitle('control','测试控制')}<div><span class="label">重测脚本</span><p class="phase">${esc(st.script)}</p></div><div class="ctrl-line"><span>目标电流</span><b>${Number(st.config.target).toFixed(2)} A</b></div>${button}</section>`;
+  return `<div class="plots">${power}${liv}${!manual&&st.mode==='ended'?endedControl:ctrl}</div>${spectrum}`;
+}
+function dashboard() {
+  const manual=st.page==='manual',ended=st.mode==='ended'&&!manual;
+  let badge='';
+  if(!manual&&!ended) badge=chip(statusText(),live()?'good':'');
+  return titleBar(badge,manual?'MANUAL / LIV':'AUTO / LIV')+(ended?summary():sampleBar(manual))+deviceCards(manual)+charts(manual);
+}
+
+
+const wave=Array.from({length:241},(_,i)=>{
+  const s=i/8;
+  const settling=.48*Math.exp(-s/6)*(1+.28*Math.sin(s*3.8));
+  const ripple=(.08+.13*Math.exp(-s/12))*(.53*Math.sin(i*2.38)+.37*Math.sin(i*.61)+.18*Math.sin(i*5.1));
+  return [s,i===240?15.824:15.824-settling+ripple+.018*Math.sin(s*1.6)];
+});
+function spectralValue(x) {
+  const gaussian=(center,width,amplitude)=>amplitude*Math.exp(-4*Math.log(2)*((x-center)/width)**2);
+  return 205+70*Math.sin(x*83)+56*Math.sin(x*141)+gaussian(976.2,.776,51800)+gaussian(974.76,.30,5700)+gaussian(977.92,.32,4300);
+}
+const spectrumData=Array.from({length:801},(_,i)=>[972+i/100,spectralValue(972+i/100)]);
+const pdWave=Array.from({length:151},(_,i)=>[i/5,2.4+.22*Math.sin(i*.09)+.09*Math.sin(i*.41)+.033*Math.cos(i*1.7)]);
+function pdSamples(cfg) {
+  const values=pdWave.map(([t,v])=>[t,v*Number(cfg.scale)+Number(cfg.offset)]);
+  const readings=values.map(p=>p[1]);
+  const mean=readings.reduce((a,b)=>a+b,0)/readings.length;
+  const sigma=Math.sqrt(readings.reduce((a,b)=>a+(b-mean)**2,0)/readings.length);
+  return {values,mean,sigma,lo:Math.min(...readings),hi:Math.max(...readings),unit:cfg.unit,rate:Number(cfg.rate)};
+}
+const chartModels=new WeakMap();
+let chartObserver;
+function paintChart(host) {
+  const kind=host.dataset.chart;
+  const width=host.clientWidth || (kind==='spectrum'?760:375),height=host.clientHeight || (kind==='spectrum'?180:130);
+  if(width<75||height<45) return;
+  const dual=kind==='liv',spec=kind==='spectrum',pd=kind==='pd';
+  const left=spec?38:32,right=dual?29:13,top=spec?20:17,bottom=25;
+  const w=Math.max(10,width-left-right),h=Math.max(8,height-top-bottom);
+  const xmin=dual?4:spec?972:0,xmax=dual?12:spec?980:30;
+  const pdLo=st.pdRun?.lo??2,pdHi=st.pdRun?.hi??3;
+  const margin=Math.max((pdHi-pdLo)*.12,.01);
+  const ymin=dual||spec?0:pd?pdLo-margin:15,ymax=dual?18:spec?60000:pd?pdHi+margin:16;
+  const X=v=>left+(v-xmin)*w/(xmax-xmin);
+  const Y=v=>top+h-(v-ymin)*h/(ymax-ymin);
+  const R=v=>top+h-v*h/80;
+  const xTicks=dual?[4,6,8,10,12]:spec?[972,973,974,975,976,977,978,979,980]:[0,5,10,15,20,25,30];
+  const yTicks=dual?[0,6,12,18]:spec?[0,20000,40000,60000]:pd?[ymin,(ymin+ymax)/2,ymax]:[15,15.5,16];
+  const path=(p,mapY=Y)=>p.map(([px,py],i)=>`${i?'L':'M'}${X(px).toFixed(2)},${mapY(py).toFixed(2)}`).join(' ');
+  const line=(x1,y1,x2,y2,color='var(--grid)',extra='')=>`<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${color}" ${extra}/>`;
+  const textAt=(x,y,t,anchor='middle',cls='')=>`<text x="${x}" y="${y}" text-anchor="${anchor}" class="${cls}">${esc(t)}</text>`;
+  const dot=(x,y,color,r=3)=>`<circle cx="${x}" cy="${y}" r="${r}" stroke="${color}" stroke-width="1.6" fill="var(--panel)"/>`;
+  let parts=[];
+  const color=dual||spec?'var(--accent)':'var(--cyan)';
+  const grad='fill-'+kind;
+  parts.push(`<defs><linearGradient id="${grad}" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox"><stop offset="0%" stop-color="${color}" stop-opacity=".27"/><stop offset="100%" stop-color="${color}" stop-opacity=".025"/></linearGradient></defs>`);
+  parts.push(textAt(left,11,spec?'强度 (counts)':pd?(st.pdRun?.unit||st.pd.unit||'PD'):'W','start','axis-unit'));
+  if(dual) parts.push(textAt(left+w,11,'%','end','axis-unit'));
+  xTicks.forEach((v,i)=>{
+    parts.push(line(X(v),top,X(v),top+h,'var(--grid)','stroke-dasharray="2 4"'));
+    const suffix=i===xTicks.length-1?(dual?' A':spec?' nm':' s'):'';
+    parts.push(textAt(X(v),height-6,`${v}${suffix}`,i===0?'start':i===xTicks.length-1?'end':'middle'));
+  });
+  yTicks.forEach(v=>{
+    parts.push(line(left,Y(v),left+w,Y(v),'var(--grid)',v===ymin?'':'stroke-dasharray="3 4"'));
+    parts.push(textAt(left-6,Y(v)+3,spec&&v?v/1000+'k':dual||spec?String(v):v.toFixed(1),'end'));
+  });
+  const points=dual?rows.map(([a,p])=>[a,p]):spec?spectrumData:pd?(st.pdRun?.values||pdWave):wave;
+  const visible=!pd || st.pdHasData;
+  if(visible) {
+    const d=path(points);
+    const opacity=kind==='power'&&!live()?'.38':'1';
+    parts.push(`<g class="signal" opacity="${opacity}"><path d="${d} L${X(xmax)},${top+h} L${X(xmin)},${top+h} Z" fill="url(#${grad})"/><path d="${d}" fill="none" stroke="${color}" stroke-width="${spec?2.1:1.7}" stroke-linejoin="round" stroke-linecap="round"/>`);
+    if(!dual&&!spec) {
+      const [xx,yy]=points[points.length-1];
+      parts.push(dot(X(xx),Y(yy),color));
+    }
+    parts.push('</g>');
+  } else parts.push(textAt(left+w/2,top+h/2,'开始采集后显示实时趋势'));
+  if(dual) {
+    [0,20,40,60,80].forEach(v=>parts.push(textAt(left+w+5,R(v)+3,v,'start')));
+    const eff=rows.map(row=>[row[0],efficiency(row)]);
+    parts.push(`<path d="${path(eff,R)}" fill="none" stroke="var(--cyan)" stroke-width="1.7" stroke-dasharray="5 4"/>`);
+    eff.forEach(([x,y])=>parts.push(`<rect x="${X(x)-2.5}" y="${R(y)-2.5}" width="5" height="5" fill="var(--panel)" stroke="var(--cyan)" stroke-width="1.5"/>`));
+    points.forEach(([x,y])=>parts.push(dot(X(x),Y(y),color)));
+  }
+  if(spec) {
+    const peaks=[[976.2,'Peak 1',1],[974.76,'Peak 2',-1],[977.92,'Peak 3',1]];
+    peaks.forEach(([nm,name,dir],i)=>{
+      const x=X(nm),y=Y(spectralValue(nm)),dy=Math.max(14,Math.min(30,h*.22));
+      const tagY=i?y-dy:Math.max(top+5,y-13);
+      const end=Math.min(left+w-45,Math.max(left+45,x+dir*Math.min(34,w*.06)));
+      parts.push(line(x,top,x,top+h,'var(--accent)','stroke-opacity=".26" stroke-dasharray="3 5"'));
+      parts.push(`<path d="M${x} ${y-3} L${x+dir*8} ${tagY} H${end}" fill="none" stroke="var(--muted)" stroke-width=".8"/>`);
+      parts.push(dot(x,y,'var(--accent)',2.6),textAt(end+dir*4,tagY+3,name,dir>0?'start':'end',i?'peak':'peak main-peak'));
+    });
+  }
+  parts.push('<line class="cursor" visibility="hidden" stroke="var(--muted)" stroke-dasharray="3 3"/>');
+  const svg=$('svg',host);
+  svg.setAttribute('viewBox',`0 0 ${width} ${height}`);
+  svg.innerHTML=parts.join('');
+  chartModels.set(host,{points,xmin,xmax,left,w,top,h,width,kind,visible});
+}
+function trackPointer(event) {
+  const host=event.target.closest('[data-chart]'),m=host&&chartModels.get(host);
+  if(!m || !m.visible) return;
+  const bounds=host.getBoundingClientRect(),px=event.clientX-bounds.left;
+  const i=Math.round(Math.max(0,Math.min(1,(px-m.left)/m.w))*(m.points.length-1));
+  const [x,y]=m.points[i],pos=m.left+(x-m.xmin)*m.w/(m.xmax-m.xmin);
+  const cursor=$('.cursor',host),tip=$('.chart-tip',host);
+  for(const [k,v] of Object.entries({x1:pos,x2:pos,y1:m.top,y2:m.top+m.h,visibility:'visible'})) cursor.setAttribute(k,v);
+  tip.textContent=m.kind==='spectrum'?`${x.toFixed(2)} nm · ${Math.round(y)} counts`:m.kind==='liv'?`${x} A · ${y.toFixed(3)} W · ${efficiency(rows[i]).toFixed(2)} %`:`${x.toFixed(1)} s · ${y.toFixed(3)} ${m.kind==='pd'?st.pdRun.unit:'W'}`;
+  tip.style.display='block';tip.style.top=m.top+'px';tip.style.left=Math.max(0,Math.min(pos+8,m.width-tip.offsetWidth))+'px';
+}
+function mountCharts() {
+  chartObserver?.disconnect();
+  const hosts=$$('[data-chart]');
+  if(!hosts.length) return;
+  if('ResizeObserver' in window) {
+    chartObserver ||= new ResizeObserver(entries=>entries.forEach(e=>paintChart(e.target)));
+  }
+  hosts.forEach(host=>{
+    paintChart(host);chartObserver?.observe(host);
+    host.addEventListener('pointermove',trackPointer);
+    host.addEventListener('pointerleave',()=>{$('.cursor',host)?.setAttribute('visibility','hidden');$('.chart-tip',host).style.display='none'});
+  });
+}
+
+
+function pdPage() {
+  const f=st.pd;
+  const pick=(key,items)=>select(key,items,f[key]);
+  const number=(key,extra='')=>input(key,f[key],'number',`required ${extra}`);
+  const board=`<div class="row">${pick('board',['Dev1'])}${btn('pd-detect','识别')}</div>`;
+  const settings=`<form class="panel form-panel" id="pd-form"><div class="section-head"><h2>NI-DAQ 采集设置</h2>${chip(st.pdActive?'采集中':st.pdSeen?'已识别':'待识别',st.pdSeen?'good':'')}</div><fieldset ${st.pdActive?'disabled':''}><h3>采集参数</h3>${formRow('采集卡',board)}${formRow('输入通道',pick('channel',['ai0','ai1','ai2','ai3']))}${formRow('接线方式',pick('terminal',['差分 DIFF','参考单端 RSE']))}${formRow('输入量程',pick('range',['自动','±10 V','±5 V','±1 V']))}${formRow('采样率 (S/s)',number('rate','min="1"'))}<p class="form-divider">标定参数</p>${formRow('每批点数',number('block','min="1"'))}${formRow('标定比例',number('scale','step="any"'))}${formRow('标定偏置',number('offset','step="any"'))}${formRow('显示单位',input('unit',f.unit,'text','required maxlength="12"'))}<p class="form-divider">数据保存</p>${formRow('保存原始数据',`<input type="checkbox" name="raw" ${f.raw?'checked':''}>`)}${formRow('保存目录',input('dir',f.dir))}</fieldset><div class="form-foot">${btn('pd-toggle',st.pdActive?'停止采集':'开始采集',st.pdActive?'danger-lite':'',st.pdActive?'stop':'play')}${btn('pd-save','保存设置','primary','',st.pdActive?'disabled':'')}</div></form>`;
+  const stats=(items)=>`<div class="stats">${items.map(([label,v])=>`<div class="panel stat"><span class="label">${label}</span><b>${v}</b></div>`).join('')}</div>`;
+  const run=st.pdRun,has=Boolean(run),u=esc(run?.unit||f.unit);
+  const voltage=pdWave.at(-1)[1].toFixed(3);
+  const monitor=stats([['当前值',has?`${run.values.at(-1)[1].toFixed(3)} ${u}`:'—'],['电压',has?voltage+' V':'—'],['采样数',has?Math.round(run.rate*30).toLocaleString('zh-CN'):'0']])+`<section class="panel chart-panel pd-plot">${chartTitle('pd','PD 实时趋势',st.pdHasData&&!st.pdActive?chip('上次记录'):'')}${plotHost('pd','PD 随时间变化的趋势')}</section>`+stats([['批次均值',has?run.mean.toFixed(3):'—'],['标准差',has?run.sigma.toFixed(3):'—'],['最小 / 最大',has?`${run.lo.toFixed(2)} / ${run.hi.toFixed(2)}`:'—']]);
+  return titleBar('', 'NI-DAQ')+`<div class="content-split">${settings}<div class="stack">${monitor}</div></div>`;
+}
+const history=[
+  {sn:'DEMO-001',time:'14:32:08',status:'已提前结束',station:'站别 1'},
+  {sn:'DEMO-042',time:'11:04:52',status:'已完成',station:'站别 2'},
+  {sn:'DEMO-041',time:'10:46:16',status:'已完成',station:'站别 1'}
+];
+function sampleRows(rec) {
+  return rec.status==='已完成'?[...rows,[16,21.103,1.98],[20,26.450,2.04],[24,31.760,2.12]]:rows;
+}
+function resultTable(rec) {
+  return `<table><thead><tr>${['电流 (A)','输出电压 (V)','功率 (W)','效率 (%)'].map(v=>`<th>${v}</th>`).join('')}</tr></thead><tbody>${sampleRows(rec).map(p=>`<tr><td>${p[0].toFixed(2)}</td><td>${p[2].toFixed(2)}</td><td>${p[1].toFixed(3)}</td><td>${efficiency(p).toFixed(2)}</td></tr>`).join('')}</tbody></table>`;
+}
+function historyRows() {
+  const items=history.filter(r=>r.sn.toLowerCase().includes(st.filter.trim().toLowerCase()));
+  return items.length?items.map(r=>`<tr><td class="mono">${esc(r.sn)}</td><td>2026-11-30 ${r.time}</td><td>${esc(r.station)}</td><td>${r.status}</td><td>${sampleRows(r).length} / 6</td><td>${btn('record-detail','查看记录','','',`data-index="${history.indexOf(r)}"`)}</td></tr>`).join(''):'<tr><td class="empty" colspan="6">没有匹配的样品记录</td></tr>';
+}
+function dataPage() {
+  return titleBar('', '2026-11-30')+`<section class="panel table-panel"><div class="section-head"><h2>测试记录</h2><div class="table-filter"><input class="control-field" aria-label="搜索样品 SN" id="record-search" placeholder="搜索样品 SN" value="${esc(st.filter)}"></div></div><table><thead><tr>${['样品 SN','测试时间','测试站别','测试状态','测试点','操作'].map(v=>`<th>${v}</th>`).join('')}</tr></thead><tbody id="history-rows">${historyRows()}</tbody></table></section>`;
+}
+function reportPage() {
+  const rec=history.find(r=>r.sn===st.reportSample)||history[0];
+  return titleBar()+`<div class="content-split"><section class="panel form-panel"><div class="section-head"><h2>报告参数</h2></div>${group('样品 SN',select('reportSample',history.map(r=>r.sn),rec.sn))}${group('出货批次',input('reportLot',st.reportLot))}<div class="form-foot">${btn('report-preview','生成预览','primary','report')}</div></section><section class="panel report-sheet"><div class="report-title"><small>ARP / Power Test</small><h2>激光器出货测试报告</h2><span class="mono">${st.reportReady?esc(st.reportLot):'报告预览'}</span></div>${st.reportReady?`<div class="report-info">样品 ${esc(rec.sn)}　·　${esc(rec.station)}　·　2026-11-30</div>${resultTable(rec)}`:'<p class="empty">选择样品和出货批次后生成预览。</p>'}</section></div>`;
+}
+function settingsPage() {
+  return titleBar()+`<form class="panel preferences" id="system-form"><h2>工作站设置</h2><div class="pref-line"><span>界面主题</span><div class="seg">${themeSwitch()}</div></div><label class="pref-line"><span>默认站别</span>${input('stationName',st.stationName,'text','required')}</label><label class="pref-line"><span>默认输出目录</span>${input('systemDir',st.systemDir,'text','required')}</label><div class="form-foot">${btn('system-save','保存设置','primary')}</div></form>`;
+}
+function render() {
+  drawShell();
+  const main=$('#main');
+  const dash=['auto','manual'].includes(st.page);
+  main.className=dash?'dashboard':'';
+  main.dataset.page=st.page;
+  main.innerHTML=dash?dashboard():({pd:pdPage,data:dataPage,report:reportPage,settings:settingsPage})[st.page]();
+  const selectedScript=$('#script-choice',main);
+  if(selectedScript) selectedScript.value=st.script;
+  mountCharts();
+}
+let toastTimer;
+function toast(message,delay=3000) {
+  clearTimeout(toastTimer);
+  const el=$('#toast');
+  el.innerHTML=icon('info')+`<span>${esc(message)}</span>`+tool('toast-close','关闭通知','close');
+  el.hidden=false;
+  toastTimer=setTimeout(()=>{el.hidden=true},delay);
+}
+const modal=$('#modal');
+let modalType='',opener=null;
+function openModal(kind,title,body,footer,wide=false,symbol='settings') {
+  if(!modal.open) opener=document.activeElement;
+  modalType=kind;modal.className=wide?'':'narrow';
+  modal.innerHTML=`<div class="modal-head"><h2 class="icon-title" id="modal-title">${icon(symbol)}${title}</h2>${tool('modal-close','关闭弹窗','close')}</div><div class="modal-body">${body}</div><div class="modal-foot"><span class="modal-feedback" role="status"></span>${footer}</div>`;
+  $('#toast').hidden=true;
+  if(!modal.open) modal.showModal();
+}
+function closeModal() {if(modal.open) modal.close()}
+modal.addEventListener('close',()=>{
+  const previous=opener;
+  opener=null;modalType='';
+  if(previous?.isConnected) previous.focus();
+  else if(previous?.dataset.act) {
+    const match=$$('[data-act]').find(el=>!modal.contains(el)&&el.dataset.act===previous.dataset.act&&el.dataset.value===previous.dataset.value);
+    match?.focus();
+  }
+});
+modal.addEventListener('cancel',e=>{e.preventDefault();closeModal()});
+modal.addEventListener('click',e=>{
+  if(e.target!==modal) return;
+  const r=modal.getBoundingClientRect();
+  if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom) closeModal();
+});
+const paramNames={initial:'起始电流 (A)',target:'目标电流 (A)',step:'电流间隔 (A)',timeout:'单点超时 (s)',downStep:'下电步长 (A)',interval:'下电间隔 (s)'};
+function numberField(key,label,value,min='0') {return group(label,input(key,value,'number',`required min="${min}" step="any"`))}
+function scriptFields() {
+  return `<div class="field-pair">${Object.entries(paramNames).map(([k,label])=>numberField(k,label,st.config[k],k==='initial'?'0':'0.001')).join('')}</div>`;
+}
+function powerModal() {
+  const c=st.config,resourceLabel=c.controller==='CH341 I²C'?'CH341 设备':'串口资源';
+  const channel=c.controller==='CH341 I²C'?['CH341 · USB 1','CH341 · USB 2']:['ASRL6::INSTR','ASRL7::INSTR'];
+  const enabled=hasOutput();
+  const controls=`<section><h3>手动控制</h3>${group('控制器',select('controller',['TDK RS232','CH341 I²C','VARIED RU RS232'],c.controller))}<div class="field"><label for="power-port" id="port-label" class="label">${resourceLabel}</label><div class="row">${select('port',channel,c.port).replace('<select','<select id="power-port"')}${btn('detect','识别')}</div></div><div class="row" style="margin:12px 0">${btn('dialog-output',enabled?'关闭输出':'开启输出','positive','power')}${btn('dialog-connect',st.connected?'安全断开':'连接电源',st.connected?'danger-lite':'')}</div>${['voltage','current'].map((key,i)=>`<div class="field"><label class="label" for="set-${key}">${i?'设定电流 (A)':'输出电压 (V)'}</label><div class="row">${input(key,c[key],'number',`id="set-${key}" min="0" step="any" required`)}${btn('apply-'+key,i?'设置电流':'设置电压')}</div></div>`).join('')}</section>`;
+  const script=`<section><h3>测试脚本参数</h3>${group('参数脚本',`<input class="control-field" value="${esc(st.script)}" readonly>`)}${scriptFields()}</section>`;
+  openModal('power','电源设置',`<div class="modal-grid">${controls}${script}</div>`,btn('modal-close','关闭')+btn('device-save','保存设置','primary'),true,'power');
+}
+function deviceModal(kind) {
+  if(kind==='power') return powerModal();
+  const isMeter=kind==='meter';
+  const resource=isMeter?'OPHIR::USB::517204':'Ocean Insight · SN FLM02481';
+  const more=isMeter?numberField('gain','功率系数',st.config.gain,'0.000001'):numberField('integration','积分时间 (μs)',st.config.integration,'1')+numberField('average','平均帧数',st.config.average,'1');
+  openModal(kind,details[kind][0]+'设置',`<div class="field"><label for="sensor-port" class="label">设备资源</label><div class="row">${select('resource',[resource],resource).replace('<select','<select id="sensor-port"')}${btn('detect','识别')}</div></div>${more}`,btn('modal-close','关闭')+btn('device-save','保存设置','primary'),false,details[kind][2]);
+}
+const profiles=new Map(st.scripts.map(s=>[s,{...st.config}]));
+function selectScript(name) {
+  st.script=name;
+  const cfg=profiles.get(name);
+  if(cfg) for(const key of Object.keys(paramNames)) st.config[key]=cfg[key];
+}
+function openScript(kind) {
+  if(kind==='script-delete') {
+    openModal(kind,'删除脚本',`<p>从本次预览中删除「${esc(st.script)}」？</p>`,btn('modal-close','取消')+btn('confirm-delete','删除脚本','danger-lite'),false,'delete');return;
+  }
+  openModal(kind,kind==='script-new'?'新建脚本':'编辑脚本',group('脚本名称',input('scriptName',kind==='script-new'?'':st.script,'text','required maxlength="32"'))+scriptFields(),btn('modal-close','取消')+btn('commit-script','保存脚本','primary'),false,'edit');
+}
+function setMode(mode) {
+  st.mode=mode;st.paused=false;st.output=mode==='running';
+  if(st.output) st.connected=true;
+  if(mode==='ended' && !history.some(r=>r.sn===st.sample)) {
+    history.unshift({sn:st.sample,time:'14:32:08',status:'已提前结束',station:st.station});
+  }
+}
+function rememberPD() {
+  const form=$('#pd-form');
+  for(const key of Object.keys(st.pd)) {
+    const el=form.elements.namedItem(key);
+    if(el) st.pd[key]=el.type==='checkbox'?el.checked:el.value;
+  }
+}
+function feedback(msg) {$('.modal-feedback',modal).textContent=msg}
+function validFields(root) {
+  for(const el of $$('input,select',root)) if(!el.reportValidity()) return false;
+  return true;
+}
+function saveDevice() {
+  if(!validFields(modal)) return;
+  for(const el of $$('[name]',modal)) if(el.name in st.config) st.config[el.name]=el.value;
+  profiles.set(st.script,{...st.config});
+  closeModal();render();toast('本次预览的设备设置已保存。');
+}
+
+
+function updateSupplyControls() {
+  const conn=$('[data-act="dialog-connect"]',modal),out=$('[data-act="dialog-output"]',modal);
+  conn.classList.toggle('danger-lite',st.connected);conn.textContent=st.connected?'安全断开':'连接电源';
+  out.disabled=!st.connected;out.innerHTML=icon('power')+(hasOutput()?'关闭输出':'开启输出');
+  for(const b of $$('[data-act="apply-voltage"],[data-act="apply-current"]',modal)) b.disabled=!st.connected;
+}
+function toggleOutput() {
+  if(!st.connected) return;
+  if(st.page==='manual') st.manualOutput=!st.manualOutput;
+  else {
+    st.output=!st.output;
+    if(!st.output && st.mode==='running') setMode('ended');
+  }
+}
+function toggleConnection() {
+  st.connected=!st.connected;
+  if(!st.connected) {
+    st.output=false;st.manualOutput=false;
+    if(st.mode==='running') setMode('ended');
+  }
+}
+function navigate(page) {
+  if(st.page==='pd') rememberPD();
+  st.page=page;$('#toast').hidden=true;render();$('#main').scrollTop=0;
+}
+function handleAction(action,el) {
+  switch(action) {
+    case 'page': navigate(el.dataset.value);break;
+    case 'theme':
+      if(st.page==='pd') rememberPD();
+      st.theme=el.dataset.value;render();break;
+    case 'mode': setMode(el.dataset.value);navigate('auto');break;
+    case 'power': powerModal();updateSupplyControls();break;
+    case 'meter':case 'spectrum':deviceModal(action);break;
+    case 'modal-close':closeModal();break;
+    case 'toast-close':$('#toast').hidden=true;break;
+    case 'couple':
+      openModal(action,'功率耦合',`<div class="section-head"><span>实时功率</span>${chip(live()?'采集中':'未采集',live()?'good':'')}</div><div class="readout">${live()?'15.824':'0.000'} <em>W</em></div><div class="pref-line"><span>当前样品</span><b class="mono">${esc(st.sample)}</b></div>`,btn('modal-close','关闭'),false,'link');break;
+    case 'pause':st.paused=!st.paused;render();break;
+    case 'emergency':
+      if(st.mode==='running') setMode('ended');
+      st.output=false;st.manualOutput=false;st.manualMeter=false;st.manualSpec=false;st.pdActive=false;
+      render();toast('演示急停已执行。输出和采集已停止。');break;
+    case 'finish':setMode('ended');render();break;
+    case 'start':case 'retry':setMode('running');render();break;
+    case 'next': {
+      const match=/^(.*?)(\d+)$/.exec(st.sample);
+      st.sample=match?match[1]+String(Number(match[2])+1).padStart(match[2].length,'0'):st.sample+'-002';
+      st.path=st.systemDir.replace(/\/$/,'')+'/'+st.sample;setMode('ready');render();break;
+    }
+    case 'view-data':st.filter=st.sample;navigate('data');break;
+    case 'save-sample':toast('本次预览的样品参数已保存。');break;
+    case 'script-new':case 'script-edit':case 'script-delete':openScript(action);break;
+    case 'script-save':profiles.set(st.script,{...st.config});toast('本次预览的脚本已保存。');break;
+    case 'commit-script': {
+      const nameField=$('[name="scriptName"]',modal),name=nameField.value.trim();
+      if(!validFields(modal)) break;
+      if(!name || ((modalType==='script-new'||name!==st.script) && st.scripts.includes(name))) {feedback('请输入唯一的脚本名称。');nameField.focus();break}
+      if(modalType==='script-new') st.scripts.push(name);
+      else {st.scripts[st.scripts.indexOf(st.script)]=name;profiles.delete(st.script)}
+      for(const key of Object.keys(paramNames)) st.config[key]=$(`[name="${key}"]`,modal).value;
+      st.script=name;profiles.set(name,{...st.config});closeModal();render();toast('脚本已保存到本次预览。');break;
+    }
+    case 'confirm-delete':
+      if(st.scripts.length===1) {feedback('请保留一个测试脚本。');break}
+      st.scripts=st.scripts.filter(s=>s!==st.script);profiles.delete(st.script);selectScript(st.scripts[0]);
+      closeModal();render();toast('本次预览的脚本已删除。');break;
+    case 'manual-output':
+      if(!st.connected) {toast('请先连接电源。');break}
+      toggleOutput();render();break;
+    case 'manual-meter':st.manualMeter=!st.manualMeter;render();break;
+    case 'manual-spec':st.manualSpec=!st.manualSpec;render();break;
+    case 'record':
+      if(!st.manualMeter||!st.manualSpec) {toast('请先启动功率计和光谱仪采集。');break}
+      st.manualPoints++;render();toast(`本次预览已记录 ${st.manualPoints} 点。`);break;
+    case 'connect':toggleConnection();render();break;
+    case 'dialog-connect':toggleConnection();render();updateSupplyControls();feedback(st.connected?'已连接示例电源。':'示例电源已安全断开。');break;
+    case 'dialog-output':toggleOutput();render();updateSupplyControls();feedback(hasOutput()?'示例输出已开启。':'示例输出已关闭。');break;
+    case 'apply-voltage':case 'apply-current': {
+      const key=action.slice(6),field=$(`[name="${key}"]`,modal);
+      if(!field.reportValidity()) break;
+      st.config[key]=field.value;render();feedback(key==='voltage'?'示例电压已设置。':'示例电流已设置。');break;
+    }
+    case 'detect':feedback('已识别当前示例设备。');break;
+    case 'device-save':saveDevice();break;
+    case 'pd-detect':rememberPD();st.pdSeen=true;render();toast('已识别示例采集卡 Dev1。');break;
+    case 'pd-toggle':
+      if(!st.pdSeen) {toast('请先识别示例采集卡。');break}
+      if(!st.pdActive && !validFields($('#pd-form'))) break;
+      rememberPD();st.pdActive=!st.pdActive;if(st.pdActive) st.pdRun=pdSamples(st.pd);st.pdHasData=true;render();break;
+    case 'pd-save':
+      if(!validFields($('#pd-form'))) break;
+      rememberPD();toast('本次预览的 PD 设置已保存。');break;
+    case 'record-detail': {
+      const rec=history[Number(el.dataset.index)];
+      openModal(action,'测试记录',`<div class="section-head"><b class="mono">${esc(rec.sn)}</b>${chip(rec.status)}</div>${resultTable(rec)}`,btn('modal-close','关闭'),true,'data');break;
+    }
+    case 'report-preview':
+      st.reportLot=$('[name="reportLot"]').value.trim();st.reportSample=$('[name="reportSample"]').value;
+      if(!st.reportLot) {toast('请填写出货批次。');break}
+      st.reportReady=true;render();break;
+    case 'system-save':
+      if(!validFields($('#system-form'))) break;
+      st.stationName=$('[name="stationName"]').value;st.systemDir=$('[name="systemDir"]').value;render();toast('本次预览的工作站设置已保存。');break;
+  }
+}
+document.addEventListener('click',e=>{
+  const el=e.target.closest('[data-act]');
+  if(el && !el.disabled) {handleAction(el.dataset.act,el);return}
+  const card=e.target.closest('[data-device]');
+  if(card) handleAction(card.dataset.device,card);
+});
+document.addEventListener('change',e=>{
+  const el=e.target;
+  if(el.dataset.sample) st[el.dataset.sample]=el.value;
+  if(el.id==='script-choice') selectScript(el.value);
+  if(modal.open&&modalType==='power'&&el.name==='controller') {
+    const usb=el.value==='CH341 I²C',port=$('[name="port"]',modal);
+    $('#port-label').textContent=usb?'CH341 设备':'串口资源';
+    port.innerHTML=(usb?['CH341 · USB 1','CH341 · USB 2']:['ASRL6::INSTR','ASRL7::INSTR']).map(v=>`<option>${v}</option>`).join('');
+  }
+});
+document.addEventListener('input',e=>{
+  if(e.target.id==='record-search') {st.filter=e.target.value;$('#history-rows').innerHTML=historyRows()}
+  if(st.page==='report'&&['reportSample','reportLot'].includes(e.target.name)) {
+    if(st.reportReady) {
+      st.reportReady=false;
+      $('.report-sheet').innerHTML='<div class="report-title"><small>ARP / Power Test</small><h2>激光器出货测试报告</h2></div><p class="empty">参数已更改，请重新生成预览。</p>';
+    }
+  }
+});
+document.addEventListener('submit',e=>{
+  e.preventDefault();
+  if(e.target.id==='pd-form') handleAction('pd-save',e.target);
+  if(e.target.id==='system-form') handleAction('system-save',e.target);
+});
+render();
+toast('示例数据 · 当前显示的是图表预览数据，不会连接真实仪器。',3200);
+
+</script>
+</body>
+</html>
