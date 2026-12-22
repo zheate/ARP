@@ -1,4 +1,4 @@
-import { defaultAgingSchedule } from "@/lib/aging"
+import { defaultAgingSchedule } from "./aging.ts"
 import type { BackendSnapshot, PowerMeterCoefficientLibrary } from "./backend"
 
 const DEMO_SPECTRUM = {

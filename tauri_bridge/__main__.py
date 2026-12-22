@@ -103,6 +103,9 @@ def _run_headless_backend() -> int:
         daemon=True,
     )
     writer_thread.start()
+    from .aging import COUNT
+    aging_stops = ThreadPoolExecutor(max_workers=COUNT, thread_name_prefix="aging-stop")
+    aging_executor = ThreadPoolExecutor(max_workers=COUNT, thread_name_prefix="aging-command")
     regular_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bridge-command")
     snapshot_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bridge-snapshot")
     safety_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="safety-command")
@@ -136,8 +139,10 @@ def _run_headless_backend() -> int:
             queued_at = time.perf_counter()
             method = _request_method(line)
             if method in SAFETY_TASK_METHODS:
-                submit_request(safety_executor, line, queued_at)
-            elif method == "app.snapshot":
+                submit_request(aging_stops if method == "aging.stop" else safety_executor, line, queued_at)
+            elif method in {"aging.command", "aging.open"}:
+                submit_request(aging_executor, line, queued_at)
+            elif method in {"app.snapshot", "aging.overview"}:
                 submit_request(snapshot_executor, line, queued_at)
             elif method in BACKGROUND_FILE_TASK_METHODS:
                 submit_request(file_executor, line, queued_at, file_task=True)
@@ -146,10 +151,14 @@ def _run_headless_backend() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        aging_stops.shutdown(wait=True, cancel_futures=False)
+        aging_executor.shutdown(wait=True, cancel_futures=True)
         safety_executor.shutdown(wait=True, cancel_futures=False)
         snapshot_executor.shutdown(wait=True, cancel_futures=False)
         regular_executor.shutdown(wait=True, cancel_futures=False)
         file_executor.shutdown(wait=False, cancel_futures=True)
+        if backend.aging:
+            backend.aging.close()
         backend.export_worker.graceful_stop()
         writer_queue.put(None)
         writer_thread.join(timeout=2.0)

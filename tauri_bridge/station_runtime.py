@@ -1318,6 +1318,7 @@ class StationRuntime(StationAutomaticMixin):
             )
             tec = self.backend.tec.snapshot()
             reader = PowerMeterReaderThread(settings, reserved_serial_resources=(
+                *self.backend.reserved_resources,
                 str(getattr(self.power_supply_controller, "resource", "")),
                 str(tec["resource"]) if tec["connected"] else "",
             ))

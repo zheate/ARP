@@ -34,6 +34,7 @@ BACKGROUND_FILE_TASK_METHODS = frozenset(
 SAFETY_TASK_METHODS = frozenset(
     {
         "app.stopAll",
+        "aging.stop",
         "app.shutdown",
         "automatic.end",
         "powerSupply.safeRampDown",
@@ -151,14 +152,16 @@ class BridgeService:
             if not isinstance(params, dict):
                 return error_response(request_id, "invalid_params", "params 必须是 JSON 对象")
             try:
-                _LOGGER.info("前端命令开始 | id=%s | method=%s | params=%r", request_id, method, params)
+                if method != "aging.overview":
+                    _LOGGER.info("前端命令开始 | id=%s | method=%s | params=%r", request_id, method, params)
                 if file_task:
                     result = self.backend.dispatch_file_task(str(method), params)
                 elif command_generation is not None:
                     result = self.backend.dispatch(str(method), params, command_generation=command_generation)
                 else:
                     result = self.backend.dispatch(str(method), params)
-                _LOGGER.info("前端命令完成 | id=%s | method=%s", request_id, method)
+                if method != "aging.overview":
+                    _LOGGER.info("前端命令完成 | id=%s | method=%s", request_id, method)
                 return success_response(request_id, result)
             except CommandRejected as exc:
                 response = error_response(request_id, exc.code, str(exc))

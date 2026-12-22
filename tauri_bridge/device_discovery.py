@@ -8,6 +8,7 @@ from combined_test.ch341_ports import Ch341DeviceDescriptor
 from combined_test.devices import (
     PowerMeterDetectThread,
     extract_power_resource_name,
+    normalize_power_resource_name,
     load_spectrometer_components,
     scan_ch341_devices,
 )
@@ -174,7 +175,7 @@ class DeviceDiscoveryService:
         if choice is not None:
             station.configuration["ch341SelectedLocationPath"] = choice.location_path
 
-    def start_remembered_device_discovery(self) -> None:
+    def start_remembered_device_discovery(self, *, include_spectrum: bool = True) -> None:
         """Restore persisted choices and enumerate spectrometers at startup."""
         backend = self._backend
         power_meter_types = {
@@ -239,7 +240,8 @@ class DeviceDiscoveryService:
         # USB spectrometers are safe to enumerate without starting acquisition.
         # Do this once at launch so the normal single-device setup is ready to
         # use without requiring an initial click on the Identify button.
-        self._refresh_spectrometer()
+        if include_spectrum:
+            self._refresh_spectrometer()
 
     def scan_ch341(self) -> None:
         backend = self._backend
@@ -272,6 +274,7 @@ class DeviceDiscoveryService:
 
     def _refresh_power_supply(self, station: StationRuntime) -> None:
         backend = self._backend
+        reserved = backend.reserved_resources
         cotek_identities: dict[str, CotekIdentity] = {}
 
         def discover(report: Callable[[str], None]) -> tuple[str, list[Any]]:
@@ -292,6 +295,7 @@ class DeviceDiscoveryService:
                     resource
                     for resource in candidates
                     if str(resource).strip().upper() not in confirmed_power_meter_resources
+                    and normalize_power_resource_name(resource) not in reserved
                 ]
                 verified: list[str] = []
                 for index, resource in enumerate(remaining, start=1):
@@ -437,6 +441,8 @@ class DeviceDiscoveryService:
         backend.validate_runtime_target(params)
         backend.power_meter_profiles.assert_editable()
         thread = PowerMeterDetectThread(preferred_resource="")
+        if backend.reserved_resources:
+            thread.excluded_resources = backend.reserved_resources
         with backend._lock:
             backend.power_meter_detect_thread = thread
             backend.power_meter_detection_detail = "正在准备功率计识别"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import uuid
+from contextlib import nullcontext
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -23,6 +24,7 @@ from combined_test.runtime_logging import get_runtime_logger
 
 from .backend_dispatch import BackendDispatcher
 from .command_safety import finite_number
+from .aging import AgingManager
 from .device_aliases import DeviceAliases
 from .device_discovery import DeviceDiscoveryService
 from .export_queue import ExportQueueWorker
@@ -44,7 +46,9 @@ class HeadlessBackend:
 
     mode = "active"
 
-    def __init__(self, settings: JsonSettings | None = None) -> None:
+    def __init__(self, settings: JsonSettings | None = None, *, aging_worker: bool = False) -> None:
+        self.aging = None if aging_worker else AgingManager(self)
+        self.reserved_resources: tuple[str, ...] = ()
         self.runtime_id = str(uuid.uuid4())
         self._lock = threading.RLock()
         self._snapshot_lock = threading.RLock()
@@ -92,7 +96,8 @@ class HeadlessBackend:
             initial_config = legacy_stations["1"]
         initial_config = dict(initial_config)
         port = self.aliases.pins.get("ch341")
-        initial_config["ch341SelectedLocationPath"] = port.resource if port else ""
+        if self.aging is not None or port:
+            initial_config["ch341SelectedLocationPath"] = port.resource if port else ""
         initial_config["ch341PortBindings"] = []
         self.runtime = StationRuntime(self, initial_config)
         self.tec = TecRuntime()
@@ -282,7 +287,8 @@ class HeadlessBackend:
     def _persist_configuration(self) -> None:
         def persistent_configuration(station: StationRuntime) -> dict[str, Any]:
             configuration = dict(station.configuration)
-            configuration["ch341SelectedLocationPath"] = ""
+            if self.aging is not None:
+                configuration["ch341SelectedLocationPath"] = ""
             configuration["ch341PortBindings"] = []
             return configuration
 
@@ -301,7 +307,16 @@ class HeadlessBackend:
         return self.runtime.command_safety.capture()
 
     def dispatch(self, method: str, params: dict[str, Any], *, command_generation: int | None = None) -> dict[str, Any]:
-        return self.dispatcher.dispatch(method, params, command_generation=command_generation)
+        # Never wait for the original station's workflow lock before signaling the other supplies.
+        if self.aging and self.aging.lanes and method in {"app.shutdown", "app.stopAll"}:
+            if method == "app.shutdown":
+                return self._shutdown()
+            self._stop_all()
+            return self.snapshot(params)
+        if self.aging and method.startswith("aging."):
+            return self.aging.dispatch(method, params)
+        with self.aging.main_access(method, params) if self.aging else nullcontext():
+            return self.dispatcher.dispatch(method, params, command_generation=command_generation)
 
     def dispatch_file_task(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         return self.dispatcher.dispatch_file_task(method, params)
@@ -508,16 +523,18 @@ class HeadlessBackend:
             self._stop_all_impl(close_tec=close_tec)
 
     def _stop_all_impl(self, *, close_tec: bool) -> None:
-        self.runtime.request_emergency_stop("急停")
         errors: list[str] = []
-        try:
-            self.runtime.stop_all()
-        except Exception as exc:
-            errors.append(str(exc))
-        try:
-            self._stop_pd(self.runtime)
-        except Exception as exc:
-            errors.append(f"PD：{exc}")
+        # Keep TEC running until all main and aging shutdown acknowledgements arrive.
+        with self.aging.stop_all() if self.aging else nullcontext():
+            self.runtime.request_emergency_stop("急停")
+            try:
+                self.runtime.stop_all()
+            except Exception as exc:
+                errors.append(str(exc))
+            try:
+                self._stop_pd(self.runtime)
+            except Exception as exc:
+                errors.append(f"PD：{exc}")
         if self.runtime.shutdown_snapshot()["confirmed"]:
             try:
                 self.tec.stop(disconnect=close_tec)
@@ -540,7 +557,7 @@ class HeadlessBackend:
         shutdown = self.runtime.shutdown_snapshot()
         if stop_error:
             shutdown["reason"] = "；".join(filter(None, (stop_error, shutdown["reason"])))
-        if self.tec.snapshot()["connected"]:
+        if self.tec.snapshot()["connected"] or (stop_error and self.aging and self.aging.lanes):
             shutdown["confirmed"] = False
         return {
             "shutdownConfirmed": shutdown["confirmed"],

@@ -377,7 +377,7 @@ class TauriBridgeServiceTests(unittest.TestCase):
         )
         self.assertEqual(
             SAFETY_TASK_METHODS,
-            frozenset({"app.stopAll", "app.shutdown", "automatic.end", "powerSupply.safeRampDown"}),
+            frozenset({"app.stopAll", "app.shutdown", "aging.stop", "automatic.end", "powerSupply.safeRampDown"}),
         )
 
     def test_request_pipe_is_decoded_as_utf8_on_windows(self) -> None:

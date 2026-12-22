@@ -1,3 +1,4 @@
+import type { AgingOverview, AgingSnapshot } from "./aging-lanes"
 import type { AppConfiguration, AppShutdownResult, BackendSnapshot, BackendSnapshotPatch, DiagnosticExportResult, ShippingReportBatchGenerationResult, ShippingReportBatchInspection, ShippingReportGenerationResult, ShippingReportLanguage, ShippingReportFieldDefinition, ShippingReportPreviewResult, ShippingReportType, ShippingWorkbookInspection, SnapshotView, SpectrumAxisMode } from "./backend"
 import type { DataDetail, DataList } from "./data-browser"
 
@@ -14,6 +15,10 @@ type Report = {
   spectrumAxis?: { mode: SpectrumAxisMode; minimum: number; maximum: number; wavelengthMinimum: number; wavelengthMaximum: number }
 }
 export interface CommandMap {
+  "aging.open": Entry<{}, AgingOverview>
+  "aging.overview": Entry<{}, AgingOverview>
+  "aging.stop": Entry<{ lane: number }, AgingSnapshot>
+  "aging.command": Entry<{ lane: number; action: string; args: object; generation: number; runtimeId?: string }, AgingSnapshot>
   "system.ping": Entry<{}, { status: string; mode: string; protocolVersion: number }>
   "app.snapshot": Entry<{ since?: Record<string, number>; cursors?: Record<string, number> }, BackendSnapshotPatch>
   "app.configure": Entry<Partial<AppConfiguration>>

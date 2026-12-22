@@ -5,6 +5,7 @@ import { AnimatedToastStack, type ToastStatus } from "@/components/motion/animat
 import { Button } from "@/components/ui/button"
 import { PowerCouplingView } from "@/components/power-coupling-view"
 import { AutomaticCompletionDialog, AutomaticPauseDialog, PowerProtectionDialog, ShutdownFailureDialog } from "@/features/automatic/lifecycle-dialogs"
+import { AgingPage } from "@/features/aging/page"
 import { AutomaticPage } from "@/features/automatic/page"
 import { BUILTIN_TEST_SCRIPT_OPTIONS, configurationPayload } from "@/features/configuration/model"
 import { ManualPage } from "@/features/manual/page"
@@ -34,6 +35,7 @@ import {
   LoaderCircle,
   Maximize2,
   OctagonAlert,
+  Timer,
   Pause,
   Settings,
 } from "lucide-react"
@@ -49,7 +51,7 @@ function preloadPage(page: Page) {
   if (load) void load().catch(() => undefined)
 }
 
-type Page = "automatic" | "manual" | "pd" | "data" | "shipping" | "settings"
+type Page = "aging" | "automatic" | "manual" | "pd" | "data" | "shipping" | "settings"
 
 const THEME_STORAGE_KEY = "power-test.theme"
 
@@ -62,6 +64,7 @@ const LATEST_POINT_MARKER_STORAGE_KEY = "power-test.latest-point-marker"
 const navigation = [
   { id: "automatic" as const, label: "自动测试", icon: CircleGauge, shortcut: 1 },
   { id: "manual" as const, label: "手动配置", icon: Hand, shortcut: 2 },
+  { id: "aging" as const, label: "老化测试", icon: Timer },
   { id: "pd" as const, label: "PD 采集", icon: BarChart3, shortcut: 3 },
   { id: "data" as const, label: "数据浏览", icon: FileText, shortcut: 4 },
   { id: "shipping" as const, label: "出货报告", icon: FileText, shortcut: 5 },
@@ -213,6 +216,7 @@ const TitlebarActions = memo(function TitlebarActions({ active, canPause, comman
 })
 
 function AppTitlebar({
+  agingControls,
   automaticControls,
   manualControls,
   active,
@@ -222,6 +226,7 @@ function AppTitlebar({
   run,
   coupling,
 }: {
+  agingControls?: ReactNode
   automaticControls?: ReactNode
   manualControls?: ReactNode
   active: boolean
@@ -243,7 +248,7 @@ function AppTitlebar({
       </div>
       {automaticControls}
       {manualControls}
-      <TitlebarActions active={active} canPause={canPause} commandPending={commandPending} run={run} coupling={coupling} />
+      {agingControls ?? <TitlebarActions active={active} canPause={canPause} commandPending={commandPending} run={run} coupling={coupling} />}
     </header>
   )
 }
@@ -263,7 +268,7 @@ const NavigationSidebar = memo(function NavigationSidebar({ page, manualLocked, 
                 aria-current={page === item.id ? "page" : undefined}
                 aria-disabled={"unavailable" in item || pageIsBlocked(item.id)}
                 aria-keyshortcuts={"shortcut" in item ? `Meta+${item.shortcut} Control+${item.shortcut}` : undefined}
-                className={`app-nav-item relative flex w-full items-center gap-3 rounded-lg px-3 py-3 text-[15px] outline-none transition-[color,background-color,box-shadow] duration-200 before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:origin-center before:rounded-full before:bg-primary before:transition-transform before:duration-200 focus-visible:ring-2 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:text-[var(--app-text-tertiary)] ${page === item.id ? "bg-[var(--app-selected-soft)] font-medium text-[var(--app-text)] before:scale-y-100" : "text-[var(--app-text-tertiary)] before:scale-y-0 hover:bg-[var(--app-hover-soft)] hover:text-[var(--app-text-secondary)] disabled:hover:bg-transparent"}`}
+                className={`app-nav-item relative flex w-full items-center gap-3 rounded-lg px-3 py-3 text-[15px] outline-none transition-[color,background-color,box-shadow] duration-200 focus-visible:ring-2 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:text-[var(--app-text-tertiary)] ${page === item.id ? "bg-[var(--app-selected-soft)] font-medium text-[var(--app-text)]" : "text-[var(--app-text-tertiary)] hover:bg-[var(--app-hover-soft)] hover:text-[var(--app-text-secondary)] disabled:hover:bg-transparent"}`}
                 disabled={"unavailable" in item || pageIsBlocked(item.id, false)}
                 key={item.id}
                 onClick={() => { if (!("unavailable" in item)) changePage(item.id) }}
@@ -301,14 +306,15 @@ function LicensedApp({
   const [accentTheme, setAccentTheme] = useState<AccentTheme>(getStoredAccentTheme)
   const [curveLineStyle, setCurveLineStyle] = useState<CurveLineStyle>(getStoredCurveLineStyle)
   const [latestPointMarkerStyle, setLatestPointMarkerStyle] = useState<LatestPointMarkerStyle>(getStoredLatestPointMarkerStyle)
-  const currentView: SnapshotView = page === "settings" ? "automatic" : page
+  const [agingHost, setAgingHost] = useState<HTMLDivElement | null>(null)
+  const currentView: SnapshotView = page === "aging" ? "data" : page === "settings" ? "automatic" : page
   const { snapshot, error, currentCommandRejected, commandPending, pendingCommand, command } = useBackendSnapshot(currentView)
   const [closeFailure, setCloseFailure] = useState<{ message: string; shutdownConfirmed: boolean } | null>(null)
   const [automaticCompletion, setAutomaticCompletion] = useState<{ title: string; message: string } | null>(null)
   const [closeRequestPending, setCloseRequestPending] = useState(false)
   const closeRequestInFlightRef = useRef(false)
   const automaticRunSeenRef = useRef(false)
-  const pageScrollPositionsRef = useRef<Record<Page, number>>({ automatic: 0, manual: 0, pd: 0, data: 0, shipping: 0, settings: 0 })
+  const pageScrollPositionsRef = useRef<Record<Page, number>>({ aging: 0, automatic: 0, manual: 0, pd: 0, data: 0, shipping: 0, settings: 0 })
   const active = snapshot?.backend.mode === "active"
   const operational = active && licenseStatus.valid
   const { config, dirty, current: currentConfiguration, waitForSave, accept: acceptConfiguration, acceptCommand, saveConfiguration, createTestScript, deleteTestScript, update, selectTestScript } = useConfigurationEditor(snapshot, operational, command)
@@ -436,7 +442,7 @@ function LicensedApp({
   }, [latestPointMarkerStyle])
 
   const pageIsBlocked = useCallback((targetPage: Page, includePending = true): boolean => {
-    if (targetPage === "settings") return false
+    if (targetPage === "settings" || targetPage === "aging") return false
     if (!licenseStatus.valid) return true
     // The data browser stays reachable while a run is active: the page keeps
     // its own read-only lock and states the reason, instead of leaving a dead
@@ -647,6 +653,7 @@ function LicensedApp({
           busy: coupling.busy,
           enter: coupling.enter,
         } : undefined}
+        agingControls={page === "aging" ? <div className="aging-toolbar" ref={setAgingHost} /> : undefined}
         automaticControls={page === "automatic" ? <div className="automatic-titlebar-controls" ref={setAutomaticToolbarHost} /> : undefined}
         manualControls={page === "manual" ? <ManualSampleControls config={config} tecTemperature={snapshot?.tec?.testTemperatureC} update={update} active={operational} controlsAllowed={snapshot?.safety.manualControlsAllowed === true} pending={commandPending} pendingPointCount={snapshot?.manualTest?.pendingCount ?? 0} run={run} /> : undefined}
         active={active}
@@ -718,7 +725,7 @@ function LicensedApp({
 
           <div
             className={`page-enter flex flex-1 min-h-0 flex-col overflow-y-auto ${page === "automatic" ? "gap-2 px-3 py-0" : page === "manual" ? "gap-3 p-4" : "space-y-4 p-4"}`}
-            style={page === "data" ? { display: "none" } : undefined}
+            style={page === "data" || page === "aging" ? { display: "none" } : undefined}
             data-page={page}
             key={page}
           >
@@ -728,6 +735,8 @@ function LicensedApp({
             {page === "shipping" && <ShippingReportPage active={operational} controlsLocked={automaticInteractionLocked || !licenseStatus.valid} />}
             {page === "settings" && <SystemSettingsPage curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} licenseStatus={licenseStatus} onCurveLineStyleChange={setCurveLineStyle} onImportLicense={onImportLicense} onLatestPointMarkerStyleChange={setLatestPointMarkerStyle} theme={theme} onThemeChange={setTheme} accentTheme={accentTheme} onAccentThemeChange={setAccentTheme} />}
           </div>
+          <AgingPage visible={page === "aging"} host={agingHost} active={operational} demo={DEMO_PREVIEW_ENABLED}
+            stopAll={() => run("app.stopAll")} lineStyle={curveLineStyle} />
           <div className="db-page-host min-h-0 flex-1" style={{ display: page === "data" ? "flex" : "none", flexDirection: "column" }}>
             {dataBrowserVisited && <DataBrowserPage
               visible={page === "data"}

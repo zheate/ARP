@@ -562,6 +562,8 @@ fn is_safe_unlicensed_method(method: &str) -> bool {
         method,
         "app.snapshot"
             | "app.stopAll"
+            | "aging.stop"
+            | "aging.overview"
             | "powerSupply.safeRampDown"
             | "app.shutdown"
             | "automatic.end"
@@ -1174,6 +1176,8 @@ mod tests {
         for method in [
             "app.snapshot",
             "app.stopAll",
+            "aging.overview",
+            "aging.stop",
             "powerSupply.safeRampDown",
             "app.shutdown",
             "automatic.end",
@@ -1188,6 +1192,8 @@ mod tests {
         }
         for method in [
             "automatic.start",
+            "aging.open",
+            "aging.command",
             "app.configure",
             "powerSupply.setCurrent",
             "powerSupply.setOutput",

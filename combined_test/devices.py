@@ -373,6 +373,7 @@ class PowerMeterDetectThread(WorkerThread):
         scan_all_resources: bool = True,
     ) -> None:
         super().__init__(parent)
+        self.excluded_resources: tuple[str, ...] = ()
         self.preferred_resource = preferred_resource
         self.scan_all_resources = scan_all_resources
         self._stop_requested = threading.Event()
@@ -412,7 +413,7 @@ class PowerMeterDetectThread(WorkerThread):
                 candidates.append(preferred)
             if self.scan_all_resources:
                 for resource in resources:
-                    if resource not in candidates:
+                    if resource not in candidates and normalize_power_resource_name(resource) not in self.excluded_resources:
                         candidates.append(resource)
 
             self.status.emit(f"已发现 {len(candidates)} 个串口，准备识别功率计")
@@ -449,7 +450,10 @@ class PowerMeterDetectThread(WorkerThread):
                     )
                 return None
 
-            should_scan_ophir = self.scan_all_resources or preferred.startswith("OPHIR::USB::")
+            # Ophir exposes a whole-bus probe. Do not disturb another station's session.
+            should_scan_ophir = (self.scan_all_resources or preferred.startswith("OPHIR::USB::")) and not any(
+                name.startswith("OPHIR::USB::") for name in self.excluded_resources
+            )
             probe_ophir = getattr(OphirPowerMeter, "probe_all", None) if should_scan_ophir else None
 
             def scan_ophir() -> list[PowerMeterOption]:
