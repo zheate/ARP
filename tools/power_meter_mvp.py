@@ -1428,8 +1428,9 @@ class OphirPowerMeter:
         deadline = time.monotonic() + OPHIR_SAMPLE_TIMEOUT_S
         while True:
             data_result = self.controller.GetData(self.handle, self.channel)
-            values, _timestamps, statuses = _com_outputs(data_result, 3)
+            values, timestamps, statuses = _com_outputs(data_result, 3)
             value_array = _com_sequence(values)
+            timestamp_array = _com_sequence(timestamps)
             status_array = _com_sequence(statuses)
             for index in range(len(value_array) - 1, -1, -1):
                 try:
@@ -1447,6 +1448,12 @@ class OphirPowerMeter:
                 if status != 0:
                     status_name = self._STATUS_NAMES.get(status, f"status {status}")
                     raise RuntimeError(f"Ophir 功率计读数无效：{status_name}")
+                # StarLab returns device milliseconds alongside each sample.
+                # A timestamp belongs to the selected value, not the host poll.
+                try:
+                    self.last_sample_time_s = float(timestamp_array[index]) / 1000.
+                except (IndexError, TypeError, ValueError, OverflowError):
+                    self.last_sample_time_s = math.nan
                 return value
 
             if time.monotonic() >= deadline:

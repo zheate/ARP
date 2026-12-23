@@ -54,12 +54,13 @@ export function curveLineDash(style: CurveLineStyle): number[] {
 
 export type SpectrumYAxisState = { domain: [number, number]; compactFrameCount: number }
 
-export function powerYAxisDomain(values: Array<number | null | undefined>): [number, number] | undefined {
+export function powerYAxisDomain(values: Array<number | null | undefined>, { padZero = false } = {}): [number, number] | undefined {
   const finiteValues = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value))
   if (finiteValues.length === 0) return undefined
   const minimum = Math.min(...finiteValues)
   const maximum = Math.max(...finiteValues)
   const padding = minimum === maximum ? Math.max(Math.abs(minimum) * 0.1, 0.001) : (maximum - minimum) * 0.12
+  if (padZero) return [minimum - padding, maximum + padding]
   return [minimum >= 0 ? Math.max(0, minimum - padding) : minimum - padding, maximum <= 0 ? 0 : maximum + padding]
 }
 
@@ -236,6 +237,7 @@ export const ChartPanel = memo(function ChartPanel({ keepAxesOnEmpty, title, sub
         && line.pointShape === other.pointShape
         && line.pointStyle === other.pointStyle
         && line.pointSize === other.pointSize
+        && line.pointInterval === other.pointInterval
         && line.lineWidth === other.lineWidth
         && line.interpolation === other.interpolation
         && line.hideLegend === other.hideLegend
@@ -489,7 +491,11 @@ export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ keepAxe
   && previous.snapshot?.automaticTest.reference?.sourcePath === next.snapshot?.automaticTest.reference?.sourcePath
   && sameRows(previous.snapshot?.automaticTest.reference?.points, next.snapshot?.automaticTest.reference?.points, ["currentA", "powerW"]))
 
-export const SpectrumRealtimeChart = memo(function SpectrumRealtimeChart({ snapshot, smoothing = true, stretch = false, heightClassName, metrics, integration }: { snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; heightClassName?: string; metrics?: ReactNode; integration?: ReactNode }) {
+function formatSpectrumAxis(wavelength: number) {
+  return String(Number(wavelength.toFixed(3)))
+}
+
+export const SpectrumRealtimeChart = memo(function SpectrumRealtimeChart({ snapshot, smoothing = true, stretch = false, heightClassName, metrics, integration, previewBand }: { previewBand?: [number, number]; snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; heightClassName?: string; metrics?: ReactNode; integration?: ReactNode }) {
   const spectrumSource = snapshot?.measurements?.spectrum
   // Readouts can change between spectrum arrivals. Keep all drawing inputs
   // stable so those updates neither redraw the curve nor advance its Y-axis
@@ -546,6 +552,12 @@ export const SpectrumRealtimeChart = memo(function SpectrumRealtimeChart({ snaps
     return spectrumYAxisStateRef.current.domain
   }, [spectrumData])
 
+  if (previewBand) return <CanvasLineChart
+    ariaLabel="实时光谱" columns={spectrumData} xKey="wavelengthNm" lines={spectrumLines}
+    xDomain={spectrumXDomain} yDomain={spectrumYDomain} yMinimumLimit={SPECTRUM_Y_AXIS_MINIMUM_LIMIT}
+    highlightXRange={previewBand} hideYTickLabels preserveAllPoints xValueFormatter={formatSpectrumAxis}
+  />
+
   return (
     <ChartPanel
       title={metrics ? "实时光谱" : "光谱"}
@@ -573,6 +585,8 @@ export const SpectrumRealtimeChart = memo(function SpectrumRealtimeChart({ snaps
   const previousSpectrum = previous.snapshot?.devices.spectrometer
   const nextSpectrum = next.snapshot?.devices.spectrometer
   return previous.stretch === next.stretch
+    && previous.previewBand?.[0] === next.previewBand?.[0]
+    && previous.previewBand?.[1] === next.previewBand?.[1]
     && previous.metrics === next.metrics
     && previous.integration === next.integration
     && previous.smoothing === next.smoothing

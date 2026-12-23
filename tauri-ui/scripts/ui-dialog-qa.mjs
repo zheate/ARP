@@ -13,7 +13,7 @@ await build({
  stdin:{resolveDir:process.cwd(),loader:'tsx',contents:`
 import {useState} from 'react'; import {createRoot} from 'react-dom/client';
 import {PowerProtectionDialog,AutomaticPauseDialog,AutomaticCompletionDialog,ShutdownFailureDialog} from './src/features/automatic/lifecycle-dialogs';
-import {AutomaticSpecificationsDialog,PowerMeterProfileDialog} from './src/features/devices/settings';
+import {DeviceSettingsDialog,PowerMeterProfileDialog} from './src/features/devices/settings';
 import {PdPage} from './src/features/pd/page';
 import {ManualPage} from './src/features/manual/page';
 import {SaveScriptDialog} from './src/components/save-script-dialog';
@@ -43,7 +43,7 @@ function Harness(){const[open,setOpen]=useState(false);const close=()=>setOpen(f
   if(kind==='pause')content=<AutomaticPauseDialog auto={{...snapshot.automaticTest,state:'paused',pauseKind:'device_error',pauseReason:longMessage,pauseActions:['retry_point','safe_end'],pauseDeadlineAtUtc:null}} integrationTimeUs={10000} pending={false} onAction={noAction}/>;
   if(kind==='completion')content=<AutomaticCompletionDialog title="测试已停止，但下电状态未确认" message={longMessage} onClose={close} outcome="shutdown_unconfirmed" shutdown={{confirmed:false,reason:'无法读取电源状态'}} totalPoints={20} completedPoints={3} sn="QA-LONG-SERIAL-0000000001" exportStatus="failed" exportError="磁盘只读，Excel 未生成" journalPath="" canNextDevice={false} canRetryExport={true} onNextDevice={noAction} onRetryExport={noAction} onChooseExportDirectory={noAction}/>;
   if(kind==='specifications')content=<>
-   <AutomaticSpecificationsDialog {...common} onSave={noAction}/>
+   <DeviceSettingsDialog {...common} kind="spectrometer" open onSave={noAction}/>
    {toast && <AnimatedToastStack toasts={[{id:'connected',title:'电源连接',description:'COTEK AEK-3000-200',status:'info'}]} onDismiss={()=>setToast(false)}/>}
   </>;
   if(kind==='profiles')content=<PowerMeterProfileDialog {...common} open/>;

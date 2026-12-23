@@ -1,12 +1,14 @@
 """GreatBing AZ3000-250, AZ RS485 application manual V1.0, figures 1-3 and §5."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 import re
+import threading
 from typing import Any, Callable
 
-from combined_test.modbus_rtu import RtuSerial
+from combined_test.az_bus import AzBusPool
 
 AZ_BAUD_RATES = (4800, 9600, 19200, 38400, 115200)
 AZ_MAX_VOLTAGE_V = 250
@@ -19,26 +21,53 @@ MEASURED_CURRENT, LOCAL_VOLTAGE, ALARMS = 0x2E, 0x30, 0x37
 class AzIdentity:
     resource: str
     serial_number: str
+    address: int
 
 
-class AzPowerSupply(RtuSerial):
+class AzPowerSupply:
     label = "格平 AZ3000-250"
 
     def __init__(self, resource: str, baud_rate: int = 9600, address: int = 1, *,
                  timeout_ms: int = 600, check_enable: Callable[[], None] | None = None,
-                 resource_manager_factory: Callable[[], Any] | None = None) -> None:
+                 resource_manager_factory: Callable[[], Any] | None = None, bus_pool=None) -> None:
         if not re.fullmatch(r"ASRL\d+::INSTR", resource.strip(), re.I):
             raise ValueError("格平需要 RS485 串口资源（ASRL...::INSTR）")
         if type(address) is not int or not 1 <= address <= 15:
             raise ValueError("格平地址必须为 1–15，禁止广播地址 0")
         if baud_rate not in AZ_BAUD_RATES:
             raise ValueError("格平波特率不在手册支持范围内")
-        super().__init__(resource.strip(), baud_rate, address, timeout_ms, resource_manager_factory)
+        self.resource = resource.strip().upper()
+        self.baud_rate, self.address, self.timeout_ms = baud_rate, address, timeout_ms
+        self._pool = bus_pool or AzBusPool(resource_manager_factory)
+        self._session = None
+        self._exchange = None
+        self._lock = threading.RLock()
+        self.is_connected = False
         self._check_enable = check_enable
         self._remote = False
         self.serial_number = ""
         self.output_enabled: bool | None = None
         self.applied_voltage_v: float | None = None
+
+    @contextmanager
+    def _operation(self):
+        with self._lock:
+            if self._session is None:
+                raise RuntimeError("格平电源未连接")
+            with self._session.transaction(self.address) as exchange:
+                self._exchange = exchange
+                try:
+                    yield
+                finally:
+                    self._exchange = None
+
+    def disconnect_device(self) -> bool:
+        with self._lock:
+            if self._session is not None:
+                self._session.close()
+                self._session = None
+            self.is_connected = False
+            return True
 
     def _read(self, register: int, count: int = 1) -> int:
         return int.from_bytes(self._exchange(3, register, count)[1:], "big")
@@ -61,17 +90,18 @@ class AzPowerSupply(RtuSerial):
         serial = self._text(0x50)
         if not re.fullmatch(r"[A-Za-z0-9_-]+", serial):
             raise RuntimeError("格平序列号无效")
-        return AzIdentity(self.resource, serial)
+        return AzIdentity(self.resource, serial, self.address)
 
     def connect_device(self, _index: int = 0) -> tuple[bool, str]:
         with self._lock:
             if not self.is_connected:
                 try:
-                    self._open()
-                    self.serial_number = self._identify().serial_number
-                    self.applied_voltage_v = None
-                    self._remote = self._flag(MODE)
-                    self.output_enabled = self._flag(OUTPUT)
+                    self._session = self._pool.open(self.resource, self.baud_rate, self.address, self.timeout_ms)
+                    with self._operation():
+                        self.serial_number = self._identify().serial_number
+                        self.applied_voltage_v = None
+                        self._remote = self._flag(MODE)
+                        self.output_enabled = self._flag(OUTPUT)
                     self.is_connected = True
                 except Exception as exc:
                     self.disconnect_device()
@@ -120,7 +150,7 @@ class AzPowerSupply(RtuSerial):
 
     def set_output_voltage(self, value: float) -> None:
         raw = self._encode(value, AZ_MAX_VOLTAGE_V, "V")
-        with self._lock:
+        with self._operation():
             if self.output_enabled is not False:
                 raise ValueError("请先关闭格平输出，再设置电压")
             if self._flag(OUTPUT):
@@ -142,7 +172,7 @@ class AzPowerSupply(RtuSerial):
 
     def set_output_current(self, value: float) -> None:
         raw = self._encode(value, AZ_MAX_CURRENT_A, "A")
-        with self._lock:
+        with self._operation():
             if raw:
                 if self.output_enabled is not True:
                     raise ValueError("请先开启格平输出")
@@ -159,7 +189,7 @@ class AzPowerSupply(RtuSerial):
             self._write_verified(CURRENT, raw, 2)
 
     def set_output_enabled(self, enabled: bool) -> None:
-        with self._lock:
+        with self._operation():
             if enabled:
                 if self.output_enabled is not False:
                     raise ValueError("请先确认格平输出已关闭")
@@ -179,16 +209,31 @@ class AzPowerSupply(RtuSerial):
             self.output_enabled = enabled
 
     def read_output_voltage(self) -> float:
-        return self._read(LOCAL_VOLTAGE, 2) / 1000
+        with self._operation():
+            return self._read(LOCAL_VOLTAGE, 2) / 1000
 
     def read_output_current(self) -> float:
-        return self._read(MEASURED_CURRENT, 2) / 1000
+        with self._operation():
+            return self._read(MEASURED_CURRENT, 2) / 1000
 
 
-def probe_az_serial_resource(resource: str, *, baud_rate: int, address: int) -> AzIdentity:
-    supply = AzPowerSupply(resource, baud_rate, address, timeout_ms=300)
+def scan_az_serial_resource(resource: str, baud_rate: int, pool, report) -> list[AzIdentity]:
+    probe = AzPowerSupply(resource, baud_rate, timeout_ms=300, bus_pool=pool)
+    probe._session = pool.open(probe.resource, baud_rate, None, probe.timeout_ms)
+    found = []
+    errors = []
     try:
-        supply._open()
-        return supply._identify()
+        for address in range(1, 16):
+            report(f"正在识别格平 {resource} · 地址 {address:X}")
+            probe.address = address
+            try:
+                with probe._operation():
+                    found.append(probe._identify())
+            except Exception as exc:
+                if "VI_ERROR_TMO" not in str(exc):
+                    errors.append(f"地址 {address:X} {exc}")
     finally:
-        supply.disconnect_device()
+        probe.disconnect_device()
+    if not found:
+        raise RuntimeError(errors[0] if errors else "无应答")
+    return found

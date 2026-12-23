@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import type { AppConfiguration, DeviceIdentity } from "./backend.ts"
-import { mergeDiscoveredDevices, resourceLabel } from "./device-identity.ts"
+import type { AppConfiguration, DeviceIdentity, DeviceSnapshot } from "./backend.ts"
+import { azPortLabel, identityFor, mergeDiscoveredDevices, resourceLabel } from "./device-identity.ts"
 
 const prior = {
   powerSupplyKind: "tdk", tdkBaudRate: 115200, tdkResource: "ASRL9::INSTR",
@@ -31,4 +31,21 @@ test("late scan results do not replace a new local device or changed connection 
   const saved = { ...prior, tdkResource: "", powerMeterResource: "" }
   const current = { ...prior, tdkBaudRate: 9600, powerMeterResource: "ASRL6::INSTR" }
   assert.equal(mergeDiscoveredDevices(current, prior, saved), current)
+})
+
+test("AZ identities and draft selections distinguish two addresses on one port", () => {
+  const resource = "ASRL11::INSTR"
+  const device = { identities: [1, 2].map(address => ({
+    resource, address, kind: "az", name: "", serial: "SN" + address, key: "az:sn:SN" + address, port: "",
+  })) } as DeviceSnapshot
+  assert.equal(azPortLabel(device, resource), "COM11 · 2 台")
+  assert.equal(identityFor(device, resource, "az", 2)?.serial, "SN2")
+  assert.equal(identityFor(device, resource, "az", 3), undefined)
+  assert.equal(identityFor(device, resource, "az"), undefined)
+  const previous = { ...prior, powerSupplyKind: "az" as const, azResource: resource, azBaudRate: 9600, azAddress: 1 }
+  const saved = { ...previous, azAddress: 2 }
+  const draft = { ...previous, sn: "draft" }
+  assert.deepEqual(mergeDiscoveredDevices(draft, previous, saved), { ...draft, azAddress: 2 })
+  const changed = { ...draft, azAddress: 3 }
+  assert.equal(mergeDiscoveredDevices(changed, previous, saved), changed)
 })

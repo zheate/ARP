@@ -7,7 +7,7 @@ export const useFieldLabel = () => useContext(FieldLabel)
 /** Labels composite controls (including NumberInput and resource selectors) without
  * assigning the same input ID to every descendant in a compound field. */
 export function Field({ label, children, className = "", layout = "stacked" }: {
-  label: string; children: ReactNode; className?: string; layout?: "inline" | "stacked"
+  label: ReactNode; children: ReactNode; className?: string; layout?: "inline" | "stacked"
 }) {
   const id = useId()
   const root = useRef<HTMLDivElement>(null)

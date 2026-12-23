@@ -32,12 +32,25 @@ class SpectrumBackendRegressions(unittest.TestCase):
         for peak in (-10.0, 0.0, 100.0, 499.9, 500.0, 600.0):
             with self.subTest(peak=peak):
                 frame = SpectrumFrame(
-                    wavelength=[975.0, 976.0, 977.0],
+                    # Isolate the peak check from the independent PIB coverage guard.
+                    wavelength=[974.5, 976.0, 977.5],
                     intensity=[peak / 2, peak, peak / 2],
                     stats=None,
                     peak_intensity=peak,
                 )
                 self.station._validate_automatic_spectrum(frame)
+
+    def test_spectrum_specification_and_measured_pib_band_are_independent(self) -> None:
+        self.station.configure({"centerWavelengthSpecNm": 974, "centerWavelengthToleranceNm": 2,
+                                "pibCenterWavelengthNm": 976, "pibHalfRangeNm": 1.5})
+        frame = SpectrumFrame([975.0, 976.0, 977.0], [300.0, 600.0, 300.0], None, peak_intensity=600)
+        with self.assertRaisesRegex(AutomaticPointQualityError, "974.5.*977.5.*975.*977") as error:
+            self.station._validate_automatic_spectrum(frame)
+        self.assertEqual(error.exception.validity, AttemptValidity.DEVICE_ERROR)
+        self.station.configure({"pibHalfRangeNm": 1})
+        self.station._validate_automatic_spectrum(frame)
+        self.assertEqual(self.station.configuration["centerWavelengthSpecNm"], 974)
+        self.assertEqual(self.station.configuration["centerWavelengthToleranceNm"], 2)
 
     def test_automatic_spectrum_still_rejects_non_finite_peaks(self) -> None:
         for peak in (math.nan, math.inf, -math.inf):

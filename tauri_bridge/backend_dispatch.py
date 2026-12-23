@@ -195,7 +195,7 @@ class BackendDispatcher:
         previous_tdk_baud = target_station.configuration["tdkBaudRate"]
         previous_ru = (target_station.configuration["ruBaudRate"], target_station.configuration["ruAddress"])
         previous_xfr_baud = target_station.configuration["xfrBaudRate"]
-        previous_az = (target_station.configuration["azBaudRate"], target_station.configuration["azAddress"])
+        previous_az_baud = target_station.configuration["azBaudRate"]
         previous_cotek_address = target_station.configuration["cotekAddress"]
         target_station.configure(params)
 
@@ -225,7 +225,7 @@ class BackendDispatcher:
             or current_kind == "tdk" and previous_tdk_baud != target_station.configuration["tdkBaudRate"]
             or current_kind == "ru" and previous_ru != (target_station.configuration["ruBaudRate"], target_station.configuration["ruAddress"])
             or current_kind == "xfr" and previous_xfr_baud != target_station.configuration["xfrBaudRate"]
-            or current_kind == "az" and previous_az != (target_station.configuration["azBaudRate"], target_station.configuration["azAddress"])
+            or current_kind == "az" and previous_az_baud != target_station.configuration["azBaudRate"]
             or current_kind == "cotek" and previous_cotek_address != target_station.configuration["cotekAddress"]
         ):
             with backend._lock:

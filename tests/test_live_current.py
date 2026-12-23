@@ -6,7 +6,6 @@ import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
-from combined_test.automation import AutomaticTestSettings
 from tauri_bridge.headless_backend import HeadlessBackend
 from tauri_bridge.settings import JsonSettings
 from tests.test_station_runtime import _FakeController
@@ -20,11 +19,12 @@ class LiveCurrentTests(unittest.TestCase):
         self.controller = _FakeController()
         self.station.power_supply_controller = self.controller
         self.station.power_supply_kind = "tdk"
-        self.station.configuration.update({"powerSupplyKind": "tdk", "rampDownStepA": 1, "rampDownIntervalS": 0.1})
+        self.station.configuration.update({"powerSupplyKind": "tdk", "initialCurrentA": 5, "targetCurrentA": 5,
+                                           "rampDownStepA": 1, "rampDownIntervalS": 0.1})
         self.station.active_current_a = 5.0
         self.controller.current_a = 5.0
         self.station.automatic.start(
-            AutomaticTestSettings(initial_current_a=5, target_current_a=5, ramp_down_step_a=1, ramp_down_interval_s=0.1),
+            self.station._automatic_settings(),
             power_meter_ready=True,
             spectrum_meter_ready=False,
         )
@@ -57,8 +57,8 @@ class LiveCurrentTests(unittest.TestCase):
                 self.station.safe_ramp_down()
         self.station.automatic.complete()
         final = self.backend.snapshot({"stationId": "1"})
-        self.assertEqual(observed, [3.98, 2.98, 1.98, 0.98])
-        self.assertEqual(self.controller.writes, [4, 3, 2, 1, 0])
+        self.assertEqual(observed, [i / 2 - 0.02 for i in range(9, 0, -1)])
+        self.assertEqual(self.controller.writes, [i / 2 for i in range(9, -1, -1)])
         self.assertEqual(final["devices"]["powerSupply"]["outputCurrentA"], 0)
         self.assertEqual(final["automaticTest"]["currentA"], 5)
         self.assertTrue(self.station.shutdown_confirmed)
@@ -70,13 +70,16 @@ class LiveCurrentTests(unittest.TestCase):
             sleep.side_effect = lambda _seconds: self.assertIsNone(self.station.latest_power_supply_output_current_a)
             self.station.safe_ramp_down()
         self.assertEqual(read.call_count, 2)
-        self.assertEqual(self.controller.writes, [4, 3, 2, 1, 0])
+        self.assertEqual(self.controller.writes, [i / 2 for i in range(9, -1, -1)])
         self.assertTrue(self.station.shutdown_confirmed)
         self.assertEqual(self.station.latest_power_supply_output_current_a, 0)
 
     def test_ramp_still_requires_measured_zero_even_if_intermediate_reads_succeed(self) -> None:
-        with patch.object(self.controller, "read_output_current", side_effect=[4, 3, 2, 1, 0.25]), \
-             patch("tauri_bridge.station_automatic.time.sleep"):
+        # Simulate persistent residual current across every post-OFF retry.
+        with patch.object(self.controller, "read_output_current", side_effect=lambda: max(0.25, self.controller.current_a)), \
+             patch("tauri_bridge.station_automatic.time.sleep"), \
+             patch("tauri_bridge.station_runtime.time") as clock:
+            clock.monotonic.side_effect = [i * 0.05 for i in range(100)]
             with self.assertRaisesRegex(RuntimeError, "无法确认"):
                 self.station.safe_ramp_down()
         self.assertFalse(self.station.shutdown_confirmed)

@@ -19,7 +19,7 @@ from combined_test.tdk_power_supply import (
     probe_tdk_serial_resource,
 )
 from combined_test.ru_power_supply import probe_ru_serial_resource
-from combined_test.az_power_supply import AzIdentity, probe_az_serial_resource
+from combined_test.az_power_supply import scan_az_serial_resource
 from combined_test.cotek_power_supply import CotekIdentity, probe_cotek_serial_resource
 from combined_test.sorensen_xfr_power_supply import probe_xfr_serial_resource
 
@@ -276,7 +276,8 @@ class DeviceDiscoveryService:
     def _refresh_power_supply(self, station: StationRuntime) -> None:
         backend = self._backend
         reserved = backend.reserved_resources
-        serials: dict[str, CotekIdentity | AzIdentity] = {}
+        serials: dict[str, CotekIdentity] = {}
+        az_rows: list[Identity] = []
         az_errors: list[str] = []
 
         def discover(report: Callable[[str], None]) -> tuple[str, list[Any]]:
@@ -302,16 +303,18 @@ class DeviceDiscoveryService:
                 verified: list[str] = []
                 for index, resource in enumerate(remaining, start=1):
                     report(f"正在验证 {label} 串口 {index}/{len(remaining)}：{resource}")
-                    if controller_kind in {"cotek", "az"}:
-                        if controller_kind == "az":
-                            try:
-                                identity = probe_az_serial_resource(resource, address=az_address, baud_rate=az_baud)
-                            except Exception as exc:
-                                reason = "无应答" if "VI_ERROR_TMO" in str(exc) else str(exc)
-                                az_errors.append(f"{resource} {reason}")
-                                continue
+                    if controller_kind == "az":
+                        try:
+                            found = scan_az_serial_resource(resource, az_baud, backend.az_bus, report)
+                        except Exception as exc:
+                            az_errors.append(f"{resource} {exc}")
                         else:
-                            identity = probe_cotek_serial_resource(resource, address=cotek_address)
+                            az_rows.extend(Identity("az", item.resource, item.serial_number.upper(),
+                                                    address=item.address) for item in found)
+                            verified.append(str(resource))
+                        continue
+                    if controller_kind == "cotek":
+                        identity = probe_cotek_serial_resource(resource, address=cotek_address)
                         matched = identity is not None
                         if identity is not None:
                             serials[identity.resource] = identity
@@ -345,11 +348,12 @@ class DeviceDiscoveryService:
                     label = SUPPLY_LABELS[kind] if kind in {"xfr", "az"} else kind.upper()
                     backend.power_supply_resources = [str(resource) for resource in devices]
                     backend.power_supply_detection_detail = f"识别完成：发现 {len(devices)} 个 {label} 串口"
-                    if kind == "az" and not devices:
-                        backend.power_supply_detection_detail += (
-                            f"（{az_baud} baud，地址 {az_address:X}，地址 0 不应答）"
-                            + ("，".join(az_errors) if az_errors else "无可用串口")
-                        )
+                    if kind == "az":
+                        backend.power_supply_detection_detail = f"识别完成：{len(devices)} 个串口，{len(az_rows)} 台格平电源"
+                        if not devices:
+                            backend.power_supply_detection_detail += (
+                                f"（{az_baud} baud，地址 1–F）" + ("，".join(az_errors) or "无可用串口")
+                            )
                     if kind == "tdk" and not devices:
                         backend.power_supply_detection_detail += (
                             f"（{tdk_baud} baud，地址 {TDK_DEFAULT_ADDRESS}）"
@@ -363,7 +367,7 @@ class DeviceDiscoveryService:
                     station.cotek_identities = {r: i for r, i in serials.items() if isinstance(i, CotekIdentity)}
                 resources = [d.location_path for d in devices] if kind == "ch341" else devices
                 aliases = backend.aliases
-                match = aliases.install(kind, [
+                match = aliases.install(kind, az_rows if kind == "az" else [
                     Identity.supply(kind, resource, station.configuration, locations, serials)
                     for resource in resources
                 ])
@@ -372,17 +376,33 @@ class DeviceDiscoveryService:
                 if station.power_supply_controller is None and previous == original_resource:
                     if kind in aliases.pins:
                         station.configuration[field] = match.resource if match else ""
+                        if kind == "az" and match:
+                            station.configuration["azAddress"] = match.address
                         if not match:
                             backend.power_supply_detection_detail += "，绑定设备缺失或身份重复，请核对"
+                    elif kind == "az":
+                        # Never substitute another address for a missing device.
+                        candidates = [row for row in az_rows if row.address == az_address]
+                        if previous and not any(row.resource == previous for row in candidates):
+                            station.configuration[field] = ""
+                            backend.power_supply_detection_detail += "，原地址未应答，请选择电源"
+                        elif not previous:
+                            if len(candidates) == 1:
+                                station.configuration[field] = candidates[0].resource
+                            elif len(az_rows) == 1:
+                                station.configuration[field] = az_rows[0].resource
+                                station.configuration["azAddress"] = az_rows[0].address
                     elif kind == "ch341":
                         self._select_ch341_after_scan(station, devices)
                     elif resources and previous not in resources and (kind in {"ru", "xfr"} or len(resources) == 1):
                         station.configuration[field] = str(resources[0])
-                    if station.configuration[field] != previous:
+                    if station.configuration[field] != previous or (kind == "az" and station.configuration["azAddress"] != az_address):
                         try:
                             backend._persist_configuration()
                         except Exception as exc:
                             station.configuration[field] = previous
+                            if kind == "az":
+                                station.configuration["azAddress"] = az_address
                             aliases.scans[kind] = []
                             station.cotek_identities.clear()
                             backend.power_supply_resources = []

@@ -387,7 +387,7 @@ class CotekTests(unittest.TestCase):
               patch.object(st, "_wait_for_automatic_stable_hold", return_value=(reading, None))):
             st.start_automatic({"sn": "COTEK-AUTO", "outputDir": str(self.settings.path.parent),
                                 "initialCurrentA": 2, "currentStepA": 2, "targetCurrentA": 6})
-            st._automatic_thread.join(5)
+            st._automatic_thread.join(10)
             self.assertFalse(st._automatic_thread.is_alive(), st.automatic_detail)
         self.assertEqual(st.automatic_terminal_outcome, "succeeded", st.automatic_detail)
         self.assertEqual([(row.current_a, row.voltage_v) for row in st.record_store.snapshot()],
@@ -395,6 +395,6 @@ class CotekTests(unittest.TestCase):
         self.backend.export_worker.graceful_stop(5)
         self.assertTrue(st.record_store.workbook_path.is_file(), st.export_error)
         self.assertEqual([cmd for cmd in self.port.commands if cmd.startswith("SI ")],
-                         ["SI 0.00", "SI 2.00", "SI 4.00", "SI 6.00", "SI 4.00", "SI 2.00", "SI 0.00"])
+                         [f"SI {i / 2:.2f}" for i in (*range(13), *range(11, -1, -1))])
         self.assertTrue(st.shutdown_confirmed)
         self.assertEqual(self.port.power, 2)

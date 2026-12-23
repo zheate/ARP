@@ -160,23 +160,10 @@ def _replace_file_with_retry(source: Path, target: Path) -> None:
             time.sleep(WINDOWS_REPLACE_RETRY_DELAYS_S[attempt])
 
 
-def save_aging_records(session: Any, points: list[dict[str, float]]) -> None:
-    """Keep repeated target currents in chronological order, separate from LIV."""
-    workbook = OpenpyxlWorkbook()
-    sheet = workbook.active
-    sheet.title = "老化记录"
+def _aging_conditions(session):
     schedule = session.settings.get("agingSchedule")
-    interval_unit = schedule["intervalUnit"] if schedule else "min"
-    sheet.append(aging_result_header(interval_unit))
-    for point in points:
-        sheet.append(aging_result_row(point["elapsedMinutes"], point["powerW"], interval_unit))
-    sheet.freeze_panes = "A2"
-    sheet.column_dimensions["A"].width = 20
-    sheet.column_dimensions["B"].width = 24
-    info = workbook.create_sheet("测试条件")
-    info.column_dimensions["A"].width = 24
-    info.column_dimensions["B"].width = 64
     if schedule:
+        interval_unit = schedule["intervalUnit"]
         duration_unit = schedule["durationUnit"]
         timing = (
             (f"老化总时长 ({duration_unit})", schedule["durationMs"] / 60_000 / AGING_UNIT_MINUTES[duration_unit]),
@@ -184,17 +171,40 @@ def save_aging_records(session: Any, points: list[dict[str, float]]) -> None:
         )
     else:
         timing = (("计划记录点 (min)", session.settings["agingRecordMinutes"]),)
-    for label, value in (
+    return (
         ("样品 SN", session.sn), ("站别", session.station), ("开始时间 (UTC)", session.started_at_utc),
         ("测试温度", _session_test_temperature(session)), ("电源", session.settings["powerSupplyKind"]),
         ("功率计", session.settings["powerMeterResource"]), ("探头 SN", session.settings["powerMeterSerialNumber"]),
         ("功率系数", session.settings["softwareGain"]), ("目标电流 (A)", session.settings["targetCurrentA"]), *timing,
         ("结束原因", session.termination_reason), ("下电确认", "已确认" if session.shutdown_confirmed else "未确认"),
-    ):
-        info.append([label, value])
-        if isinstance(value, str):
-            info.cell(info.max_row, 2).data_type = "s"
-    _save_openpyxl_workbook_atomically(workbook, session.workbook_path)
+    )
+
+
+def save_aging_records(session: Any, points: Iterable[dict[str, float]]) -> None:
+    """Stream rows directly from the verified CSV without copying the history."""
+    target = session.workbook_path
+    temporary = target.with_name(f".{target.stem}.tmp.xlsx")
+    unit = (session.settings.get("agingSchedule") or {}).get("intervalUnit", "min")
+    try:
+        with XlsxWriterWorkbook(str(temporary), {"constant_memory": True, "strings_to_formulas": False,
+                                                "strings_to_urls": False}) as workbook:
+            sheet = workbook.add_worksheet("老化记录")
+            sheet.freeze_panes(1, 0)
+            sheet.set_column(0, 0, 20)
+            sheet.set_column(1, 1, 24)
+            sheet.write_row(0, 0, aging_result_header(unit))
+            for i, point in enumerate(points, 1):
+                row = aging_result_row(point["elapsedMinutes"], point["powerW"], unit)
+                if sheet.write_row(i, 0, row):
+                    raise ValueError("老化记录超出 Excel 单表行数")
+            info = workbook.add_worksheet("测试条件")
+            info.set_column(0, 0, 24)
+            info.set_column(1, 1, 64)
+            for i, pair in enumerate(_aging_conditions(session)):
+                info.write_row(i, 0, pair)
+        _replace_file_with_retry(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _save_openpyxl_workbook_atomically(workbook: OpenpyxlWorkbook, target: Path) -> None:

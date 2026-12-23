@@ -67,6 +67,10 @@ function Fixture() {
       setSnapshot(s => ({ ...s, devices: { ...s.devices, [device]: { ...s.devices[device], detecting: true } } }))
       await new Promise(resolve => setTimeout(resolve, 600))
       setSnapshot(s => ({ ...s, devices: { ...s.devices, [device]: { ...s.devices[device], detecting: false } } }))
+    } else if (method === "spectrometer.start" || method === "spectrometer.stop") {
+      setSnapshot(s => ({ ...s, devices: { ...s.devices, spectrometer: {
+        ...s.devices.spectrometer, running: method === "spectrometer.start",
+      } } }))
     } else if (method === "powerMeter.start" || method === "powerMeter.stop") {
       setSnapshot(s => ({ ...s, devices: { ...s.devices, powerMeter: { ...s.devices.powerMeter, running: method === "powerMeter.start",
         powerBackground: { ...s.devices.powerMeter.powerBackground!, detectedSettings: {
@@ -90,8 +94,10 @@ function Fixture() {
     <div style={{ display: "flex", gap: 16 }} data-testid="cards">
       {(["powerSupply", "powerMeter", "spectrometer"] as const).map((device, index) => <button style={{ width: 200, height: 100, border: "1px solid #ccc" }} key={device} onClick={() => setKind(device)}>{["电源设置", "功率计设置", "光谱仪设置"][index]}</button>)}
     </div>
-    {kind && <DeviceSettingsDialog kind={kind} open onClose={() => setKind(null)} onSave={async () => {
-      setSnapshot(s => ({ ...s, configuration: config, devices: { ...s.devices, powerMeter: { ...s.devices.powerMeter,
+    {kind && <DeviceSettingsDialog kind={kind} open onClose={() => setKind(null)} onSave={async patch => {
+      const saved = { ...config, ...patch }
+      setConfig(saved)
+      setSnapshot(s => ({ ...s, configuration: saved, devices: { ...s.devices, powerMeter: { ...s.devices.powerMeter,
         powerBackground: { ...s.devices.powerMeter.powerBackground!, responseParametersConfirmed: true },
       } } }))
     }} snapshot={snapshot} config={config}

@@ -32,10 +32,14 @@ export function useConfigurationEditor(snapshot: BackendSnapshot | null, operati
     store.hydrate(saved)
   }, [snapshot?.backend.runtimeId, snapshot?.configuration, state.dirty, store])
 
-  const saveConfiguration = useCallback((): Promise<void> => {
+  const saveConfiguration = useCallback((patch?: Partial<AppConfiguration>): Promise<void> => {
+    // A dialog patch belongs to this request only. Failed saves must not
+    // leak it into the next command's automatic configuration sync.
+    if (patch && flight.current) return Promise.reject(new Error("配置正在保存，请稍后重试"))
     if (flight.current) return flight.current
     if (!operational) return Promise.resolve()
-    const { revision, value: current } = store.getSnapshot()
+    const { revision, value } = store.getSnapshot()
+    const current = patch ? { ...value, ...patch } : value
     const configuration = current.selectedScriptPresetId ? {
       ...current,
       testScriptPresets: (current.testScriptPresets ?? []).map((preset) => preset.id === current.selectedScriptPresetId

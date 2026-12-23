@@ -39,7 +39,7 @@ export const ManualPage = memo(function ManualPage({
   active: boolean
   pending: boolean
   run: RunCommand
-  saveConfiguration?: () => Promise<void>
+  saveConfiguration?: (patch?: Partial<AppConfiguration>) => Promise<void>
   onNotify?: (notice: { level?: "error" | "info" | "warning"; title: string; message: string; durationMs?: number }) => void
   powerCouplingOpen?: boolean
   curveLineStyle?: CurveLineStyle
@@ -81,7 +81,7 @@ export const ManualPage = memo(function ManualPage({
   // toggles reset it to zero along with the hardware setpoint.
   const serial = serialPowerSupply(config.powerSupplyKind)
   const targetKey = JSON.stringify([snapshot?.backend.runtimeId, config.powerSupplyKind,
-    serial ? config[serial.resourceKey] : config.ch341SelectedLocationPath])
+    serial ? config[serial.resourceKey] : config.ch341SelectedLocationPath, config.powerSupplyKind === "az" ? config.azAddress : null])
   const [targetDraft, setTargetDraft] = useState<{ key: string; value: number } | null>(null)
   const targetCurrentA = targetDraft?.key === targetKey ? targetDraft.value : config.setCurrentA
   const setTargetCurrentA = (value: number) => setTargetDraft({ key: targetKey, value })
@@ -155,10 +155,10 @@ export const ManualPage = memo(function ManualPage({
     }
   }
 
-  const handleSaveSettings = async () => {
+  const handleSaveSettings = async (patch?: Partial<AppConfiguration>) => {
     if (!saveConfiguration) return
     try {
-      await saveConfiguration()
+      await saveConfiguration(patch)
     } catch (reason) {
       onNotify?.({
         level: "error",
@@ -174,9 +174,9 @@ export const ManualPage = memo(function ManualPage({
   const isSpectrumActive = Boolean(spectrum?.running)
   const serialLabel = serial?.optionLabel
   const serialResourceLabel = serial ? config[serial.resourceKey].trim() || "未选串口" : ""
-  const supplyName = identityFor(psu, serial ? config[serial.resourceKey] : config.ch341SelectedLocationPath, config.powerSupplyKind)?.name
+  const supplyName = identityFor(psu, serial ? config[serial.resourceKey] : config.ch341SelectedLocationPath, config.powerSupplyKind, config.azAddress)?.name
   const psuIdentitySummary = azSupply
-    ? serialResourceLabel.replace(/^ASRL(\d+)::INSTR$/i, "COM$1")
+    ? serialResourceLabel.replace(/^ASRL(\d+)::INSTR$/i, "COM$1") + " · 地址 " + config.azAddress.toString(16).toUpperCase()
     : config.powerSupplyKind === "cotek"
     ? `COTEK · ${serialResourceLabel.replace(/^ASRL(\d+)::INSTR$/i, "COM$1")}`
     : serial
@@ -219,7 +219,7 @@ export const ManualPage = memo(function ManualPage({
               <Power className={`size-4 transition-colors ${isPsuActive ? "text-primary" : "text-muted-foreground"}`} />
             </div>
             <div className="manual-device-card__header-summary">
-              <span className="manual-device-card__identity truncate font-medium text-xs" title={azSupply ? `${serialLabel} · ${psuIdentitySummary} · 地址 ${config.azAddress.toString(16).toUpperCase()}` : config.powerSupplyKind === "cotek" ? `${serialLabel} · ${serialResourceLabel} · 地址 ${config.cotekAddress}` : psuIdentitySummary}>
+              <span className="manual-device-card__identity truncate font-medium text-xs" title={azSupply ? `${serialLabel} · ${psuIdentitySummary}` : config.powerSupplyKind === "cotek" ? `${serialLabel} · ${serialResourceLabel} · 地址 ${config.cotekAddress}` : psuIdentitySummary}>
                 {supplyName ? supplyName + " · " : ""}{psuIdentitySummary}
               </span>
               <span className="manual-device-card__state shrink-0 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -439,7 +439,8 @@ export const ManualPage = memo(function ManualPage({
           <PowerEfficiencyChart keepAxesOnEmpty snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />
         </div>
         <SpectrumRealtimeChart snapshot={snapshot} smoothing={config.spectrumSmoothing ?? true} stretch metrics={
-          <RealtimeMetricCards spectrumOnly config={config} spectrometer={spectrum} />
+          <RealtimeMetricCards spectrumOnly config={config} spectrometer={spectrum}
+            onOpenSpecifications={active && manualControlsAllowed && !pending ? () => setOpenSettings("spectrometer") : undefined} />
         } />
       </section>
       </fieldset>

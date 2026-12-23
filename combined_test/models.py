@@ -110,6 +110,9 @@ class PowerMeterReading:
     instrument_configuration_token: str = ""
     raw_power_w: float = math.nan
     relative_zero_offset_w: float = 0.0
+    meter_time_s: float | None = None
+    ophir_plateau_epoch: int | None = None
+    transaction_started_perf_ns: int | None = None
 
 
 @dataclass(frozen=True)

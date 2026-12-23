@@ -24,6 +24,7 @@ from combined_test.runtime_logging import get_runtime_logger
 
 from .backend_dispatch import BackendDispatcher
 from .command_safety import finite_number
+from combined_test.az_bus import AzBusPool
 from .aging import AgingManager
 from .device_aliases import DeviceAliases
 from .device_discovery import DeviceDiscoveryService
@@ -47,6 +48,7 @@ class HeadlessBackend:
     mode = "active"
 
     def __init__(self, settings: JsonSettings | None = None, *, aging_worker: bool = False) -> None:
+        self.az_bus = AzBusPool()
         self.aging = None if aging_worker else AgingManager(self)
         self.reserved_resources: tuple[str, ...] = ()
         self.runtime_id = str(uuid.uuid4())
@@ -110,6 +112,8 @@ class HeadlessBackend:
         self.notices: deque[dict[str, Any]] = deque(maxlen=8)
         self._notice_sequence = 0
         self.status_message = "后台已就绪"
+        if self.aging:
+            self.aging.check_previous_outputs()
 
     @staticmethod
     def validate_runtime_target(params: dict[str, Any]) -> None:
@@ -307,6 +311,15 @@ class HeadlessBackend:
         return self.runtime.command_safety.capture()
 
     def dispatch(self, method: str, params: dict[str, Any], *, command_generation: int | None = None) -> dict[str, Any]:
+        # A window close must never act as an emergency stop. Explicit safety
+        # requests and the native process cleanup still use unconditional shutdown.
+        if self.aging and method == "app.shutdown" and params.get("windowClose") is True:
+            with self.aging.window_close() as allowed:
+                if not allowed:
+                    return {"agingBlocked": True, "shutdownConfirmed": False, "exportsDrained": False,
+                            "shutdown": {"requested": False, "confirmed": False, "measuredCurrentA": None,
+                                         "outputOffConfirmed": False, "reason": "老化工位尚未全部结束并确认下电"}}
+                return self._shutdown()
         # Never wait for the original station's workflow lock before signaling the other supplies.
         if self.aging and self.aging.lanes and method in {"app.shutdown", "app.stopAll"}:
             if method == "app.shutdown":
@@ -557,7 +570,7 @@ class HeadlessBackend:
         shutdown = self.runtime.shutdown_snapshot()
         if stop_error:
             shutdown["reason"] = "；".join(filter(None, (stop_error, shutdown["reason"])))
-        if self.tec.snapshot()["connected"] or (stop_error and self.aging and self.aging.lanes):
+        if self.tec.snapshot()["connected"] or (stop_error and self.aging and (self.aging.lanes or self.aging.unconfirmed)):
             shutdown["confirmed"] = False
         return {
             "shutdownConfirmed": shutdown["confirmed"],

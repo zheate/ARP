@@ -227,6 +227,7 @@ export interface SafetyShutdownResult {
 }
 
 export interface AppShutdownResult {
+  agingBlocked?: boolean
   shutdownConfirmed: boolean
   exportsDrained: boolean
   shutdown: SafetyShutdownResult
@@ -427,6 +428,7 @@ export interface BackendSnapshot {
     manualControlsAllowed: boolean
     workflowOwner?: "manual" | "automatic" | null
     workflowBusy?: boolean
+    agingLocked?: boolean
     shutdown: SafetyShutdownResult
   }
   status?: { message: string }

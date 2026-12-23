@@ -64,7 +64,7 @@ class RtuSerial:
                         release_visa_resource_manager(manager)
             return True
 
-    def _exchange(self, function: int, register: int, value: int, data: bytes = b"") -> bytes:
+    def _exchange(self, function: int, register: int, value: int, data: bytes = b"", *, probing: bool = False) -> bytes:
         request = rtu_frame(bytes([self.address, function])
                             + register.to_bytes(2, "big") + value.to_bytes(2, "big") + data)
         with self._lock:
@@ -107,7 +107,10 @@ class RtuSerial:
                     _LOGGER.debug(f"{self.label} RTU | resource=%s | tx=%s | rx=%s",
                                   self.resource, request.hex(" "), response.hex(" "))
                 return response[2:-2]
-            except Exception:
+            except Exception as exc:
+                # Most addresses on a multidrop bus are empty, not device faults.
+                if probing and not response and "VI_ERROR_TMO" in str(exc):
+                    raise
                 _LOGGER.exception(f"{self.label} RTU 失败 | resource=%s | tx=%s | rx=%s",
                                   self.resource, request.hex(" "), response.hex(" "))
                 raise

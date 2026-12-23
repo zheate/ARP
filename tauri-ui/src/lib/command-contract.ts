@@ -15,7 +15,7 @@ type Report = {
   spectrumAxis?: { mode: SpectrumAxisMode; minimum: number; maximum: number; wavelengthMinimum: number; wavelengthMaximum: number }
 }
 export interface CommandMap {
-  "aging.open": Entry<{}, AgingOverview>
+  "aging.open": Entry<{ restart?: number; runtimeId?: string }, AgingOverview>
   "aging.overview": Entry<{}, AgingOverview>
   "aging.stop": Entry<{ lane: number }, AgingSnapshot>
   "aging.command": Entry<{ lane: number; action: string; args: object; generation: number; runtimeId?: string }, AgingSnapshot>
@@ -23,7 +23,7 @@ export interface CommandMap {
   "app.snapshot": Entry<{ since?: Record<string, number>; cursors?: Record<string, number> }, BackendSnapshotPatch>
   "app.configure": Entry<Partial<AppConfiguration>>
   "app.stopAll": Entry<{}>
-  "app.shutdown": Entry<{}, AppShutdownResult>
+  "app.shutdown": Entry<{ windowClose?: boolean }, AppShutdownResult>
   "device.rename": Entry<{ device: "powerSupply" | "powerMeter"; resource: string; key: string; name: string }>
   "device.refresh": Entry<{ device: "powerSupply" | "powerMeter" | "spectrometer"; fail?: boolean }>
   "tec.refresh": Entry<{}>

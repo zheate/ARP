@@ -13,8 +13,8 @@ MAX_CURRENT_CENTIAMPS = 2000
 MIN_POWER_SUPPLY_COMMAND_INTERVAL_S = 1.1
 ORDINARY_AUTO_POST_STABLE_DELAY_S = 5.0
 FINAL_AUTO_POST_STABLE_DELAY_S = 10.0
-CUSTOM_HOLD_RAMP_STEP_A = 0.5
-CUSTOM_HOLD_RAMP_INTERVAL_S = 0.5
+SERIAL_RAMP_STEP_A = 0.5
+SERIAL_RAMP_INTERVAL_S = 0.2
 MAX_AUTOMATIC_SEQUENCE_POINTS = 10_000
 MAX_CUSTOM_POINT_DWELL_S = 24.0 * 60.0 * 60.0
 POWER_DROP_PROTECTION_RELATIVE_FRACTION = 0.30
@@ -77,25 +77,28 @@ class AutomaticCurrentPoint:
 
 @dataclass(frozen=True)
 class AgingSchedule:
-    """Initial sample at zero, then fixed intervals and the exact end time."""
+    """Fixed positive deadlines, including the exact end time."""
     duration_ms: int
     interval_ms: int
+    settle_ms: int = 0
 
     def __post_init__(self) -> None:
+        if type(self.settle_ms) is not int or not 0 <= self.settle_ms <= 2**53 - 1:
+            raise ValueError("首点稳定时长必须是非负毫秒整数")
         if self.duration_ms <= 0 or self.interval_ms <= 0:
             raise ValueError("老化总时长和记录间隔必须大于 0")
         if self.__len__() > 1_048_575:
             raise ValueError("老化记录超出 Excel 单表行数，请增大记录间隔")
 
     def __len__(self) -> int:
-        return 1 + (self.duration_ms + self.interval_ms - 1) // self.interval_ms
+        return (self.duration_ms + self.interval_ms - 1) // self.interval_ms
 
     def __getitem__(self, index: int) -> float:
         if index < 0:
             index += len(self)
         if not 0 <= index < len(self):
             raise IndexError(index)
-        return min(index * self.interval_ms, self.duration_ms) / 1000
+        return min((index + 1) * self.interval_ms, self.duration_ms) / 1000
 
 
 @dataclass(frozen=True)
@@ -424,9 +427,9 @@ def automatic_post_stable_delay_s(index: int, point_count: int) -> float:
 def build_custom_hold_ramp_currents(
     start_current_a: float,
     target_current_a: float,
-    step_a: float = CUSTOM_HOLD_RAMP_STEP_A,
+    step_a: float = SERIAL_RAMP_STEP_A,
 ) -> tuple[float, ...]:
-    """Build upward transition setpoints, including the final hold current."""
+    """Build serial supply setpoints, including the requested measurement current."""
     start = _to_centiampere(start_current_a, "当前电流")
     target = _to_centiampere(target_current_a, "指定停留电流")
     step = _to_centiampere(step_a, "升流步长")

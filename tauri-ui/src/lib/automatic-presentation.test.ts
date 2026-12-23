@@ -10,20 +10,20 @@ const shutdown = (confirmed: boolean) => ({ requested: true, confirmed, measured
 
 test("timed aging counts scheduled readings instead of current steps and skips spectrum readiness", () => {
   const config = { agingSchedule: defaultAgingSchedule, agingRecordMinutes: "" }
-  assert.equal(agingSummary(config).count, 25)
-  assert.equal(agingSummary({ agingRecordMinutes: "5, 10" }).count, 3)
-  assert.equal(agingSummary({ agingRecordMinutes: "0, 5, 10" }).count, 3)
+  assert.equal(agingSummary(config).count, 24)
+  assert.equal(agingSummary({ agingRecordMinutes: "5, 10" }).count, 2)
+  assert.equal(agingSummary({ agingRecordMinutes: "0, 5, 10" }).count, 2)
   assert.equal(agingTime(defaultAgingSchedule.durationMs, defaultAgingSchedule.durationUnit), 2)
   assert.equal(agingTime(defaultAgingSchedule.intervalMs, defaultAgingSchedule.intervalUnit), 5)
   assert.equal(agingTime(86_400_000, "d"), 1)
   const plan = (durationMs: number, intervalMs: number) => agingSummary({
     ...config, agingSchedule: { ...defaultAgingSchedule, durationMs, intervalMs },
   })
-  assert.equal(plan(5000 * 3600000, 300000).count, 60001)
-  assert.equal(plan(61 * 60000, 300000).count, 14)
-  assert.equal(plan(1000, 300000).count, 2)
+  assert.equal(plan(5000 * 3600000, 300000).count, 60000)
+  assert.equal(plan(61 * 60000, 300000).count, 13)
+  assert.equal(plan(1000, 300000).count, 1)
   assert.ok(plan(60000, 0).error)
-  assert.deepEqual(agingPlan("0，0.5  3; 180"), { points: [0, 0.5, 3, 180], endMinutes: 180 })
+  assert.deepEqual(agingPlan("0，0.5  3; 180"), { points: [0.5, 3, 180], endMinutes: 180 })
   for (const invalid of ["", "0", "1.5,1", "2,2", "-1,5", "1,,2", "NaN"]) assert.equal(agingPlan(invalid), null)
   const running = auto({ state: "waiting_voltage", agingRecordCount: 4, savedPointCount: 2,
     currentDwellElapsedS: 61, currentDwellS: 10800,

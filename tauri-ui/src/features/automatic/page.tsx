@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { AgingPowerChart, PowerEfficiencyChart, PowerRealtimeChart, SpectrumRealtimeChart } from "@/features/charts/realtime"
 import { UpdateConfig, configurationsEqual } from "@/features/configuration/model"
-import { AutomaticSpecificationsDialog, DeviceCard, DeviceSettingsDialog, DeviceSettingsKind } from "@/features/devices/settings"
+import { TestScriptDialog, DeviceCard, DeviceSettingsDialog, DeviceSettingsKind } from "@/features/devices/settings"
 import { TecSettingsDialog, tecAlarmText } from "@/features/devices/tec-control"
 import { AutomaticTestControlCard, RealtimeMetricCards, RealtimePowerReadout, RunCommand, formatFixedNumber, formatTrimmedNumber, powerMeterResourceLabel } from "@/features/shared/controls"
 import { sameAutomaticTestState, sameDeviceSnapshot, sameMeasurements, sameTecSnapshot } from "@/features/shared/snapshot-equality"
@@ -34,7 +34,7 @@ type AutomaticSetupProps = {
   controlsLocked: boolean
   pending: boolean
   freezeReadiness: boolean
-  saveConfiguration: () => Promise<void>
+  saveConfiguration: (patch?: Partial<AppConfiguration>) => Promise<void>
   testScripts: TestScript[]
   onScriptSelect: (scriptId: string) => void
   onNewScript: () => void
@@ -210,7 +210,7 @@ export const AutomaticPage = memo(function AutomaticPage({
   latestPointMarkerStyle: LatestPointMarkerStyle
   pending: boolean
   run: RunCommand
-  saveConfiguration: () => Promise<void>
+  saveConfiguration: (patch?: Partial<AppConfiguration>) => Promise<void>
   testScripts: TestScript[]
   onScriptSelect: (scriptId: string) => void
   onCreateScript: (name: string) => Promise<void>
@@ -225,7 +225,6 @@ export const AutomaticPage = memo(function AutomaticPage({
   const auto = snapshot?.automaticTest
   const completed = auto?.state === "completed" && Boolean(auto.terminalOutcome)
   const [openSettings, setOpenSettings] = useState<DeviceSettingsKind | "tec" | null>(null)
-  const [specificationsOpen, setSpecificationsOpen] = useState(false)
   const [testSettingsOpen, setTestSettingsOpen] = useState(false)
   const [newScriptOpen, setNewScriptOpen] = useState(false)
   const [deletingScript, setDeletingScript] = useState(false)
@@ -295,6 +294,11 @@ export const AutomaticPage = memo(function AutomaticPage({
   const serialLabel = serial?.model ?? "CH341"
   const serialVoltage = serial ? config[serial.voltageKey] : 0
   const serialResource = serial ? config[serial.resourceKey] : ""
+  const powerSupply = snapshot?.devices.powerSupply
+  const supplyName = identityFor(powerSupply, serial ? serialResource : config.ch341SelectedLocationPath, config.powerSupplyKind, config.azAddress)?.name
+  const supplyModel = config.powerSupplyKind === "az"
+    ? "地址 " + config.azAddress.toString(16).toUpperCase() + " · " + (supplyName || serialLabel)
+    : supplyName || serialLabel
   const powerSupplySummary = config.powerSupplyKind === "ch341"
     ? `CH341 · ${config.initialCurrentA}A → ${config.targetCurrentA}A (${config.currentStepA}A)`
     : `${serialLabel} · ${config.initialCurrentA}A → ${config.targetCurrentA}A (${serialVoltage}V)`
@@ -313,7 +317,6 @@ export const AutomaticPage = memo(function AutomaticPage({
   const powerMeterSummary = `${appliedPowerMeterConfig.powerMeterResource ? powerMeterResourceLabel(appliedPowerMeterConfig.powerMeterResource, snapshot?.devices.powerMeter?.resources) : "未选串口"} · ${powerMeterProfileLabel} · ${powerMeterWavelength} (×${appliedPowerMeterConfig.softwareGain})`
   const powerMeterVisibleSummary = fieldBest ? "表头读数 / 系数 ×1 · 波长由表头设置" : `${powerMeterProfileLabel} / 系数 ×${formatTrimmedNumber(appliedPowerMeterConfig.softwareGain, 6)} · ${formatTrimmedNumber(appliedPowerMeterConfig.powerMeterWavelengthNm, 3)} nm`
   const powerMeter = snapshot?.devices.powerMeter
-  const powerSupply = snapshot?.devices.powerSupply
   // The planned test point remains at the last point after shutdown.
   // TDK reports measured current; CH341 follows successful current commands.
   const liveCurrentA = powerSupply?.connected
@@ -347,13 +350,13 @@ export const AutomaticPage = memo(function AutomaticPage({
   return (
     <>
       {completed && snapshot ? <AutomaticCompletionSummary snapshot={snapshot} config={config} active={active} pending={pending} onNextDevice={onNextDevice} onViewData={onViewData} onRetryExport={onRetryExport} onChooseExportDirectory={onChooseExportDirectory} onShowDetails={onShowCompletion} /> : toolbarHost ? createPortal(
-        <AutomaticSetup config={config} testTemperatureOverride={testTemperatureOverride} update={update} active={active} dirty={dirty} controlsLocked={controlsLocked} pending={pending || deletingScript} freezeReadiness={Boolean(openSettings || specificationsOpen || testSettingsOpen || newScriptOpen)} saveConfiguration={saveConfiguration} testScripts={testScripts} onScriptSelect={onScriptSelect} onNewScript={openNewScript} onEditScript={openTestSettings} onDeleteScript={() => void deleteSelectedScript()} onNotify={onNotify} />,
+        <AutomaticSetup config={config} testTemperatureOverride={testTemperatureOverride} update={update} active={active} dirty={dirty} controlsLocked={controlsLocked} pending={pending || deletingScript} freezeReadiness={Boolean(openSettings || testSettingsOpen || newScriptOpen)} saveConfiguration={saveConfiguration} testScripts={testScripts} onScriptSelect={onScriptSelect} onNewScript={openNewScript} onEditScript={openTestSettings} onDeleteScript={() => void deleteSelectedScript()} onNotify={onNotify} />,
         toolbarHost,
       ) : null}
 
       <div className="automatic-test-workspace" data-spectrum={useSpectrometer}>
         <section className="automatic-device-rail" data-aging={timedAging} aria-label="测试设备与控制">
-          <DeviceCard title="电源" icon={Power} device={snapshot?.devices.powerSupply} model={identityFor(powerSupply, serial ? serialResource : config.ch341SelectedLocationPath, config.powerSupplyKind)?.name || serialLabel} details={[["接口", config.powerSupplyKind !== "ch341" ? serialResource : config.ch341SelectedLocationPath], ["电流计划", currentPlanSummary], ["目标电压", config.powerSupplyKind !== "ch341" ? `${serialVoltage} V` : "不适用"]]} disabled={controlsLocked} onOpenSettings={openPowerSupply} summary={powerSupplySummary} visibleSummary={powerSupplyVisibleSummary} />
+          <DeviceCard title="电源" icon={Power} device={snapshot?.devices.powerSupply} model={supplyModel} details={[["接口", config.powerSupplyKind !== "ch341" ? serialResource : config.ch341SelectedLocationPath], ["电流计划", currentPlanSummary], ["目标电压", config.powerSupplyKind !== "ch341" ? `${serialVoltage} V` : "不适用"]]} disabled={controlsLocked} onOpenSettings={openPowerSupply} summary={powerSupplySummary} visibleSummary={powerSupplyVisibleSummary} />
           <DeviceCard title="功率计" icon={Gauge} device={snapshot?.devices.powerMeter} model={identityFor(powerMeter, appliedPowerMeterConfig.powerMeterResource)?.name || (appliedPowerMeterConfig.powerMeterResource ? powerMeterResourceLabel(appliedPowerMeterConfig.powerMeterResource, powerMeter?.resources).split("|")[0].trim().replace(/功率计$/, "") : "未选择")} details={[["接口", powerMeterResourceValue(appliedPowerMeterConfig.powerMeterResource)], ["设备", powerMeter?.detail || "未连接"], ["系数方案", powerMeterProfileLabel], ["校准波长", powerMeterWavelength], ["功率系数", `× ${appliedPowerMeterConfig.softwareGain}`]]} disabled={controlsLocked} onOpenSettings={openPowerMeter} summary={powerMeterSummary} visibleSummary={powerMeterVisibleSummary} />
           {!timedAging && <DeviceCard title="光谱仪" icon={Radio} device={snapshot?.devices.spectrometer} model="Ocean Insight" details={[["设备", config.spectrometerResource || spectrometer?.detail || "未选择"], ["积分时间", `${config.integrationTimeUs} μs`], ["PIB 范围", `${config.pibCenterWavelengthNm} ± ${config.pibHalfRangeNm} nm`], ["FWHM 上限", `${config.fwhmMaximumNm} nm`]]} disabled={controlsLocked} onOpenSettings={openSpectrometer} summary={spectrometerSummary} visibleSummary={spectrometerVisibleSummary} />}
           {!timedAging && <DeviceCard title="TEC 温控" icon={Thermometer} device={{ state: tecError ? "error" : tec?.connected ? "connected" : "disconnected", label: "TEC 温控", detail: tecError }} model="TLTP-TEC1210-2" details={tecDetails} disabled={controlsLocked || !active} onOpenSettings={openTec} visibleSummary={tecSummary} />}
@@ -383,7 +386,7 @@ export const AutomaticPage = memo(function AutomaticPage({
             <RealtimeMetricCards
               spectrumOnly
               config={config}
-              onOpenSpecifications={() => setSpecificationsOpen(true)}
+              onOpenSpecifications={controlsLocked ? undefined : openSpectrometer}
               spectrometer={spectrometer}
             />
           } />}
@@ -391,8 +394,7 @@ export const AutomaticPage = memo(function AutomaticPage({
       </div>
       {openSettings === "tec" && <TecSettingsDialog active={active && !controlsLocked} onClose={closeSettings} pending={pending} run={run} tec={tec} />}
       {openSettings && openSettings !== "tec" && <DeviceSettingsDialog active={active} config={config} kind={openSettings} onClose={closeSettings} onSave={saveConfiguration} onScriptSelect={onScriptSelect} open pending={pending} run={run} snapshot={snapshot} update={update} />}
-      {specificationsOpen && <AutomaticSpecificationsDialog active={active} config={config} onClose={() => setSpecificationsOpen(false)} onSave={saveConfiguration} pending={pending} update={update} />}
-      {testSettingsOpen && <AutomaticSpecificationsDialog active={active && !controlsLocked} config={config} editScript onClose={() => setTestSettingsOpen(false)} onSave={saveConfiguration} pending={pending} snapshot={snapshot} update={update} />}
+      {testSettingsOpen && <TestScriptDialog active={active && !controlsLocked} config={config} onClose={() => setTestSettingsOpen(false)} onSave={saveConfiguration} pending={pending} snapshot={snapshot} update={update} />}
       {newScriptOpen && <SaveScriptDialog onClose={() => setNewScriptOpen(false)} onSave={onCreateScript} />}
     </>
   )

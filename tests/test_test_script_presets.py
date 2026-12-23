@@ -27,7 +27,7 @@ class TestScriptPresetTests(unittest.TestCase):
             station = HeadlessBackend(settings).runtime
             plan = station.configuration["agingSchedule"]
             self.assertEqual((plan["durationUnit"], plan["intervalUnit"]), ("h", "min"))
-            self.assertEqual(list(station._automatic_settings().aging_record_times_s), list(range(0, 7201, 300)))
+            self.assertEqual(list(station._automatic_settings().aging_record_times_s), list(range(300, 7201, 300)))
 
     def test_interval_preset_preserves_distinct_units_across_restart(self):
         with tempfile.TemporaryDirectory() as directory:

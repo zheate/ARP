@@ -21,6 +21,8 @@ export type CanvasChartLine = {
   pointShape?: "circle" | "triangle"
   pointStyle?: "solid" | "hollow"
   pointSize?: number
+  /** Fit markers to a regular sampling interval, in x-axis units. */
+  pointInterval?: number
   lineWidth?: number
   interpolation?: "linear" | "monotone"
   dash?: number[]
@@ -71,7 +73,7 @@ type CanvasLineChartProps = {
   lines: CanvasChartLine[]
   hiddenLineKeys?: ReadonlySet<string>
   xDomain?: [number, number]
-  xTicks?: number[]
+  xTicks?: number[] | ((plotWidth: number) => number[])
   yDomain?: [number, number]
   yMinimumLimit?: number
   rightYDomain?: [number, number]
@@ -80,6 +82,8 @@ type CanvasLineChartProps = {
   ariaLabel: string
   preserveAllPoints?: boolean
   tightInsets?: boolean
+  hideYTickLabels?: boolean
+  highlightXRange?: readonly [number, number]
   /** Scale axis text, gutters and latest-point markers for distant viewing. */
   displayScale?: number
   xLabel?: string
@@ -118,6 +122,7 @@ type HoverState = { index: number } | null
 type PendingHover = { index: number; pointerX: number; pointerY: number } | null
 type AxisScale = { min: number; max: number; ticks: number[] }
 type ChartLayout = {
+  hideYTickLabels: boolean
   left: number
   right: number
   top: number
@@ -302,7 +307,7 @@ function buildLayout(
   lines: CanvasChartLine[],
   size: ChartSize,
   xDomain?: [number, number],
-  xTicks?: number[],
+  xTicks?: CanvasLineChartProps["xTicks"],
   yDomain?: [number, number],
   yMinimumLimit?: number,
   rightYDomain?: [number, number],
@@ -310,9 +315,10 @@ function buildLayout(
   yLabel?: string,
   tightInsets = false,
   displayScale = 1,
+  hideYTickLabels = false,
 ): ChartLayout {
   const hasRightAxis = lines.some((line) => line.yAxisId === "right")
-  const left = (tightInsets ? 52 : 64) * displayScale
+  const left = (hideYTickLabels ? 8 : tightInsets ? 52 : 64) * displayScale
   // DOM sprites may extend beyond the clipped curve, including its top/right edges.
   let markerRightGutter = 0
   let markerTopGutter = 0
@@ -337,7 +343,9 @@ function buildLayout(
     }
   }
   const automaticXExtent = paddedExtent(xValues, false)
-  const x = xDomain ? fixedScale(xDomain, xTicks) : createScale(automaticXExtent[0], automaticXExtent[1], Math.max(3, Math.floor(size.width / 110)))
+  const plotWidth = Math.max(1, size.width - left - right)
+  const ticks = typeof xTicks === "function" ? xTicks(plotWidth) : xTicks
+  const x = xDomain ? fixedScale(xDomain, ticks) : createScale(automaticXExtent[0], automaticXExtent[1], Math.max(3, Math.floor(size.width / 110)))
   const leftValues: number[] = []
   const rightValues: number[] = []
   if ((!yDomain || hasRightAxis) && data.seriesIndexes) {
@@ -366,11 +374,12 @@ function buildLayout(
   const leftExtent = paddedExtent(leftValues, true)
   const rightExtent = paddedExtent(rightValues, true)
   return {
+    hideYTickLabels,
     left,
     right,
     top,
     bottom,
-    plotWidth: Math.max(1, size.width - left - right),
+    plotWidth,
     plotHeight,
     x,
     leftY: applyMinimumLimit(
@@ -463,7 +472,8 @@ function drawPoint(
     context.shadowBlur = 6
   }
   context.fill()
-  context.stroke()
+  // On tiny filled markers the outline would obscure the series color.
+  if (hollow || size > 3) context.stroke()
   context.restore()
 }
 
@@ -629,7 +639,7 @@ function drawBaseChart(
   context.textAlign = "right"
   context.textBaseline = "middle"
   context.fillStyle = lines.find((line) => line.yAxisId !== "right")?.axisColor || muted
-  for (const tick of layout.leftY.ticks) {
+  for (const tick of layout.hideYTickLabels ? [] : layout.leftY.ticks) {
     const y = mapY(tick, layout.leftY, layout)
     context.fillText(formatTick(tick, layout.leftY), layout.left - 7 * displayScale, y)
   }
@@ -753,6 +763,8 @@ function drawBaseChart(
     context.setLineDash([])
 
     if (line.showPoints) {
+      const spacing = line.pointInterval ? line.pointInterval * layout.plotWidth / (layout.x.max - layout.x.min) : Infinity
+      const pointSize = Math.min(line.pointSize ?? 8, Math.max(2, spacing - 1))
       for (const index of lineIndexes) {
         if (visibleMask && !visibleMask[index]) continue
         const xValue = data.valueAt(index, xKey)
@@ -760,7 +772,6 @@ function drawBaseChart(
         if (xValue === null || yValue === null || xValue < layout.x.min || xValue > layout.x.max) continue
         const x = mapX(xValue, layout)
         const y = mapY(yValue, scale, layout)
-        const pointSize = line.pointSize ?? 8
         drawPoint(context, x, y, line.color, line.pointShape ?? "circle", pointSize, line.pointStyle, chartBackground)
         if (line.pointValueUnit) {
           pointValues.push({ x, y, value: yValue, unit: line.pointValueUnit, color: line.color, markerRadius: pointSize / 2 })
@@ -890,7 +901,7 @@ function tooltipNumber(value: number): string {
   return value.toLocaleString(undefined, { maximumFractionDigits: 4 })
 }
 
-export function CanvasLineChart({ keepAxesOnEmpty, data = EMPTY_ROWS, columns, xKey, lines, hiddenLineKeys, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, annotations = EMPTY_ANNOTATIONS, annotationLegend = EMPTY_ANNOTATION_LEGEND, ariaLabel, preserveAllPoints = false, tightInsets = false, displayScale = 1, xLabel, xTickSuffix, yLabel, appearance: appearanceOverride, onPointSelect, selectedPoints, xValueFormatter, tooltipFormat }: CanvasLineChartProps) {
+export function CanvasLineChart({ keepAxesOnEmpty, data = EMPTY_ROWS, columns, xKey, lines, hiddenLineKeys, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, annotations = EMPTY_ANNOTATIONS, annotationLegend = EMPTY_ANNOTATION_LEGEND, ariaLabel, preserveAllPoints = false, tightInsets = false, hideYTickLabels = false, highlightXRange, displayScale = 1, xLabel, xTickSuffix, yLabel, appearance: appearanceOverride, onPointSelect, selectedPoints, xValueFormatter, tooltipFormat }: CanvasLineChartProps) {
   const { appearance } = useAppearance()
   const chartAppearance = useMemo(() => appearanceOverride ? { ...appearance, ...appearanceOverride } : appearance, [appearance, appearanceOverride])
   const containerRef = useRef<HTMLDivElement>(null)
@@ -918,8 +929,8 @@ export function CanvasLineChart({ keepAxesOnEmpty, data = EMPTY_ROWS, columns, x
     return () => observer.disconnect()
   }, [])
   const layout = useMemo(
-    () => buildLayout(chartData, xKey, lines, size, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, xLabel, yLabel, tightInsets, displayScale),
-    [chartData, displayScale, lines, rightYDomain, size, tightInsets, xDomain, xKey, xLabel, xTicks, yDomain, yLabel, yMinimumLimit],
+    () => buildLayout(chartData, xKey, lines, size, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, xLabel, yLabel, tightInsets, displayScale, hideYTickLabels),
+    [chartData, displayScale, hideYTickLabels, lines, rightYDomain, size, tightInsets, xDomain, xKey, xLabel, xTicks, yDomain, yLabel, yMinimumLimit],
   )
   const visibleLines = useMemo(
     () => hiddenLineKeys?.size ? lines.filter((line) => !hiddenLineKeys.has(line.key)) : lines,
@@ -1162,6 +1173,8 @@ export function CanvasLineChart({ keepAxesOnEmpty, data = EMPTY_ROWS, columns, x
     scheduleHover({ index: nearestRowIndex(chartData, xKey, target), pointerX, pointerY })
   }
 
+  const bandStart = highlightXRange ? Math.max(layout.x.min, highlightXRange[0]) : 0
+  const bandEnd = highlightXRange ? Math.min(layout.x.max, highlightXRange[1]) : 0
   const tooltipLeft = Math.min(Math.max(8, pointerRef.current.x + 14), Math.max(8, size.width - TOOLTIP_ESTIMATED_WIDTH))
   const tooltipTop = Math.min(Math.max(8, pointerRef.current.y - 22), Math.max(8, size.height - TOOLTIP_ESTIMATED_HEIGHT))
 
@@ -1189,6 +1202,8 @@ export function CanvasLineChart({ keepAxesOnEmpty, data = EMPTY_ROWS, columns, x
       } : undefined}
       ref={containerRef}
     >
+      {bandEnd > bandStart && <span className="pointer-events-none absolute bg-primary/10" aria-hidden="true" data-chart-band=""
+        style={{ left: mapX(bandStart, layout), top: layout.top, width: mapX(bandEnd, layout) - mapX(bandStart, layout), height: layout.plotHeight }} />}
       <canvas aria-label={ariaLabel} className="absolute inset-0 size-full" ref={baseCanvasRef} role="img" />
       {markerLines.map((line) => {
         const markerSize = (line.pointSize ?? latestPointMarkerSize(line.latestPointStyle)) * displayScale

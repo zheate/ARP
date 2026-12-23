@@ -90,7 +90,7 @@ class StationRuntimeTests(unittest.TestCase):
                     "customCurrentPoints": [{"currentA": 8, "dwellS": 1}],
                 })
                 settings = station._automatic_settings()
-                self.assertEqual(settings.aging_record_times_s, (0, 30, 180, 10800))
+                self.assertEqual(settings.aging_record_times_s, (30, 180, 10800))
                 self.assertFalse(settings.use_spectrometer)
                 self.assertEqual(settings.current_plan_mode, "range")
                 station.power_supply_controller = _FakeController()
@@ -105,13 +105,52 @@ class StationRuntimeTests(unittest.TestCase):
             station.configure({"targetCurrentA": 16})
             station._automatic_settings()
 
-    def _run_timed_aging(self, *, kind="tdk", fault="", schedule="0, 0.01, 0.025"):
+    def test_timed_aging_serial_ramps_use_uniform_steps_and_waits(self):
+        station = self.backend.runtime
+        for kind in ("tdk", "ru", "xfr", "cotek", "az", "ch341"):
+            with self.subTest(kind=kind):
+                station.configure({
+                    "powerSupplyKind": kind, "selectedScriptId": "timed-aging",
+                    "initialCurrentA": 1, "targetCurrentA": 6, "currentStepA": 3,
+                })
+                station.automatic.start(station._automatic_settings(), power_meter_ready=True,
+                                        spectrum_meter_ready=False)
+                events = []
+                with (patch.object(station, "_wait_for_aging_power_meter"),
+                      patch.object(station, "_set_automatic_current", side_effect=events.append),
+                      patch.object(station, "_wait_automatic_duration",
+                                   side_effect=lambda seconds: events.append(("wait", seconds)) or True),
+                      patch.object(station, "_run_timed_aging_hold", side_effect=lambda _: events.append("hold"))):
+                    station._run_aging_cycle()
+                expected = []
+                for current in ([1, 4, 6] if kind == "ch341" else [i / 2 for i in range(1, 13)]):
+                    expected.append(current)
+                    if current < 6:
+                        expected.append(("wait", 1.0 if kind == "ch341" else 0.2))
+                self.assertEqual(events, [*expected, "hold"])
+                station.automatic.set_state(AutomaticTestState.IDLE)
+
+    def test_timed_aging_serial_plan_ignores_old_current_points_and_clamps_last_step(self):
+        station = self.backend.runtime
+        for target, expected in ((0.23, (0.23,)), (1.23, (0.5, 1.0, 1.23))):
+            with self.subTest(target=target):
+                station.configure({
+                    "powerSupplyKind": "tdk", "selectedScriptId": "timed-aging",
+                    "initialCurrentA": 0.11, "currentStepA": 0.17, "targetCurrentA": target,
+                })
+                station.automatic.start(station._automatic_settings(), power_meter_ready=True,
+                                        spectrum_meter_ready=False)
+                self.assertEqual(station.automatic.currents, expected)
+                station.automatic.set_state(AutomaticTestState.IDLE)
+
+    def _run_timed_aging(self, *, kind="tdk", fault="", schedule="0, 0.01, 0.025", target=5,
+                         in_flight_reading=None):
         station = self.backend.runtime
         station.configure({
             "powerSupplyKind": kind, "selectedScriptId": "timed-aging",
             ("agingSchedule" if isinstance(schedule, dict) else "agingRecordMinutes"): schedule,
             "sn": "AGING-1", "outputDir": self.temp_dir.name, "powerMeterResource": "ASRL3::INSTR",
-            "initialCurrentA": 2, "targetCurrentA": 5, "currentStepA": 2, "rampDownStepA": 3,
+            "initialCurrentA": 2, "targetCurrentA": target, "currentStepA": 2, "rampDownStepA": 3,
         })
         controller = _FakeController()
         controller.output_enabled = kind != "ch341"
@@ -127,30 +166,90 @@ class StationRuntimeTests(unittest.TestCase):
         station.latest_power_received_monotonic_s = clock.now
         if fault == "off":
             controller.set_output_enabled = MagicMock(side_effect=OSError("OFF failed"))
+        if fault == "ramp_write":
+            def write(value):
+                if value == 1.0:
+                    raise OSError("ramp write failed")
+                _FakeController.set_current(controller, value)
+            controller.set_current = MagicMock(side_effect=write)
+
+        if fault in {"slow_current", "over_current", "invalid_current", "low_current"}:
+            pending = [target - .2, target - .1]
+            def read_current():
+                if station.automatic.state != AutomaticTestState.WAITING_VOLTAGE:
+                    return controller.current_a
+                if fault == "over_current":
+                    return target + .11
+                if fault == "invalid_current":
+                    return math.nan
+                if fault == "low_current":
+                    return 0.
+                return pending.pop(0) if pending else target
+            controller.read_output_current = read_current
+
+        controller.hold_queries = []
+        def trace_read(name, read):
+            def tracked():
+                if (station.automatic.state == AutomaticTestState.WAITING_VOLTAGE
+                        and station.automatic_hold_started_at is not None):
+                    controller.hold_queries.append((name, round(clock.now - station.automatic_hold_started_at, 3)))
+                    if fault == "voltage_error" and name == "voltage":
+                        raise OSError("voltage timeout")
+                    if fault == "stop_after_current" and name == "current":
+                        station._automatic_stop.set()
+                return read()
+            return tracked
+        controller.read_output_current = trace_read("current", controller.read_output_current)
+        controller.read_output_voltage = trace_read("voltage", controller.read_output_voltage)
+
+        # A virtual clock must drive both the recorder and its independent I/O worker.
+        def virtual_monitor(end):
+            clock.end = end
+            controller.target_confirmed_at = clock.now
+            controller.monitor_end = end
+            clock.next_read = clock.now + 5
+            def poll():
+                if not station.aging_monitor_stop.is_set():
+                    station._read_aging_supply(end, end)
+                    clock.next_read = clock.now + 5
+            clock.poll = poll
+            return SimpleNamespace(set=poll)
 
         def advance(seconds):
+            if station.automatic.state == AutomaticTestState.WAITING_VOLTAGE and station.automatic_hold_started_at is None:
+                self.assertFalse(station.aging_power_points)
+                if hasattr(clock, "poll"):
+                    self.assertIn("首点稳定中", station.automatic_detail)
+                    if fault == "settle_stop":
+                        station._automatic_stop.set()
+                    if clock.now >= clock.next_read and fault != "settle_supply_timeout":
+                        clock.poll()
+                if fault != "settle_stale":
+                    station._on_power_reading(PowerMeterReading(0, 3.27, True, 0, 3, 3.27))
+                clock.now += seconds
+                return station._automatic_stop.is_set()
+            if (in_flight_reading is not None and station.automatic.state == AutomaticTestState.WAITING_VOLTAGE
+                    and clock.now == station.automatic_hold_started_at):
+                station._on_power_reading(replace(in_flight_reading, transaction_started_monotonic_s=clock.now))
             clock.now += max(seconds, 0.000001)
+            if hasattr(clock, "poll") and clock.now >= clock.next_read and clock.now < clock.end:
+                clock.poll()
+            if fault == "ramp_stop" and station.automatic.state == AutomaticTestState.SETTING_CURRENT:
+                station._automatic_stop.set()
             if station.automatic.state == AutomaticTestState.WAITING_VOLTAGE:
                 if fault == "meter" and station.aging_power_points:
                     station._on_power_failed("断开")
                 if fault == "stop" and station.aging_power_points:
                     station.automatic_terminal_reason = "操作者提前结束测试"
                     station._automatic_stop.set()
-                if fault != "stale":
-                    start = station.automatic_hold_started_at
-                    reading = PowerMeterReading(
-                        clock.now - start, 1.23456789 + len(station.aging_power_points),
-                        False, 0, 3, 111, transaction_started_monotonic_s=clock.now - 0.001,
-                    )
-                    if fault == "in_flight" and not station.aging_power_points:
-                        if clock.now - start < 0.075:
-                            # This measurement began while ramping but arrived after the command.
-                            station._on_power_reading(replace(reading, power_w=0.1, transaction_started_monotonic_s=start - 0.02))
-                        else:
-                            station._on_power_reading(reading)
-                            station._on_power_reading(replace(reading, power_w=1.4))
-                    else:
-                        station._on_power_reading(reading)
+                if fault != "stale" and not (fault == "stale_after_first" and station.aging_power_points):
+                    elapsed = clock.now - station.automatic_hold_started_at
+                    previous = fault == "in_flight" and elapsed < .75
+                    watts = 3.27 if previous else 1.23456789 + len(station.aging_power_points)
+                    station._on_power_reading(PowerMeterReading(
+                        elapsed, watts, False, 0, 3, 111,
+                        transaction_started_monotonic_s=station.automatic_hold_started_at - .01 if previous else clock.now - .001,
+                    ))
             return station._automatic_stop.is_set()
 
         with (patch("tauri_bridge.station_automatic.threading.Thread"),
@@ -158,9 +257,9 @@ class StationRuntimeTests(unittest.TestCase):
             station.start_automatic({})
         with (patch("tauri_bridge.station_automatic.time", clock),
               patch("tauri_bridge.station_runtime.time", clock),
+              patch.object(station, "_start_aging_monitor", side_effect=virtual_monitor),
               patch.object(station._automatic_stop, "wait", side_effect=advance),
-              patch.object(station, "_power_supply_command_delay", return_value=0),
-              patch.object(station, "_wait_for_automatic_stability", side_effect=AssertionError("不判稳"))):
+              patch.object(station, "_power_supply_command_delay", return_value=0)):
             station._run_automatic()
         return controller
 
@@ -171,8 +270,8 @@ class StationRuntimeTests(unittest.TestCase):
                                 "durationMs": 7200000, "intervalMs": 300000})
         station.configure({"selectedScriptId": "timed-aging", "agingSchedule": {**plan, "durationMs": 18_000_000_000}})
         times = station._automatic_settings().aging_record_times_s
-        self.assertEqual((len(times), times[0], times[1], times[-1]), (60001, 0, 300, 18000000))
-        self.assertEqual(sum(1 for _ in times), 60001)
+        self.assertEqual((len(times), times[0], times[1], times[-1]), (60000, 300, 600, 18000000))
+        self.assertEqual(sum(1 for _ in times), 60000)
         for value in (0, -1, None, True, 1.5):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 station.configure({"agingSchedule": {**plan, "intervalMs": value}})
@@ -181,17 +280,203 @@ class StationRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Excel"):
             station.configure({"agingSchedule": {**plan, "intervalMs": 1}})
         station.configure({"agingSchedule": {**plan, "durationMs": 1000}})
-        self.assertEqual(list(station._automatic_settings().aging_record_times_s), [0.0, 1.0])
+        self.assertEqual(list(station._automatic_settings().aging_record_times_s), [1.0])
 
     def test_timed_aging_first_sample_excludes_inflight_ramp_read_and_keeps_first_fresh_value(self):
         self._run_timed_aging(fault="in_flight", schedule="0.01, 0.025")
         station = self.backend.runtime
         self.assertEqual(station.automatic_terminal_outcome, "succeeded", station.automatic_terminal_reason)
         points = station.build_aging_power_snapshot()
-        self.assertEqual([p["elapsedMinutes"] for p in points], [0, 0.01, 0.025])
+        self.assertEqual([p["elapsedMinutes"] for p in points], [0.01, 0.025])
         self.assertEqual(points[0]["powerW"], 1.23456789)
-        self.assertAlmostEqual(points[0]["receivedS"], 0.10)
-        self.assertAlmostEqual(points[1]["receivedS"], 0.60, delta=0.000002)
+        self.assertGreaterEqual(points[0]["receivedS"], .75)
+        self.assertAlmostEqual(points[1]["receivedS"], 1.5, delta=0.000002)
+
+    def test_timed_aging_starts_after_current_and_samples_without_stability(self):
+        self._run_timed_aging(fault="slow_current")
+        station = self.backend.runtime
+        self.assertAlmostEqual(station.aging_power_points[0]["receivedS"], .6, delta=.000002)
+        self.assertEqual(station.aging_power_points[0]["powerW"], 1.23456789)
+        station.power_meter_reader.reset_stability_window.assert_not_called()
+
+    def test_timed_aging_settles_after_confirmed_current_before_the_full_schedule(self):
+        plan = dict(durationMs=180000, intervalMs=60000, durationUnit="min", intervalUnit="min", settleMs=12500)
+        controller = self._run_timed_aging(kind="az", target=2, fault="slow_current", schedule=plan)
+        station = self.backend.runtime
+        self.assertEqual(station.automatic_terminal_outcome, "succeeded", station.automatic_terminal_reason)
+        self.assertAlmostEqual(station.automatic_hold_started_at - controller.target_confirmed_at, 12.5)
+        self.assertAlmostEqual(controller.monitor_end - controller.target_confirmed_at, 192.5)
+        self.assertEqual([p["elapsedMinutes"] for p in station.aging_power_points], [1, 2, 3])
+        self.assertEqual(station.aging_power_points[0]["powerW"], 1.23456789)
+        self.assertAlmostEqual(station.aging_power_points[0]["receivedS"], 60, delta=.000002)
+        self.assertAlmostEqual(station.automatic_finished_at - controller.target_confirmed_at, 192.5, delta=1)
+        self.assertTrue(station.shutdown_confirmed)
+
+    def test_timed_aging_stop_during_settling(self):
+        self._check_settle_interruption("settle_stop")
+
+    def test_timed_aging_meter_timeout_during_settling(self):
+        self._check_settle_interruption("settle_stale", "读数超时")
+
+    def test_timed_aging_supply_timeout_during_settling(self):
+        self._check_settle_interruption("settle_supply_timeout", "超过 10 秒")
+
+    def _check_settle_interruption(self, fault, reason=""):
+        plan = dict(durationMs=3000, intervalMs=1000, durationUnit="min", intervalUnit="min", settleMs=30000)
+        controller = self._run_timed_aging(fault=fault, schedule=plan)
+        station = self.backend.runtime
+        self.assertIn(reason, station.automatic_terminal_reason)
+        self.assertIsNone(station.automatic_hold_started_at)
+        self.assertFalse(station.aging_power_points)
+        self.assertFalse(controller.output_enabled)
+        self.assertTrue(station.shutdown_confirmed)
+        self.assertTrue(station.aging_monitor_stop.is_set())
+
+    def test_timed_aging_settle_config_validation(self):
+        s = self.backend.runtime
+        plan = dict(s.configuration["agingSchedule"])
+        s.configure({"selectedScriptId": "timed-aging", "agingSchedule": plan})
+        self.assertEqual(s._automatic_settings().aging_record_times_s.settle_ms, 0)
+        with self.assertRaisesRegex(ValueError, "首点稳定时长单位"):
+            s.configure({"agingSchedule": {**plan, "settleUnit": "weeks"}})
+        self.assertEqual(s.configuration["agingSchedule"], plan)
+        for invalid in (-1, None, 1.2, True, "100", 2**53):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "首点稳定时长"):
+                s.configure({"agingSchedule": {**plan, "settleMs": invalid}})
+            self.assertEqual(s.configuration["agingSchedule"], plan)
+
+    def test_timed_aging_current_timeout_shuts_down_before_timing(self):
+        controller = self._run_timed_aging(fault="low_current")
+        self.assertFalse(controller.output_enabled)
+        self.assertIn("电流未达到", self.backend.runtime.automatic_terminal_reason)
+        self.assertFalse(self.backend.runtime.aging_power_points)
+
+    def test_timed_aging_current_above_tolerance_shuts_down(self):
+        controller = self._run_timed_aging(fault="over_current")
+        self.assertFalse(controller.output_enabled)
+        self.assertIn("电流超过", self.backend.runtime.automatic_terminal_reason)
+        self.assertFalse(self.backend.runtime.aging_power_points)
+
+    def test_timed_aging_invalid_current_shuts_down(self):
+        controller = self._run_timed_aging(fault="invalid_current")
+        self.assertFalse(controller.output_enabled)
+        self.assertIn("回读无效", self.backend.runtime.automatic_terminal_reason)
+        self.assertFalse(self.backend.runtime.aging_power_points)
+
+    def test_timed_aging_one_interval_records_unstable_reading_at_shutdown(self):
+        controller = self._run_timed_aging(schedule="0.01")
+        self.assertFalse(controller.output_enabled)
+        self.assertEqual(self.backend.runtime.automatic_terminal_outcome, "succeeded")
+        self.assertEqual([(p["elapsedMinutes"], p["powerW"]) for p in self.backend.runtime.aging_power_points],
+                         [(.01, 1.23456789)])
+
+    def test_timed_aging_supply_health_checks_between_records(self):
+        station = self.backend.runtime
+        with patch.object(station, "_start_tdk_voltage_read_burst") as burst:
+            controller = self._run_timed_aging(kind="az", target=2, schedule={
+                "durationUnit": "min", "intervalUnit": "min", "durationMs": 210000, "intervalMs": 60000,
+            })
+        burst.assert_not_called()
+        checks = controller.hold_queries
+        self.assertEqual([name for name, _ in checks], ["current", "voltage"] * (len(checks) // 2))
+        times = [0] + [t for name, t in checks if name == "current"] + [210]
+        self.assertTrue(all(0 <= b - a <= 5.051 for a, b in zip(times, times[1:])))
+        self.assertEqual([p["elapsedMinutes"] for p in station.aging_power_points], [1, 2, 3, 3.5])
+        self.assertTrue(station.shutdown_confirmed)
+
+    def test_timed_aging_ch341_spacing_reserves_shutdown_and_publishes_pair(self):
+        station = self.backend.runtime
+        station.power_supply_kind = "ch341"
+        controller = _FakeController()
+        controller.current_a = 1.99
+        station.power_supply_controller = controller
+        clock = SimpleNamespace(now=10.)
+        clock.monotonic = lambda: clock.now
+        clock.sleep = lambda seconds: setattr(clock, "now", clock.now + seconds)
+        reads = []
+        with (patch("tauri_bridge.station_runtime.time", clock),
+              patch("tauri_bridge.station_automatic.time", clock),
+              patch.object(station, "_wait_power_supply_command_interval", side_effect=clock.sleep),
+              patch.object(controller, "read_output_current", side_effect=lambda: reads.append(clock.now) or 1.99),
+              patch.object(controller, "read_output_voltage", side_effect=lambda: reads.append(clock.now) or 12.1)):
+            station._read_aging_supply(11., 11.)
+            self.assertFalse(reads)
+            station._read_aging_supply(15., 20.)
+            self.assertEqual(reads, [10., 11.1])
+            self.assertEqual(station.latest_power_supply_output_current_a, 1.99)
+            self.assertEqual(station.latest_power_supply_output_voltage_v, 12.1)
+
+    def test_timed_aging_only_final_record_has_no_extra_queries(self):
+        controller = self._run_timed_aging(schedule="0.05")
+        self.assertEqual(controller.hold_queries, [])
+        self.assertTrue(self.backend.runtime.shutdown_confirmed)
+
+    def test_timed_aging_failed_read_preserves_record_and_shuts_down(self):
+        controller = self._run_timed_aging(fault="voltage_error")
+        self.assertEqual(controller.hold_queries, [("current", .6), ("voltage", .6)])
+        self.assertIn("voltage timeout", self.backend.runtime.automatic_terminal_reason)
+        self.assertEqual(len(self.backend.runtime.aging_power_points), 1)
+        self.assertTrue(self.backend.runtime.shutdown_confirmed)
+
+    def test_timed_aging_stop_between_queries_skips_voltage(self):
+        controller = self._run_timed_aging(fault="stop_after_current")
+        self.assertEqual(controller.hold_queries, [("current", .6)])
+        self.assertTrue(self.backend.runtime.shutdown_confirmed)
+
+    def test_timed_aging_first_interval_is_recorded_once(self):
+        from openpyxl import load_workbook
+        controller = self._run_timed_aging(kind="az", target=2, schedule={
+            "durationUnit": "min", "intervalUnit": "min", "durationMs": 180000, "intervalMs": 60000,
+        })
+        station = self.backend.runtime
+        self.assertEqual(station.automatic_terminal_outcome, "succeeded", station.automatic_terminal_reason)
+        self.assertFalse(controller.output_enabled)
+        self.assertTrue(station.shutdown_confirmed)
+        points = station.build_aging_power_snapshot()
+        self.assertEqual([p["elapsedMinutes"] for p in points], [1, 2, 3])
+        self.assertEqual(points[0]["receivedS"], 60)
+        self.assertEqual(points[0]["powerW"], 1.23456789)
+        self.assertEqual(station.export_status, "completed", station.export_error)
+        rows = Path(station.automatic_sample_path).read_text(encoding="utf-8-sig").splitlines()
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[1], "1,1.23456789")
+        workbook = load_workbook(station.export_path, read_only=True)
+        try:
+            self.assertEqual(list(workbook["老化记录"].values)[1:],
+                             [(p["elapsedMinutes"], p["powerW"]) for p in points])
+        finally:
+            workbook.close()
+
+    def test_timed_aging_excludes_read_started_during_ramp_on_same_tick(self):
+        from combined_test.devices import PowerMeterReaderThread
+        from combined_test.models import PowerMeterSettings
+
+        # A transaction started before the final write can reach the station
+        # after it, even with an identical coarse clock stamp. Delay delivery.
+        reader = PowerMeterReaderThread(PowerMeterSettings(
+            "OPHIR::USB::TEST", 976, 1, 50, 3, .2, "ophir",
+        ))
+        meter = MagicMock()
+        meter.test.return_value = "OK"
+        meter.read_power_w.return_value = 0.125
+        readings = []
+        reader.reading.connect(readings.append)
+        reader.reading.connect(lambda _: reader.stop())
+        with patch("tools.power_meter_mvp.OphirPowerMeter", return_value=meter):
+            reader.run()
+        self.assertEqual(len(readings), 1)
+        self._run_timed_aging(kind="az", target=2, in_flight_reading=readings[0])
+        station = self.backend.runtime
+        self.assertEqual(station.automatic_terminal_outcome, "succeeded", station.automatic_terminal_reason)
+        self.assertEqual(station.aging_power_points[0]["powerW"], 1.23456789)
+
+    def test_timed_aging_stale_after_first_interval_shuts_down_and_keeps_only_first(self):
+        controller = self._run_timed_aging(fault="stale_after_first", schedule="1,3")
+        station = self.backend.runtime
+        self.assertEqual(station.automatic_terminal_outcome, "aborted_shutdown_confirmed")
+        self.assertIn("读数超时", station.automatic_terminal_reason)
+        self.assertFalse(controller.output_enabled)
+        self.assertEqual([p["powerW"] for p in station.aging_power_points], [1.23456789])
 
     def test_timed_aging_partial_interval_reaches_csv_and_excel_in_interval_units(self):
         import csv
@@ -206,15 +491,15 @@ class StationRuntimeTests(unittest.TestCase):
         with Path(station.automatic_sample_path).open(encoding="utf-8-sig", newline="") as stream:
             backup = list(csv.reader(stream))
         self.assertEqual(backup[0], ["时间 (min)", "功率 (W)"])
-        self.assertEqual(len(backup), 5)
-        self.assertEqual(backup[1], ["0", "1.23456789"])
+        self.assertEqual(len(backup), 4)
+        self.assertEqual(backup[1], ["0.01", "1.23456789"])
         wb = load_workbook(station.export_path, read_only=True)
         try:
             rows = list(wb["老化记录"].values)
             self.assertEqual(rows[0], tuple(backup[0]))
-            self.assertEqual(len(rows), 5)
-            self.assertEqual(rows[1], (0, 1.23456789))
-            for i, due in enumerate((0.0, 0.6, 1.2, 1.5), 1):
+            self.assertEqual(len(rows), 4)
+            self.assertEqual(rows[1], (0.01, 1.23456789))
+            for i, due in enumerate((0.6, 1.2, 1.5), 1):
                 self.assertEqual(len(backup[i]), 2)
                 self.assertAlmostEqual(rows[i][0] * 60, due)
                 self.assertAlmostEqual(float(backup[i][0]) * 60, due)
@@ -237,7 +522,7 @@ class StationRuntimeTests(unittest.TestCase):
         lines = Path(station.automatic_sample_path).read_text(encoding="utf-8-sig").splitlines()
         self.assertEqual(len(lines), 2)
         self.assertEqual(lines[0], "时间 (h),功率 (W)")
-        self.assertEqual(lines[1].split(",")[0], "0")
+        self.assertAlmostEqual(float(lines[1].split(",")[0]), .6 / 3600)
         self.assertEqual(float(lines[1].split(",")[-1]), 1.23456789)
 
     def test_timed_aging_preserves_all_times_and_exports_after_shutdown(self):
@@ -245,14 +530,18 @@ class StationRuntimeTests(unittest.TestCase):
         station = self.backend.runtime
         controller = self._run_timed_aging()
         self.assertEqual(station.automatic_terminal_outcome, "succeeded", station.automatic_terminal_reason)
-        self.assertEqual(controller.writes, [2, 4, 5, 2, 0])
+        self.assertEqual(controller.writes, [i / 2 for i in range(1, 11)] + [i / 2 for i in range(9, -1, -1)])
+        self.assertEqual(station.record_store.current_session.settings["rampDownStepA"], 0.5)
+        self.assertEqual(station.record_store.current_session.settings["rampDownIntervalS"], 0.2)
+        self.assertEqual(station.record_store.current_session.settings["initialCurrentA"], 0.5)
+        self.assertEqual(station.record_store.current_session.settings["currentStepA"], 0.5)
         self.assertFalse(controller.output_enabled)
         self.assertTrue(station.shutdown_confirmed)
         self.assertEqual(station.export_status, "completed", station.export_error)
         workbook = load_workbook(station.export_path, read_only=True)
         try:
             rows = list(workbook["老化记录"].values)[1:]
-            self.assertEqual([r[0] for r in rows], [0, 0.01, 0.025])
+            self.assertEqual([r[0] for r in rows], [0.01, 0.025])
             self.assertEqual(dict(workbook["测试条件"].values)["目标电流 (A)"], 5)
             for index, row in enumerate(rows):
                 self.assertEqual(len(row), 2)
@@ -315,7 +604,7 @@ class StationRuntimeTests(unittest.TestCase):
         station.retry_automatic_export({"outputDir": str(Path(self.temp_dir.name) / "retry")})
         self.assertEqual(station.export_status, "completed", station.export_error)
         self.assertTrue(Path(station.export_path).is_file())
-        self.assertEqual(len(station.aging_power_points), 3)
+        self.assertEqual(len(station.aging_power_points), 2)
 
     def test_timed_aging_start_failure_shuts_down_enabled_serial_output(self):
         station = self.backend.runtime
@@ -327,6 +616,80 @@ class StationRuntimeTests(unittest.TestCase):
             station.start_automatic({})
         self.assertFalse(station.power_supply_controller.output_enabled)
         self.assertTrue(station.shutdown_confirmed)
+
+    def test_timed_aging_fractional_target_is_sent_once_before_shutdown(self):
+        controller = self._run_timed_aging(target=2.23)
+        self.assertEqual(controller.writes, [0.5, 1, 1.5, 2, 2.23, 1.73, 1.23, 0.73, 0.23, 0])
+        self.assertEqual(self.backend.runtime.automatic_terminal_outcome, "succeeded")
+
+    def test_timed_aging_intermediate_write_failure_aborts_ramp_and_shuts_down(self):
+        controller = self._run_timed_aging(fault="ramp_write")
+        self.assertEqual([c.args[0] for c in controller.set_current.call_args_list], [0.5, 1, 0])
+        self.assertFalse(controller.output_enabled)
+        self.assertTrue(self.backend.runtime.shutdown_confirmed)
+        self.assertFalse(self.backend.runtime.aging_power_points)
+        self.assertIn("ramp write failed", self.backend.runtime.automatic_terminal_reason)
+
+    def test_timed_aging_stop_during_first_step_shuts_down_without_starting_hold(self):
+        controller = self._run_timed_aging(fault="ramp_stop")
+        self.assertEqual(controller.writes, [0.5, 0])
+        self.assertFalse(controller.output_enabled)
+        self.assertTrue(self.backend.runtime.shutdown_confirmed)
+        self.assertFalse(self.backend.runtime.aging_power_points)
+
+    def test_timed_aging_serial_shutdown_overrides_saved_steps_without_changing_other_scripts(self):
+        station = self.backend.runtime
+        for kind in ("tdk", "ru", "xfr", "cotek", "az"):
+            with self.subTest(kind=kind):
+                station.configure({
+                    "powerSupplyKind": kind, "selectedScriptId": "timed-aging",
+                    "initialCurrentA": 1, "targetCurrentA": 6,
+                    "rampDownStepA": 5, "rampDownIntervalS": 1.1,
+                })
+                station.automatic.settings = station._automatic_settings()
+                controller = _FakeController()
+                station.power_supply_controller = controller
+                station.active_current_a = controller.current_a = 6
+                with patch("tauri_bridge.station_automatic.time.sleep") as sleep:
+                    station.safe_ramp_down()
+                self.assertEqual(controller.writes, [i / 2 for i in range(11, -1, -1)])
+                self.assertEqual([call.args for call in sleep.call_args_list], [(0.2,)] * 11)
+                self.assertFalse(controller.output_enabled)
+                self.assertTrue(station.shutdown_confirmed)
+                self.assertEqual(station.configuration["rampDownStepA"], 5)
+                self.assertEqual(station.configuration["rampDownIntervalS"], 1.1)
+                station.power_supply_controller = None
+                station.automatic.settings = None
+
+    def test_timed_aging_emergency_shutdown_before_run_uses_half_amp_steps(self):
+        station = self.backend.runtime
+        station.configure({"powerSupplyKind": "tdk", "selectedScriptId": "timed-aging"})
+        station.power_supply_controller = controller = _FakeController()
+        station.active_current_a = controller.current_a = 1.2
+        with patch("tauri_bridge.station_automatic.time.sleep") as sleep:
+            station.request_emergency_stop()
+            station._emergency_ramp_thread.join(2)
+        self.assertEqual(controller.writes, [0.7, 0.2, 0])
+        self.assertEqual([call.args for call in sleep.call_args_list], [(0.2,), (0.2,)])
+        self.assertTrue(station.shutdown_confirmed)
+
+    def test_timed_aging_long_shutdown_only_extends_wait_while_current_is_dropping(self):
+        station = self.backend.runtime
+        station.configure({"powerSupplyKind": "tdk", "selectedScriptId": "timed-aging",
+                           "targetCurrentA": 42})
+        station.automatic.settings = station._automatic_settings()
+        station.automatic.set_state(AutomaticTestState.RAMPING_DOWN)
+        station.active_current_a = 42
+        worker = MagicMock()
+        worker.join.side_effect = lambda _: setattr(station, "active_current_a", 13)
+        worker.is_alive.side_effect = [True, False]
+        station._wait_for_shutdown_thread(worker, "timeout")
+        self.assertEqual([call.args for call in worker.join.call_args_list], [(30.0,), (30.0,)])
+        stalled = MagicMock()
+        stalled.is_alive.return_value = True
+        with self.assertRaisesRegex(RuntimeError, "timeout"):
+            station._wait_for_shutdown_thread(stalled, "timeout")
+        stalled.join.assert_called_once_with(30.0)
 
     def test_timed_aging_ch341_powers_on_and_confirms_off(self):
         controller = self._run_timed_aging(kind="ch341")
@@ -351,6 +714,7 @@ class StationRuntimeTests(unittest.TestCase):
 
     def test_timed_aging_operator_stop(self):
         controller = self._run_timed_aging(fault="stop")
+        self.assertEqual(controller.writes[-10:], [i / 2 for i in range(9, -1, -1)])
         self.assertFalse(controller.output_enabled)
         self.assertEqual(self.backend.runtime.automatic_terminal_outcome, "stopped_shutdown_confirmed")
         self.assertEqual(len(self.backend.runtime.aging_power_points), 1)
@@ -407,7 +771,6 @@ class StationRuntimeTests(unittest.TestCase):
         station.automatic.current_index = 0
         station.automatic.state = AutomaticTestState.WAITING_STABLE
         station.power_meter_reader = MagicMock(is_ready=True)
-        station.power_meter_reader.reset_stability_window.return_value = 7
         station._begin_automatic_measurement_window(0.6)
         reading = PowerMeterReading(
             elapsed_s=3.3, power_w=1.3, stable=False, stable_span_w=0.05,
@@ -446,7 +809,6 @@ class StationRuntimeTests(unittest.TestCase):
         station.automatic.current_index = 0
         station.automatic.state = AutomaticTestState.WAITING_STABLE
         station.power_meter_reader = MagicMock(is_ready=True)
-        station.power_meter_reader.reset_stability_window.return_value = 7
         station._begin_automatic_measurement_window(0.6)
         reading = PowerMeterReading(
             elapsed_s=3.3, power_w=1.3, stable=False, stable_span_w=0.05,
@@ -479,6 +841,8 @@ class StationRuntimeTests(unittest.TestCase):
         station.automatic.current_index = index
         station.automatic.dwell_times_s = (dwell,) * point_count
         current_a = station.automatic.current_a
+        # This fixture measures the stable hold after reaching the requested point.
+        station.active_current_a = current_a
         station.automatic.state = AutomaticTestState.WAITING_VOLTAGE
         station.automatic_stability_generation = 0
         station.power_meter_reader = MagicMock(is_ready=True)
@@ -1017,7 +1381,8 @@ class StationRuntimeTests(unittest.TestCase):
                     readiness = station.automatic_readiness()
                     if kind == "tdk" or interval_s >= 1.1:
                         self.assertTrue(readiness["ready"], readiness["blockers"])
-                        self.assertEqual(station._require_automatic_ready().ramp_down_interval_s, interval_s)
+                        self.assertEqual(station._require_automatic_ready().ramp_down_interval_s,
+                                         0.2 if kind == "tdk" else interval_s)
                     else:
                         self.assertEqual(
                             readiness["blockers"],
@@ -1026,7 +1391,96 @@ class StationRuntimeTests(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, "1.1 s"):
                             station._require_automatic_ready()
 
-    def test_tdk_automatic_start_and_shutdown_use_short_configured_ramp_interval(self) -> None:
+    def test_automatic_serial_transitions_only_measure_and_record_planned_points(self):
+        station = self.backend.runtime
+        for kind in ("tdk", "ru", "xfr", "cotek", "az", "ch341"):
+            for custom in (False, True):
+                if custom and kind == "ch341":
+                    continue
+                with self.subTest(kind=kind, custom=custom):
+                    station.configure({
+                        "powerSupplyKind": kind, "selectedScriptId": "hold-points" if custom else "standard",
+                        "currentPlanMode": "custom" if custom else "range",
+                        "initialCurrentA": 0.25 if custom else 1, "targetCurrentA": 4.23, "currentStepA": 3,
+                        "customCurrentPoints": [{"currentA": a, "dwellS": 2} for a in (1, 4, 4.23)],
+                        "rampDownStepA": 5, "rampDownIntervalS": 1.1,
+                    })
+                    controller = _FakeController()
+                    controller.require_voltage = MagicMock()
+                    controller.validate_current = MagicMock()
+                    station.power_supply_controller = controller
+                    station.active_current_a = 0
+                    settings = station._automatic_settings()
+                    station.automatic.start(settings, power_meter_ready=True, spectrum_meter_ready=False)
+                    self.assertEqual(station.automatic.currents, (1, 4, 4.23))
+                    self.assertEqual(station.automatic.dwell_times_s, (2, 2, 2) if custom else (0, 0, 0))
+                    reading = PowerMeterReading(1, 2, True, 0, 1, 2)
+                    waits, measurements, bursts = [], [], []
+
+                    def measure(*args, **kwargs):
+                        measurements.append(controller.current_a)
+                        return reading, None, 0, 0
+
+                    def wait(seconds):
+                        waits.append((controller.current_a, seconds))
+                        return True
+
+                    with (patch.object(station, "_wait_for_automatic_acquisition"),
+                          patch.object(station, "_power_supply_command_delay", return_value=0),
+                          patch.object(station, "_start_tdk_voltage_read_burst",
+                                       side_effect=lambda: bursts.append(controller.current_a)),
+                          patch.object(station, "_wait_automatic_duration", side_effect=wait),
+                          patch.object(station, "_wait_for_automatic_stability", side_effect=measure),
+                          patch.object(station, "_read_stable_point_voltage", return_value=(reading, None, 12)) as voltage,
+                          patch.object(station.record_store, "queue") as queue):
+                        for index, current in enumerate(station.automatic.currents):
+                            station.automatic.current_index = index
+                            station._run_automatic_point(index, current, settings)
+                    station.power_supply_controller = None
+                    station.automatic.set_state(AutomaticTestState.IDLE)
+                    expected = [1, 4, 4.23]
+                    self.assertEqual(measurements, expected)
+                    self.assertEqual([call.args[1] for call in voltage.call_args_list], expected)
+                    self.assertEqual([call.args[0].current_a for call in queue.call_args_list], expected)
+                    if kind == "ch341":
+                        self.assertEqual(controller.writes, expected)
+                        self.assertEqual(waits, [])
+                    else:
+                        self.assertEqual(controller.writes, [0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.23])
+                        self.assertEqual(waits, [(a, 0.2) for a in (0.5, 1.5, 2, 2.5, 3, 3.5)])
+                        self.assertEqual(bursts, expected)
+                        self.assertEqual((settings.ramp_down_step_a, settings.ramp_down_interval_s), (0.5, 0.2))
+
+    def test_automatic_serial_stop_between_steps_skips_point_and_shuts_down(self):
+        station = self.backend.runtime
+        station.configure({"powerSupplyKind": "tdk", "selectedScriptId": "standard",
+                           "initialCurrentA": 1, "targetCurrentA": 4, "currentStepA": 3})
+        station.power_supply_controller = controller = _FakeController()
+        settings = station._automatic_settings()
+        station.automatic.start(settings, power_meter_ready=True, spectrum_meter_ready=False)
+        station.automatic.current_index = 1
+        station.active_current_a = controller.current_a = 1
+
+        def stop_on_wait(seconds):
+            station._automatic_stop.set()
+            return True
+
+        with (patch.object(station, "_wait_for_automatic_acquisition"),
+              patch.object(station._automatic_stop, "wait", side_effect=stop_on_wait),
+              patch.object(station, "_wait_for_automatic_stability") as measure,
+              patch.object(station.record_store, "queue") as queue,
+              patch.object(station, "_start_tdk_voltage_read_burst") as burst,
+              patch("tauri_bridge.station_automatic.time.sleep")):
+            with self.assertRaisesRegex(RuntimeError, "已停止"):
+                station._run_automatic_point(1, 4, settings)
+            station.safe_ramp_down()
+        self.assertEqual(controller.writes, [1.5, 1, 0.5, 0])
+        measure.assert_not_called()
+        burst.assert_not_called()
+        queue.assert_not_called()
+        self.assertTrue(station.shutdown_confirmed)
+
+    def test_tdk_automatic_start_and_shutdown_use_fixed_serial_ramp(self) -> None:
         station = self.backend.runtime
         controller = _FakeController()
         station.power_supply_controller = controller
@@ -1048,7 +1502,7 @@ class StationRuntimeTests(unittest.TestCase):
             )
 
         thread_class.return_value.start.assert_called_once_with()
-        self.assertEqual(station.automatic.settings.ramp_down_interval_s, 0.1)
+        self.assertEqual(station.automatic.settings.ramp_down_interval_s, 0.2)
         station.active_current_a = 12.0
         controller.current_a = 12.0
         station._last_power_supply_command_at = time.monotonic()
@@ -1056,8 +1510,8 @@ class StationRuntimeTests(unittest.TestCase):
         with patch("tauri_bridge.station_automatic.time.sleep") as sleep:
             station.safe_ramp_down()
 
-        self.assertEqual(controller.writes, [7.0, 2.0, 0.0])
-        self.assertEqual([item.args for item in sleep.call_args_list], [(0.1,), (0.1,)])
+        self.assertEqual(controller.writes, [i / 2 for i in range(23, -1, -1)])
+        self.assertEqual([item.args for item in sleep.call_args_list], [(0.2,)] * 23)
         self.assertFalse(controller.output_enabled)
         self.assertTrue(station.shutdown_confirmed)
 

@@ -192,11 +192,13 @@ def aging_record_times_s(config: dict[str, Any]) -> AgingSchedule | tuple[float,
         for key in ("durationUnit", "intervalUnit"):
             if plan.get(key) not in ("min", "h", "d"):
                 raise ValueError("老化时间单位必须是分钟、小时或天")
+        if plan.get("settleUnit", "s") not in ("s", "min", "h", "d"):
+            raise ValueError("首点稳定时长单位必须是秒、分钟、小时或天")
         for key in ("durationMs", "intervalMs"):
             value = plan.get(key)
             if type(value) is not int or not 0 < value <= 2**53 - 1:
                 raise ValueError("老化总时长和记录间隔必须是有效正数")
-        return AgingSchedule(plan["durationMs"], plan["intervalMs"])
+        return AgingSchedule(plan["durationMs"], plan["intervalMs"], plan.get("settleMs", 0))
     raw = config.get("agingRecordMinutes")
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("请填写老化记录点（分钟）")
@@ -208,7 +210,7 @@ def aging_record_times_s(config: dict[str, Any]) -> AgingSchedule | tuple[float,
         raise ValueError("最后一个老化记录点必须是大于 0 的有限分钟数")
     if any(a >= b for a, b in zip(times, times[1:])):
         raise ValueError("老化记录点必须按时间递增，不能重复")
-    return times if times[0] == 0.0 else (0.0, *times)
+    return times[1:] if times[0] == 0.0 else times
 
 
 def apply_aging_script_configuration(configuration: dict[str, Any]) -> None:

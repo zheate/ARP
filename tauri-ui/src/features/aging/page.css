@@ -3,137 +3,197 @@
   grid-template-rows: auto;
 }
 .app-titlebar:has(.aging-toolbar) .app-titlebar__pending { position: absolute; bottom: .25rem; }
-.aging-toolbar, .aging-card header, .aging-card footer, .aging-actions, .aging-dialog header,
-.aging-detail-row, .aging-state, .aging-device, .aging-time, .aging-safe, .aging-scan {
+.app-shell .app-titlebar:has(.aging-toolbar) { flex: 0 0 clamp(3.65rem, 8vh, 4.75rem); min-height: 0; }
+.app-nav-item[aria-current=page]:has(.lucide-timer) { color: var(--app-accent); }
+.aging-toolbar, .aging-card header, .aging-card footer, .aging-connections, .aging-field, .aging-plan,
+.aging-detail-row, .aging-state, .aging-device, .aging-time, .aging-safe, .aging-layout-info, .aging-indicator {
   display: flex;
   align-items: center;
-  gap: .65rem;
+  gap: .75rem;
 }
-.aging-toolbar { flex: 1; }
-.aging-toolbar h1 { margin-right: auto; font-size: 1.45rem; font-weight: 650; }
-.aging-toolbar button { -webkit-app-region: no-drag; }
+.aging-toolbar { flex: 1; min-width: 0; white-space: nowrap; }
+.aging-toolbar h1 { font-size: 1.375rem; font-weight: 600; }
+.aging-count { border-left: 1px solid var(--app-border-strong); padding-left: .875rem; font-size: .9375rem; color: var(--app-text-secondary); }
+.aging-toolbar button { -webkit-app-region: no-drag; height: 2.5rem; font-size: 1rem; padding-inline: 1rem; }
+.aging-toolbar button:first-of-type { margin-left: auto; }
 button.aging-emergency { background: var(--app-danger-soft); color: var(--app-danger); border-color: color-mix(in srgb, var(--app-danger) 35%, transparent); }
 button.aging-emergency:hover { color: white; background: var(--app-danger); }
-.aging-grid:not([hidden]) {
+:is(.aging-toolbar, .aging-card, .aging-dialog) button:active { translate: none !important; }
+
+/* The preview and the work area always use the same station order and columns. */
+:is(.aging-grid, .aging-preview-grid)[data-count="1"] { --station-columns: 1; }
+:is(.aging-grid, .aging-preview-grid)[data-count="3"] { --station-columns: 3; }
+.aging-grid:not([hidden]), .aging-preview-grid {
   display: grid;
+  grid-template-columns: repeat(var(--station-columns, 2), minmax(0, 1fr));
+}
+.aging-grid:not([hidden]) {
+  --grid-gap: clamp(.75rem, 1.1vw, 1.25rem);
   flex: 1;
   min-height: 0;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-auto-rows: minmax(17rem, 1fr);
-  padding: var(--workbench-gap);
-  gap: var(--workbench-gap);
+  padding: var(--grid-gap);
+  gap: var(--grid-gap);
   overflow-y: auto;
-  scrollbar-gutter: stable;
 }
-.aging-grid > .aging-error { grid-column: 1 / -1; }
-.aging-card, .aging-dialog {
-  background: var(--app-surface);
-  color: var(--app-text);
-  border: 1px solid var(--app-border);
-  border-radius: 1rem;
-  font-variant-numeric: tabular-nums;
-}
-.aging-card {
+.aging-grid > .aging-error, .aging-grid > p { grid-column: 1 / -1; }
+.aging-card:not([hidden]) {
+  container: station / size;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: var(--workbench-padding) calc(var(--workbench-padding) * 1.25);
-  gap: clamp(.55rem, 1.7vh, 1.375rem);
-  container-type: inline-size;
+  padding-inline: clamp(.875rem, calc(var(--workbench-padding) + .25vw), 1.5rem);
+  background: var(--app-surface);
+  color: var(--app-text);
+  border: 1px solid var(--app-border);
+  border-radius: .875rem;
+  font-variant-numeric: tabular-nums;
 }
-.aging-card header { gap: 2.6cqi; white-space: nowrap; }
-.aging-card h2, .aging-dialog h2 { font-size: 1.18rem; font-weight: 650; flex-shrink: 0; }
-.aging-sn { overflow: hidden; text-overflow: ellipsis; margin-right: auto; color: var(--app-text-secondary); }
-.aging-device, .aging-state, .aging-sn, .aging-time, .aging-safe, .aging-metrics span, .aging-parameters {
-  font-size: clamp(.8rem, 2.6cqi, 1rem);
-}
-.aging-device, .aging-state, .aging-safe { gap: .43rem; white-space: nowrap; }
-.aging-device::before { content: ""; width: .52rem; height: .52rem; border-radius: 50%; background: var(--app-text-tertiary); }
-.aging-device[data-online=true]::before { background: var(--app-success); }
-.aging-state { background: var(--app-hover-soft); padding: .22rem .75rem; border-radius: 2rem; font-weight: 600; }
-.aging-state svg { width: 1em; height: 1em; }
-.aging-state[data-status=live] { color: var(--app-validation); background: var(--app-validation-soft); }
-.aging-state[data-status=good] { color: var(--app-success); background: var(--app-success-soft); }
-.aging-state[data-status=bad], .aging-error, .aging-floating-error { color: var(--app-danger); background: var(--app-danger-soft); }
-.aging-metrics, .aging-parameters { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); }
-.aging-metrics { text-align: center; margin-inline: -.5rem; }
-.aging-metrics span { display: block; color: var(--app-text-secondary); }
-.aging-metrics strong, .aging-time strong { font-family: "DIN 2014", Bahnschrift, system-ui, sans-serif; font-weight: 600; }
-.aging-metrics strong {
-  display: block;
-  font-size: min(calc(var(--workbench-metric-size) * .87), 4.65cqi);
-  line-height: 1.35;
+.aging-card:has(.aging-field:focus-within) { border-color: var(--app-focus-outline); }
+.aging-card > header {
+  flex: none;
+  min-height: clamp(2.75rem, 15cqh, 5rem);
+  gap: clamp(.5rem, 2.2cqw, 1.25rem);
+  border-bottom: 1px solid var(--app-border);
+  font-size: clamp(.8125rem, 3cqw, 1.0625rem);
   white-space: nowrap;
 }
-.aging-metrics div:first-child strong { font-size: min(calc(var(--workbench-metric-size) * 1.18), 5.75cqi); line-height: 1.1; }
-.aging-metrics > div { display: grid; gap: .35rem; align-items: center; }
-.aging-metrics small { font-size: .62em; font-weight: 400; color: var(--app-text-secondary); }
-.aging-trend {
-  display: grid; flex: 1;
-  grid-template-columns: auto 1fr; grid-template-rows: 1fr auto;
-  min-height: 4rem; padding: .45rem .5rem 0 0; gap: .62rem .85rem;
-  font-size: clamp(.72rem, 2.1cqi, .9rem);
+.aging-card h2 { font-size: clamp(1.25rem, min(6.5cqw, 7cqh), 2rem); font-weight: 600; }
+.aging-number { color: var(--app-accent); font-variant-numeric: tabular-nums; }
+.aging-card header button { margin-left: auto; color: var(--app-text-secondary); gap: .5rem; font-size: inherit; min-height: 2rem; }
+.aging-card header button:hover { color: var(--app-text); }
+.aging-sn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--app-text-secondary); }
+.aging-card header .aging-sn { flex: 1 1 0; }
+.aging-state {
+  flex: none;
+  width: max-content;
+  gap: .375rem;
+  font-size: .94em;
+  font-weight: 500;
   color: var(--app-text-secondary);
+  border-radius: .375rem;
+  padding: .1875rem .5rem;
 }
-.aging-trend.empty { display: flex; justify-content: center; align-items: center; }
-.aging-plot { position: relative; color: var(--app-accent); }
-.aging-trend[data-complete=true] .aging-plot { color: var(--app-success); }
-.aging-plot svg { position: absolute; width: 100%; height: 100%; overflow: visible; }
-.aging-dot { position: absolute; width: .55rem; height: .55rem; transform: translate(-50%,-50%); background: currentColor; border-radius: 50%; }
-.aging-x, .aging-axis { display: flex; justify-content: space-between; }
-.aging-axis { flex-direction: column; margin-block: -.7em; text-align: right; }
-.aging-x { grid-column: 2; }
-.aging-card footer { gap: 1cqi; margin-top: auto; white-space: nowrap; }
-.aging-time, .aging-safe { margin-right: auto; }
-.aging-time { gap: 2.5cqi; color: var(--app-text-secondary); }
-.aging-time strong { font-size: 1.3em; color: var(--app-text); }
-.aging-safe svg { width: 1.25em; color: var(--app-success); }
-.aging-card footer button { min-height: 2.1rem; font-size: clamp(.8rem, 2.55cqi, 1rem); }
-.aging-entry { flex: 1; display: flex; flex-direction: column; justify-content: space-evenly; gap: .6rem; }
-.aging-parameters { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 3cqi; }
-.aging-parameters label, .aging-dialog label { display: grid; gap: .42rem; min-width: 0; }
-.aging-scan, .aging-parameters input, .aging-dialog input {
-  background: var(--app-surface-muted); border-radius: .6rem; border: 1px solid var(--app-border-strong);
-  height: clamp(2.25rem, 5.6vh, 3.4rem); padding-inline: .8rem; width: 100%; min-width: 0;
-  font-size: 1rem;
+.aging-state svg, .aging-device svg, .aging-time svg { width: 1.1em; height: 1.1em; flex: none; }
+.aging-state:is([data-status="idle"], [data-status="live"])::before {
+  content: "";
+  width: .5rem;
+  height: .5rem;
+  background: var(--app-text-tertiary);
+  border-radius: 50%;
 }
-.aging-scan { height: clamp(2.5rem, 6.3vh, 3.8rem); gap: 1rem; }
-.aging-scan input { flex: 1; min-width: 0; outline: none; height: 100%; }
-.aging-scan:focus-within, .aging-parameters input:focus, .aging-dialog input:focus { outline: 2px solid var(--app-focus-outline); }
-.aging-dialog { width: min(34rem, 95vw); max-height: 90vh; overflow: auto; display: grid; gap: 1rem; padding: 1.45rem; }
-.aging-dialog header, .aging-detail-row { justify-content: space-between; }
-.aging-detail-row strong { flex-shrink: 0; }
-.aging-dialog p, .aging-detail-row span { font-size: .91rem; color: var(--app-text-secondary); overflow-wrap: anywhere; }
-.aging-dialog input { height: 2.35rem; max-width: 10rem; }
-.aging-actions { flex-wrap: wrap; align-items: end; justify-content: flex-end; }
-.aging-actions .aging-emergency { margin-right: auto; }
-.aging-error, .aging-floating-error { font-size: .87rem; padding: .55rem; border-radius: .5rem; overflow-wrap: anywhere; max-height: 5rem; overflow: auto; }
-.aging-floating-error { position: fixed; z-index: 9999; top: 1rem; left: 50%; transform: translateX(-50%); background: var(--app-surface); }
-@container (max-width: 490px) {
-  .aging-time { display: grid; gap: 0; }
-  .aging-time strong { font-size: 1em; }
+.aging-state[data-status="live"]::before { background: var(--app-success); }
+.aging-state:is([data-status="live"], [data-status="good"]), .aging-indicator[data-tone="live"] {
+  color: color-mix(in srgb, var(--app-success) 72%, var(--app-text));
+}
+.aging-state:is([data-status="live"], [data-status="good"]) { background: var(--app-success-soft); }
+.aging-state[data-status="warning"] { color: color-mix(in srgb, var(--app-warning) 60%, var(--app-text)); background: var(--app-warning-soft); }
+.aging-state[data-status="bad"], .aging-error { color: color-mix(in srgb, var(--app-danger) 80%, var(--app-text)); background: var(--app-danger-soft); }
+.aging-indicator[data-tone="error"] { color: var(--app-danger); }
+.aging-indicator[data-tone="warning"] { color: color-mix(in srgb, var(--app-warning) 60%, var(--app-text)); }
+.aging-indicator[data-tone="warning"] .status-dot { background: var(--app-warning); }
+.aging-connections {
+  flex: none;
+  gap: clamp(.75rem, 3cqw, 1.75rem);
+  font-size: clamp(.8125rem, min(3.5cqw, 4cqh), 1.0625rem);
+  white-space: nowrap;
+}
+.aging-device, .aging-indicator { gap: .4em; }
+.aging-indicator { color: var(--app-text-secondary); }
+.aging-card footer { gap: .5rem; }
+.aging-card footer button {
+  height: clamp(2rem, 10cqh, 2.75rem);
+  font-size: inherit;
+  padding-inline: clamp(.625rem, 2.2cqw, 1.25rem);
+  gap: .4em;
+  border-radius: .5rem;
+}
+.aging-card button.aging-stop svg { width: .75em; height: .75em; }
+.aging-dialog .aging-stop svg { display: none; }
+.aging-card > .aging-error { min-height: 0; max-height: none; margin-block: 1rem; }
+
+@container station (width < 24rem) {
+  .aging-card header button { padding-inline: .25rem; }
+  .aging-state { padding-inline: .25rem; }
   .aging-card footer button { padding-inline: .5rem; }
-  .aging-card h2 { font-size: 1rem; }
-  .aging-card header { gap: .5rem; }
-  .aging-state { padding-inline: .4rem; }
-  .aging-device { gap: .25rem; }
 }
-@media (max-width: 925px) {
-  .aging-grid:not([hidden]) { grid-template-columns: minmax(0,1fr); grid-auto-rows: minmax(19rem, 1fr); }
+@media (max-height: 690px) {
+  .aging-grid:not([hidden]) { --grid-gap: .5rem; }
 }
-.app-shell .app-titlebar:has(.aging-toolbar) { flex: 0 0 clamp(3.65rem, 8.7vh, 5.5rem); min-height: 0; }
-.aging-toolbar button { height: 2.5rem; font-size: 1rem; }
-.app-nav-item[aria-current=page]:has(.lucide-timer) { color: var(--app-accent); }
-.aging-card .aging-device { color: var(--app-text-secondary); }
-.aging-grid:not([hidden]) { gap: clamp(.7rem, 1.1vw, 1.25rem); padding: clamp(.7rem, 1.1vw, 1.25rem); scrollbar-gutter: auto; }
-.aging-dialog .aging-error { max-height: none; }
-@media (max-height: 690px) and (min-width: 926px) {
-  .aging-grid:not([hidden]) { grid-auto-rows: minmax(13.2rem, 1fr); gap: .5rem; padding: .5rem; }
-  .aging-card { padding-block: .5rem; gap: .42rem; }
-  .aging-card .aging-trend { min-height: 3rem; gap: .4rem .65rem; }
-  .aging-card .aging-metrics > div { gap: .1rem; }
-  .aging-card .aging-metrics strong { font-size: min(4.4cqi,1.32rem); }
-  .aging-card .aging-metrics div:first-child strong { font-size: min(5.4cqi,1.65rem); }
-  .aging-card .aging-entry { gap: .35rem; }
-  .aging-card .aging-entry .aging-error { max-height: 2rem; padding: .12rem; }
+@media (max-width: 960px) {
+  .aging-grid:not([hidden]), .aging-preview-grid { grid-template-columns: minmax(0, 1fr); }
+  .aging-grid:not([hidden]) { grid-auto-rows: minmax(34rem, 1fr); }
+  .aging-grid[data-count="4"]:not([hidden]) { grid-auto-rows: minmax(21rem, 1fr); }
+  .aging-count { display: none; }
+}
+
+/* Station settings share the standard device dialog shell and focus handling. */
+.device-settings-dialog.aging-dialog { width: min(50rem, calc(100vw - 2rem)); }
+.aging-dialog .device-settings-dialog__body, .aging-devices {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: minmax(0,1fr);
+}
+.aging-dialog .device-settings-dialog__body { align-content: start; }
+.aging-summary {
+  display: grid;
+  grid-template-columns: minmax(0,1.5fr) repeat(3, minmax(0,1fr));
+  font-variant-numeric: tabular-nums;
+}
+dl.aging-summary > div { min-width: 0; padding-inline: 1rem; }
+dl.aging-summary > div + div { border-left: 1px solid var(--border); }
+dl.aging-summary > div:first-child { padding-left: 0; }
+.aging-summary dt, .aging-device-info p, .aging-voltage-hint, .aging-directory span,
+.aging-detail-row span, .aging-dialog p { color: var(--muted-foreground); font-size: .9rem; overflow-wrap: anywhere; }
+.aging-summary dd { font-size: 1.125rem; font-weight: 600; overflow-wrap: anywhere; }
+.aging-device-panel {
+  display: grid;
+  gap: .875rem;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: .875rem;
+  padding: 1rem;
+  background: color-mix(in srgb, var(--card) 40%, var(--background));
+}
+.power-settings-layout + .aging-device-panel { margin-top: 1rem; }
+.aging-device-row, .aging-device-title, .aging-device-status, .aging-voltage-row,
+.aging-device-actions, .aging-directory {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+}
+.aging-device-info, .aging-directory span { min-width: 0; flex: 1; }
+.aging-device-title { flex-wrap: wrap; gap: .5rem; }
+.aging-device-title h3, .aging-directory strong { font-weight: 600; font-size: 1.0625rem; }
+.aging-device-title > svg, .aging-directory > svg { width: 1.125rem; height: 1.125rem; color: var(--primary); flex: none; }
+.aging-device-info p { margin-top: .375rem; }
+.aging-device-status { font-size: .875rem; color: var(--muted-foreground); gap: .375rem; margin-left: .375rem; }
+.aging-device-status[data-alert="true"], .aging-voltage-hint[data-error="true"] { color: var(--app-danger); }
+.aging-device-actions > button { min-width: 8rem; }
+.aging-voltage-row { border-top: 1px solid var(--border); padding-top: .875rem; flex-wrap: wrap; }
+.aging-voltage-row label { display: flex; align-items: center; gap: .75rem; font-weight: 500; }
+.aging-voltage-row input { width: 8.5rem; font-variant-numeric: tabular-nums; }
+.aging-voltage-hint { margin-left: auto; }
+.aging-directory { padding-inline: 1rem; }
+.aging-directory span { user-select: text; }
+.aging-detail-row { justify-content: space-between; }
+.aging-detail-row strong { flex-shrink: 0; }
+.aging-error { font-size: .875rem; padding: .55rem; border-radius: .5rem; overflow-wrap: anywhere; max-height: 5rem; overflow: auto; }
+.device-settings-dialog__body > .aging-error { max-height: none; }
+.device-settings-dialog__body > :not(.aging-devices) + .aging-error { margin-top: .75rem; }
+@container (max-width: 40rem) {
+  .aging-device-row { flex-wrap: wrap; }
+  .aging-device-info { flex-basis: 100%; }
+  .aging-device-actions { width: 100%; }
+  .aging-device-actions > button { flex: 1; min-width: 0; }
+  .aging-directory { padding-inline: 0; }
+  dl.aging-summary > div { padding-inline: .5rem; }
+  .aging-summary dd { font-size: 1rem; }
+}
+@container (max-width: 32rem) {
+  .aging-summary { grid-template-columns: repeat(2,minmax(0,1fr)); gap: .5rem; }
+  dl.aging-summary > div:nth-child(odd) { padding-left: 0; border: 0; }
+  .aging-voltage-hint { margin-left: 0; }
+  .aging-dialog .device-settings-dialog__footer { flex-wrap: wrap; }
+  .aging-dialog .device-settings-dialog__actions { flex-wrap: wrap; }
 }

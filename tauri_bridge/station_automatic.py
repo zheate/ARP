@@ -8,14 +8,19 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from time import perf_counter_ns
 from typing import Any, Callable
 
+from combined_test import ophir_stability
+from combined_test.aging_archive import AgingArchive
 from combined_test.automation import (
     AgingSchedule,
     AutomaticCurrentPoint,
     AutomaticTestOrchestrator,
     AutomaticTestSettings,
     AutomaticTestState,
+    SERIAL_RAMP_INTERVAL_S,
+    SERIAL_RAMP_STEP_A,
     StableHoldTimer,
     FINAL_AUTO_POST_STABLE_DELAY_S,
     MIN_POWER_SUPPLY_COMMAND_INTERVAL_S,
@@ -43,6 +48,7 @@ from combined_test.spectrum_math import calculate_pib, pib_band_error
 from combined_test.tdk_power_supply import compensate_tdk_output_voltage
 
 from .export_queue import ExportTask
+from .ophir_point import OphirAdvanceBlocked, OphirPoint
 from .station_support import (
     AGING_HOLD_DURATION_S,
     AGING_POWER_SAMPLE_INTERVAL_S,
@@ -110,10 +116,18 @@ def automatic_power_stability_window_s(
     return automatic_stability_window_s(selected_script_id, configured_window_s)
 
 
+class AgingWriteUncertain(RuntimeError):
+    """An attempted CH341 write failed after all command gates passed."""
+
+
 class StationAutomaticMixin:
     def _begin_recording_session(self, settings: AutomaticTestSettings) -> Path:
         started_at = datetime.now()
         run_context = self.automatic_run_context or {}
+        stability = self.power_stability.session_metadata()
+        if not self._aging_test_selected() and self.configuration["powerMeterDriverKind"] == "ophir":
+            stability.update(mode="ophir-plateau", algorithm=ophir_stability.ALGORITHM,
+                             rawStepW=ophir_stability.STEP_W, noiseExemption=False)
         workbook_path = self.record_store.begin_session(
             Path(str(self.configuration["outputDir"])),
             str(self.configuration["sn"]),
@@ -123,7 +137,11 @@ class StationAutomaticMixin:
             product_model=str(self.configuration.get("productModel", "")),
             batch=str(self.configuration.get("batch", "")),
             settings={
-                **self._recording_configuration(), "powerStability": self.power_stability.session_metadata(),
+                **self._recording_configuration(), "powerStability": stability,
+                "initialCurrentA": settings.initial_current_a,
+                "currentStepA": settings.current_step_a,
+                "rampDownStepA": settings.ramp_down_step_a,
+                "rampDownIntervalS": settings.ramp_down_interval_s,
                 "testTemperatureC": run_context.get("testTemperatureC", self.configuration["testTemperatureC"]),
             },
             devices=self._device_snapshots(),
@@ -149,8 +167,10 @@ class StationAutomaticMixin:
             except Exception as exc:
                 if not (self.automatic.settings and self.automatic.settings.aging_record_times_s):
                     raise
-                # Even a failed backup must not prevent the in-memory Excel export.
+                self.export_status = "failed"
+                self.export_error = f"老化 CSV 保存失败：{exc}"
                 self.notify("error", "老化 CSV 保存失败", str(exc))
+                raise
 
     def _start_emergency_ramp_down(self, reason: str) -> None:
         """Start physical shutdown independently of Excel or acquisition callbacks."""
@@ -355,10 +375,11 @@ class StationAutomaticMixin:
             )
         )
 
-    def _await_automatic_resume(self) -> float | None:
+    def _await_automatic_resume(self, *, refresh_current: bool = True) -> float | None:
         if self._automatic_stop.is_set():
             return None
-        self._refresh_live_power_supply_current()
+        if refresh_current:
+            self._refresh_live_power_supply_current()
         if self._automatic_resume.is_set():
             if self._automatic_retry_requested:
                 self._automatic_retry_requested = False
@@ -370,7 +391,8 @@ class StationAutomaticMixin:
         while not self._automatic_resume.is_set():
             if self._automatic_stop.wait(0.05):
                 return None
-            self._refresh_live_power_supply_current()
+            if refresh_current:
+                self._refresh_live_power_supply_current()
         paused_duration = time.monotonic() - paused_at
         if self._automatic_stop.is_set():
             return None
@@ -494,7 +516,24 @@ class StationAutomaticMixin:
             self.export_status = "exporting"
             self.export_error = ""
             try:
-                save_aging_records(session, self.build_aging_power_snapshot())
+                archive = self.aging_archive
+                if not archive:
+                    if self.aging_power_points.total:
+                        raise RuntimeError("未创建老化记录文件")
+                    # Allow an interrupted startup to export its conditions after a directory change.
+                    archive = AgingArchive.begin(self._journal_root, session, path.with_suffix(".aging.csv"))
+                    self.aging_archive = archive
+                durable = self.aging_recorder.durable_count if self.aging_recorder else 0
+                archive.finish(session, self.aging_power_points, durable)
+                schedule = aging_record_times_s(session.settings)
+
+                def verified_rows():
+                    yield from archive.points(schedule)
+                    if archive.count != self.aging_power_points.total:
+                        raise ValueError("老化记录文件条数不符，原文件保留")
+
+                save_aging_records(session, verified_rows())
+                archive.complete()
             except Exception as exc:
                 self.export_status = "failed"
                 self.export_error = str(exc)
@@ -587,20 +626,27 @@ class StationAutomaticMixin:
         if not submitted:
             on_export_done(None, RuntimeError("Excel 保存队列已满，请稍后重新生成"))
 
+    def _serial_aging_selected(self) -> bool:
+        return (self.configuration.get("selectedScriptId") == TIMED_AGING_SCRIPT_ID
+                and self.power_supply_kind in SERIAL_SUPPLY_KINDS)
+
     def _automatic_settings(self) -> AutomaticTestSettings:
         points = tuple(
             AutomaticCurrentPoint(float(item["currentA"]), float(item["dwellS"]))
             for item in self.configuration["customCurrentPoints"]
         )
         timed_aging = self.configuration["selectedScriptId"] == TIMED_AGING_SCRIPT_ID
+        serial = self.power_supply_kind in SERIAL_SUPPLY_KINDS
+        serial_aging = serial and timed_aging
+        target = float(self.configuration["targetCurrentA"])
         settings = AutomaticTestSettings(
             aging_record_times_s=aging_record_times_s(self.configuration) if timed_aging else (),
-            initial_current_a=float(self.configuration["initialCurrentA"]),
-            target_current_a=float(self.configuration["targetCurrentA"]),
-            current_step_a=float(self.configuration["currentStepA"]),
+            initial_current_a=min(SERIAL_RAMP_STEP_A, target) if serial_aging else float(self.configuration["initialCurrentA"]),
+            target_current_a=target,
+            current_step_a=SERIAL_RAMP_STEP_A if serial_aging else float(self.configuration["currentStepA"]),
             point_timeout_s=float(self.configuration["pointTimeoutS"]),
-            ramp_down_step_a=float(self.configuration["rampDownStepA"]),
-            ramp_down_interval_s=float(self.configuration["rampDownIntervalS"]),
+            ramp_down_step_a=SERIAL_RAMP_STEP_A if serial else float(self.configuration["rampDownStepA"]),
+            ramp_down_interval_s=SERIAL_RAMP_INTERVAL_S if serial else float(self.configuration["rampDownIntervalS"]),
             pause_ramp_down_timeout_s=float(self.configuration["pauseRampDownTimeoutS"]),
             use_spectrometer=(
                 bool(self.spectrometer_reader and self.spectrometer_reader.is_ready)
@@ -643,14 +689,23 @@ class StationAutomaticMixin:
             ),
             auto_integration=bool(self.configuration["autoIntegration"]),
         )
+        if not self._aging_test_selected() and self.configuration["powerMeterDriverKind"] == "ophir":
+            if float(self.configuration["stabilityLimitPercent"]) <= 0:
+                raise ValueError("Ophir 自动判稳要求稳定度限值大于 0%")
+            hold = 0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else FINAL_AUTO_POST_STABLE_DELAY_S
+            minimum_s = ophir_stability.EARLIEST_S + hold
+            if validated.point_timeout_s <= minimum_s:
+                raise ValueError(f"Ophir 单点超时须大于 {minimum_s:g} s，建议 120 s")
+            max_interval_ms = 1000 / ophir_stability.MIN_SAMPLES_PER_SECOND
+            if float(self.configuration["powerMeterIntervalMs"]) > max_interval_ms:
+                raise ValueError(f"Ophir 自动判稳要求功率计采集间隔不超过 {max_interval_ms:g} ms")
         if self.power_supply_kind in {"ru", "xfr", "cotek", "az"} and self.power_supply_controller is not None:
             currents = build_test_currents(validated)
             previous = 0.0
             for current in currents:
-                self.power_supply_controller.validate_current(current)
-                if validated.custom_hold_ramp_enabled:
-                    for intermediate in build_custom_hold_ramp_currents(previous, current):
-                        self.power_supply_controller.validate_current(intermediate)
+                steps = (current,) if timed_aging else build_custom_hold_ramp_currents(previous, current)
+                for step in steps:
+                    self.power_supply_controller.validate_current(step)
                 previous = current
             for current in build_ramp_down_currents(max(currents, default=0.0), validated.ramp_down_step_a,
                                                    maximum_current_a=validated.maximum_current_a):
@@ -879,6 +934,7 @@ class StationAutomaticMixin:
 
     def _restore_manual_power_stability(self) -> None:
         with self._lock:
+            self._ophir_point = None
             reader = self.power_meter_reader
             if reader is not None:
                 reader.update_stability_settings(
@@ -894,19 +950,26 @@ class StationAutomaticMixin:
         reader = self.power_meter_reader
         if reader is None:
             raise RuntimeError("功率计采集线程未运行")
+        window_s = automatic_power_stability_window_s(
+            self.configuration.get("selectedScriptId", "standard"),
+            self.configuration["stableWindowS"], current_a,
+        )
         reader.update_stability_settings(
-            automatic_power_stability_window_s(
-                self.configuration.get("selectedScriptId", "standard"),
-                self.configuration["stableWindowS"],
-                current_a,
-            ),
+            window_s,
             float(self.configuration["stabilityLimitPercent"]),
             automatic_power_stability_span_limit_w(
                 current_a, str(self.configuration.get("powerMeterDriverKind", "")),
             ),
         )
-        stability_generation = reader.reset_stability_window()
         with self._lock:
+            stability_generation = reader.reset_stability_window()
+            self._ophir_point = None
+            if self.configuration["powerMeterDriverKind"] == "ophir" and current_a is not None:
+                self._ophir_point = OphirPoint(
+                    reader, stability_generation, current_a, window_s=window_s,
+                    gain=float(self.configuration["softwareGain"]),
+                    limit_percent=float(self.configuration["stabilityLimitPercent"]),
+                )
             self.automatic_stability_generation = stability_generation
             self.automatic_stability_reading = None
             self.automatic_stable_hold_elapsed_s = 0.0
@@ -934,6 +997,10 @@ class StationAutomaticMixin:
             spectrum_received_at = self.latest_spectrum_received_monotonic_s
             if require_live:
                 now = time.monotonic()
+                if self._ophir_point is not None and not self._ophir_point.live(
+                    reading, self.power_meter_reader, self._automatic_pause_generation, now,
+                ):
+                    return None
                 power_gap_s = max(1.0, float(self.configuration["powerMeterIntervalMs"]) * 3.0 / 1000.0)
                 spectrum_gap_s = max(1.0, float(self.configuration["spectrometerIntervalMs"]) * 3.0 / 1000.0)
                 if (
@@ -1052,6 +1119,9 @@ class StationAutomaticMixin:
                 use_spectrometer=settings.use_spectrometer,
                 require_live=True,
             )
+            point = self._ophir_point
+            if point is not None and not point.detector.stable and self.automatic.state == AutomaticTestState.WAITING_STABLE:
+                self.automatic_detail = f"正在等待 {current_a:g} A 的 Ophir 功率稳定，已观察 {point.detector.elapsed} 秒"
             remaining_s = budget.deadline - time.monotonic()
             if measurement is not None and remaining_s >= 0.0:
                 reading, frame = measurement
@@ -1087,6 +1157,8 @@ class StationAutomaticMixin:
                 timer.reset()
                 started_at += paused_s
                 deadline += paused_s
+                if self._ophir_point is not None and budget is not None:
+                    budget.deadline += paused_s
                 self.automatic_hold_started_at = started_at
             with self._lock:
                 now = time.monotonic()
@@ -1123,7 +1195,7 @@ class StationAutomaticMixin:
                     else:
                         self.automatic_detail = f"{current_a:g} A 已稳定，正在读取输出电压"
                     power_w = self._stable_power_w(reading)
-                    if self.stable_power_points.get(current_a) != power_w:
+                    if self._ophir_point is None and self.stable_power_points.get(current_a) != power_w:
                         self.stable_power_points[current_a] = power_w
                         self.efficiency_points.pop(current_a, None)
                         self.series_revisions["stable"] += 1
@@ -1169,11 +1241,10 @@ class StationAutomaticMixin:
 
     def _record_aging_power_sample(
         self, elapsed_s: float, *, hold_start: float | None = None,
-        sample: tuple[PowerMeterReading, float] | None = None,
     ) -> None:
         with self._lock:
             reader = self.power_meter_reader
-            reading, received_at = sample or (self.latest_power, self.latest_power_received_monotonic_s)
+            reading, received_at = self.latest_power, self.latest_power_received_monotonic_s
             freshness_limit_s = max(
                 5.0,
                 float(self.configuration["powerMeterIntervalMs"]) / 1_000.0 * 3.0,
@@ -1210,7 +1281,23 @@ class StationAutomaticMixin:
     def _set_automatic_current_impl(self, current_a: float) -> None:
         try:
             self.set_current({"currentA": current_a}, wait_for_slot=True)
+        except AgingWriteUncertain as exc:
+            self.aging_communication_fault = "通信异常，暂停升流并核查电流"
+            measured = self._verify_aging_current_once(current_a, exc)
+            with self._lock:
+                self.command_safety.check()
+                if self._automatic_stop.is_set():
+                    raise RuntimeError("自动测试已停止")
+                self.active_current_a = current_a
+                self.configuration["setCurrentA"] = current_a
+                self.latest_power_supply_output_current_a = measured
+                self.aging_communication_fault = ""
+                self.notify("warning", "老化通信恢复", f"写入未确认，回读 {measured:g} A 符合目标")
+        except OphirAdvanceBlocked:
+            raise
         except Exception:
+            if (self.automatic.settings and self.automatic.settings.aging_record_times_s):
+                raise
             if self.power_supply_kind != "ch341" or self._automatic_stop.is_set():
                 raise
             # main retries one legacy CH341 write after the mandatory command
@@ -1239,6 +1326,50 @@ class StationAutomaticMixin:
         if error := self._pib_error(frame):
             raise AutomaticPointQualityError(AttemptValidity.DEVICE_ERROR, error)
 
+    def _read_stable_point_voltage(
+        self, settings: AutomaticTestSettings, current_a: float, index: int,
+        generation: int, spectrum_revision: int, budget: _AutomaticPointBudget,
+    ) -> tuple[PowerMeterReading, SpectrumFrame | None, float]:
+        """For Ophir, bracket the voltage read with fresh frames on the same plateau."""
+        while True:
+            reading, frame = self._wait_for_automatic_stable_hold(
+                settings, current_a, index, generation, spectrum_revision, budget=budget,
+            )
+            self._validate_automatic_spectrum(frame)
+            with self._supply_io_lock:
+                self._tdk_voltage_burst_stop.set()
+                self._reserve_power_supply_command(wait=True)
+                voltage = self._require_power_supply().read_output_voltage()
+                self.latest_power_supply_output_voltage_v = float(voltage)
+            if self._ophir_point is None:
+                return reading, frame, voltage
+            finished = time.monotonic()
+            deadline = budget.deadline + self.automatic.current_dwell_s
+            while time.monotonic() <= deadline:
+                if self._automatic_stop.is_set():
+                    raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+                measurement = self._fresh_automatic_measurement(
+                    stability_generation=generation, spectrum_revision=spectrum_revision,
+                    use_spectrometer=settings.use_spectrometer, require_live=True,
+                )
+                if (measurement is None or self.automatic.state == AutomaticTestState.PAUSED
+                        or measurement[0].ophir_plateau_epoch != reading.ophir_plateau_epoch):
+                    # Discard this voltage. The same point and timeout budget
+                    # must qualify again before another voltage read.
+                    with self._lock:
+                        self.automatic_stable_hold_elapsed_s = 0.
+                        if self._ophir_point is not None:
+                            self._ophir_point.detector.reset()
+                    break
+                latest, latest_frame = measurement
+                if (latest.elapsed_s > reading.elapsed_s
+                        and latest.transaction_started_monotonic_s >= finished):
+                    self._validate_automatic_spectrum(latest_frame)
+                    return latest, latest_frame, voltage
+                self._automatic_stop.wait(.01)
+            else:
+                raise TimeoutError(f"{current_a:g} A 读压后未获得新的 Ophir 稳定读数")
+
     def _run_automatic_point(
         self,
         index: int,
@@ -1252,14 +1383,17 @@ class StationAutomaticMixin:
             self.automatic.set_state(AutomaticTestState.SETTING_CURRENT)
         self._automatic_integration_progress = None
         self.automatic_detail = f"正在设置 {current_a:g} A"
-        if settings.custom_hold_ramp_enabled:
+        # The orchestrator indexes measurement points only. The ramp has no
+        # stability window, dwell, spectral adjustment or record of its own.
+        if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
             ramp_currents = build_custom_hold_ramp_currents(
                 max(0.0, float(self.active_current_a or 0.0)),
                 current_a,
             )
             for ramp_index, ramp_current_a in enumerate(ramp_currents):
+                self.automatic_detail = f"正在设置 {ramp_current_a:g} A，测试点 {current_a:g} A"
                 self._set_automatic_current(ramp_current_a)
-                if ramp_index < len(ramp_currents) - 1 and not self._wait_automatic_duration(0.5):
+                if ramp_index < len(ramp_currents) - 1 and not self._wait_automatic_duration(SERIAL_RAMP_INTERVAL_S):
                     raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
         else:
             self._set_automatic_current(current_a)
@@ -1273,17 +1407,10 @@ class StationAutomaticMixin:
         ) = self._wait_for_automatic_stability(settings, current_a, budget=budget)
 
         dwell_s = self.automatic.current_dwell_s
-        stable_reading, stable_frame = self._wait_for_automatic_stable_hold(
-            settings, current_a, index, stability_generation, spectrum_revision, budget=budget,
+        stable_reading, stable_frame, raw_voltage_v = self._read_stable_point_voltage(
+            settings, current_a, index, stability_generation, spectrum_revision, budget,
         )
-
-        self._validate_automatic_spectrum(stable_frame)
         stable_power_w = self._stable_power_w(stable_reading)
-        with self._supply_io_lock:
-            self._tdk_voltage_burst_stop.set()
-            self._reserve_power_supply_command(wait=True)
-            raw_voltage_v = self._require_power_supply().read_output_voltage()
-            self.latest_power_supply_output_voltage_v = float(raw_voltage_v)
         voltage_v = (
             compensate_tdk_output_voltage(raw_voltage_v, current_a)
             if self.power_supply_kind == "tdk"
@@ -1333,6 +1460,18 @@ class StationAutomaticMixin:
         while True:
             if self._automatic_stop.is_set():
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+            with self._lock:
+                point = self._ophir_point
+                if point is not None and not point.live(
+                    self.latest_power, self.power_meter_reader, self._automatic_pause_generation,
+                    time.monotonic(), stable_reading.ophir_plateau_epoch,
+                ):
+                    raise RuntimeError("记录前 Ophir 功率失稳或采样中断，请重试当前点")
+                diagnostic = None if point is None else {
+                    "algorithm": ophir_stability.ALGORITHM,
+                    "observedSeconds": point.detector.elapsed,
+                    "rawStepW": ophir_stability.STEP_W,
+                }
             try:
                 self.record_store.queue(
                     record,
@@ -1342,6 +1481,7 @@ class StationAutomaticMixin:
                     stable_window_s=stable_reading.stable_window_s,
                     stability_percent=stable_reading.stability_percent,
                     stability_limit_percent=float(self.configuration["stabilityLimitPercent"]),
+                    power_stability=diagnostic,
                     integration_time_us=(
                         int(frame.integration_time_us)
                         if frame is not None and getattr(frame, "integration_time_us", None) is not None
@@ -1365,6 +1505,8 @@ class StationAutomaticMixin:
                     raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
                 self.automatic.set_state(AutomaticTestState.SAVING_POINT)
         with self._lock:
+            if point is not None:
+                point.recorded_epoch = stable_reading.ophir_plateau_epoch
             self.stable_power_points[current_a] = stable_power_w
             self.efficiency_points[current_a] = efficiency
             self.series_revisions["stable"] += 1
@@ -1375,70 +1517,207 @@ class StationAutomaticMixin:
             if self._await_automatic_resume() is None:
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
 
+    def _verify_aging_current_once(self, target, original):
+        # Never repeat an ambiguous write. Stop invalidates even a successful late read.
+        with self._supply_io_lock:
+            self._reserve_power_supply_command(wait=True)
+            self.command_safety.check()
+            if self._automatic_stop.is_set():
+                raise RuntimeError("自动测试已停止")
+            try:
+                actual = float(self._require_power_supply().read_output_current())
+            except Exception as exc:
+                raise RuntimeError(f"老化通信异常：{original}，复读失败：{exc}") from exc
+            if not math.isfinite(actual) or actual <= 0 or abs(actual - target) > 0.1 + 1e-9:
+                raise RuntimeError(f"老化通信异常：{original}，复读 {actual:g} A 不符合目标 {target:g} A")
+            return actual
+
+    def _wait_for_aging_current(self, target: float, timeout: float) -> None:
+        self.automatic_detail = f"等待实际电流达到 {target:g} A（±0.1 A）"
+        deadline = time.monotonic() + timeout
+        while not self._automatic_stop.is_set():
+            with self._supply_io_lock:
+                self._reserve_power_supply_command(wait=True)
+                if self._automatic_stop.is_set():
+                    break
+                try:
+                    measured = float(self._require_power_supply().read_output_current())
+                except Exception as exc:
+                    if self.power_supply_kind != "ch341":
+                        raise
+                    self.aging_communication_fault = "通信异常，核查电流"
+                    measured = self._verify_aging_current_once(target, exc)
+                    self.aging_communication_fault = ""
+                self.latest_power_supply_output_current_a = measured if math.isfinite(measured) else None
+                self._last_live_current_read_at = time.monotonic()
+            if not math.isfinite(measured):
+                raise RuntimeError("老化电流回读无效")
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"老化电流未达到 {target:g} A，实际 {measured:g} A")
+            if measured > 0 and abs(measured - target) <= 0.1 + 1e-9:
+                return
+            if measured > target + 0.1:
+                raise RuntimeError(f"老化电流超过目标值，实际 {measured:g} A")
+            self._automatic_stop.wait(min(0.2, max(0., deadline - time.monotonic())))
+        raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+
+    def _read_aging_supply(self, next_deadline: float, shutdown_deadline: float) -> None:
+        """Read a pair outside the station state lock, reserving a CH341 stop slot."""
+        gap = MIN_POWER_SUPPLY_COMMAND_INTERVAL_S if self.power_supply_kind == "ch341" else 0.
+        supply = self._require_power_supply()
+        values = []
+        for read in (supply.read_output_current, supply.read_output_voltage):
+            with self._supply_io_lock:
+                if self._automatic_stop.is_set() or self.aging_monitor_stop.is_set():
+                    return
+                # CH341 must leave a command slot for ramp-down. Never queue
+                # telemetry across another point or a shutdown deadline.
+                earliest = time.monotonic() + self._power_supply_command_delay()
+                last_read = earliest + (0 if values else gap)
+                if last_read >= next_deadline or last_read + gap >= shutdown_deadline:
+                    return
+                self._reserve_power_supply_command(wait=True)
+                if self._automatic_stop.is_set() or self.aging_monitor_stop.is_set():
+                    return
+                try:
+                    value = float(read())
+                    if not math.isfinite(value):
+                        raise ValueError("电源读回无效")
+                except Exception as exc:
+                    self.latest_power_supply_output_current_a = None
+                    self.latest_power_supply_output_voltage_v = None
+                    if (self.power_supply_kind == "ch341" and not values and self.automatic.settings
+                            and time.monotonic() + self._power_supply_command_delay() + gap < shutdown_deadline
+                            and not self.aging_monitor_stop.is_set()):
+                        self.aging_communication_fault = "通信异常，核查电流"
+                        value = self._verify_aging_current_once(self.automatic.settings.target_current_a, exc)
+                        self.aging_communication_fault = ""
+                    else:
+                        raise RuntimeError(f"老化电源读回失败：{exc}") from exc
+                values.append(value)
+        with self._lock:
+            if not self._automatic_stop.is_set() and not self.aging_monitor_stop.is_set():
+                self.latest_power_supply_output_current_a, self.latest_power_supply_output_voltage_v = values
+                self.aging_feedback_at = time.monotonic()
+
+    def _start_aging_monitor(self, end):
+        # Coalesce requests. No device transaction runs on the recording clock.
+        wake = threading.Event()
+        stop = self.aging_monitor_stop = threading.Event()
+
+        def monitor():
+            while not stop.is_set():
+                wake.wait(5.0)
+                wake.clear()
+                if stop.is_set() or self._automatic_stop.is_set() or time.monotonic() >= end:
+                    return
+                try:
+                    self._read_aging_supply(end, end)
+                except Exception as exc:
+                    if not stop.is_set() and not self._automatic_stop.is_set():
+                        self.aging_communication_fault = str(exc)
+                        self.automatic_terminal_reason = str(exc)
+                        self._automatic_stop.set()
+                        self._automatic_resume.set()
+                    return
+
+        worker = threading.Thread(target=monitor, name="aging-supply-monitor", daemon=True)
+        worker.start()
+        return wake
+
     def _run_timed_aging_hold(self, times_s: AgingSchedule | tuple[float, ...]) -> None:
-        # All deadlines share a monotonic origin. Never replay missed samples
-        # with the same reading or let an export delay the shutdown command.
-        start = time.monotonic()
-        self.automatic_hold_started_at = start
-        last_received = start
+        settings = self.automatic.settings
+        target = settings.target_current_a
+        self._wait_for_aging_current(target, settings.point_timeout_s)
+        confirmed_at = time.monotonic()
+        settle_s = times_s.settle_ms / 1000 if isinstance(times_s, AgingSchedule) else 0.
+        start = confirmed_at + settle_s
         unit = (self.configuration.get("agingSchedule") or {}).get("durationUnit", "min")
         divisor, label = {"min": (60, "分钟"), "h": (3600, "小时"), "d": (86400, "天")}[unit]
         freshness_s = max(5.0, self.configuration["powerMeterIntervalMs"] * 0.003)
+        self.aging_feedback_at = confirmed_at
+        wake = self._start_aging_monitor(start + times_s[-1])
+        try:
+            self._record_timed_aging(times_s, start, confirmed_at, freshness_s, divisor, label, wake)
+        finally:
+            self.aging_monitor_stop.set()
+            wake.set()
+
+    def _record_timed_aging(self, times_s, start, confirmed_at, freshness_s, divisor, label, wake):
+        # Use the same interruptible wait and device watchdogs before and after
+        # the timing origin. Never count settling time towards a recording deadline.
+        started_ns = None
+        last_received = None
         for index, due in enumerate(times_s):
-            self.automatic_detail = (
+            detail = (
                 f"{self.automatic.current_a:g} A 老化中，记录 {index}/{len(times_s)}，"
                 f"下一点 {due / divisor:g} {label}，{times_s[-1] / divisor:g} {label}下电"
             )
             while True:
-                pause = self._await_automatic_resume()
+                pause = self._await_automatic_resume(refresh_current=False)
                 if pause is None or self._automatic_stop.is_set():
                     raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
                 if self.automatic_sample_recorder is not None:
                     self.automatic_sample_recorder.check_aging_writer()
                 start += pause
+                if pause and started_ns is not None:
+                    started_ns = perf_counter_ns()
                 with self._lock:
-                    self.automatic_hold_started_at = start
-                    if pause and due == 0:
-                        self._aging_initial_sample = None
                     now = time.monotonic()
                     elapsed = now - start
-                    initial = None
+                    if now - self.aging_feedback_at > 10:
+                        self.aging_communication_fault = "老化电源超过 10 秒未更新回读，输出状态未知"
+                        raise RuntimeError(self.aging_communication_fault)
                     received = self.latest_power_received_monotonic_s
-                    if due == 0:
-                        initial = self._aging_initial_sample
-                        received = initial[1] if initial else None
                     if (self.power_meter_reader is None or not self.power_meter_reader.is_ready
-                            or now - max(start, received or start) > freshness_s):
+                            or now - max(confirmed_at, received or confirmed_at) > freshness_s):
                         raise RuntimeError("老化模式功率计未就绪或读数超时")
+                    if elapsed < 0:
+                        self.automatic_detail = f"首点稳定中，剩余 {math.ceil(-elapsed)} 秒"
+                    else:
+                        if started_ns is None:
+                            # Exclude in-flight reads, even on the same Windows clock tick.
+                            started_ns = perf_counter_ns()
+                        self.automatic_hold_started_at = start
+                        self.automatic_detail = detail
                     if elapsed >= due:
                         if index + 1 < len(times_s) and elapsed >= times_s[index + 1]:
                             raise RuntimeError("错过老化记录点，停止测试以免重复记录")
-                        if received is not None and received > last_received and received >= start:
-                            self._record_aging_power_sample(due, hold_start=start, sample=initial)
-                            self._aging_initial_sample = None
+                        reading = self.latest_power
+                        if (received is not None and received >= start and reading is not None
+                                and reading.transaction_started_monotonic_s >= start
+                                and (reading.transaction_started_perf_ns is None
+                                     or reading.transaction_started_perf_ns > started_ns)
+                                and (last_received is None or received > last_received)):
+                            if self._automatic_stop.is_set():
+                                raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+                            self._record_aging_power_sample(due, hold_start=start)
                             last_received = received
                             break
-                        # A zero-minute point uses the first reading after the
-                        # final current command, never a value from the ramp.
                         if elapsed >= times_s[-1]:
                             raise RuntimeError("到达老化结束时间，功率计没有新读数")
-                wait_s = min(0.05, (due if elapsed < due else times_s[-1]) - elapsed)
+                next_due = times_s[index + 1] if index + 1 < len(times_s) else times_s[-1]
+                deadline = 0. if elapsed < 0 else due if elapsed < due else next_due
+                wait_s = min(0.05, deadline - elapsed)
                 if self._automatic_stop.wait(wait_s):
                     raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+
+            if index + 1 < len(times_s):
+                wake.set()
 
     def _run_aging_cycle(self) -> None:
         settings = self.automatic.settings
         if not (self.power_supply_kind == "ch341" and settings and settings.aging_record_times_s):
             self._wait_for_aging_power_meter()
         currents = self.automatic.currents
+        serial_ramp = settings and settings.aging_record_times_s and self.power_supply_kind in SERIAL_SUPPLY_KINDS
+        delay = SERIAL_RAMP_INTERVAL_S if serial_ramp else AGING_RAMP_INTERVAL_S
         for index, current_a in enumerate(currents):
             self.automatic.current_index = index
             self.automatic.set_state(AutomaticTestState.SETTING_CURRENT)
             self.automatic_detail = f"老化升流：正在设置 {current_a:g} A"
             self._set_automatic_current(current_a)
-            if index < len(currents) - 1 and not self._wait_automatic_duration(
-                AGING_RAMP_INTERVAL_S
-            ):
+            if index < len(currents) - 1 and not self._wait_automatic_duration(delay):
                 raise RuntimeError(self.automatic_terminal_reason or f"{self._aging_label()}已停止")
 
         self.automatic.set_state(AutomaticTestState.WAITING_VOLTAGE)
@@ -1464,7 +1743,9 @@ class StationAutomaticMixin:
                 path = self.record_store.workbook_path.with_suffix(".aging.csv")
                 schedule = self.record_store.current_session.settings.get("agingSchedule")
                 unit = schedule["intervalUnit"] if schedule else "min"
+                self.aging_archive = AgingArchive.begin(self._journal_root, self.record_store.current_session, path)
                 self.automatic_sample_recorder = AutomaticSampleRecorder(path, aging_unit=unit)
+                self.aging_recorder = self.automatic_sample_recorder
                 self.automatic_sample_path = str(path)
             if self.power_supply_kind == "ch341":
                 if settings.aging_record_times_s:
@@ -1501,6 +1782,10 @@ class StationAutomaticMixin:
                     try:
                         self._run_automatic_point(index, current_a, settings)
                         break
+                    except OphirAdvanceBlocked:
+                        # The previous point was already recorded. Do not retry
+                        # a new current with the old point's revoked permission.
+                        raise
                     except AutomaticPointRetry:
                         continue
                     except AutomaticPointQualityError as exc:
@@ -1522,6 +1807,9 @@ class StationAutomaticMixin:
                         continue
 
             self.safe_ramp_down()
+            if self.power_drop_protection.tripped:
+                # A trip while saving the final point must not become a pass.
+                raise RuntimeError(self.automatic_terminal_reason or "功率保护触发")
             self.record_store.complete_session(
                 SessionStatus.COMPLETED,
                 "所有计划测试点均已保存",
@@ -1544,9 +1832,12 @@ class StationAutomaticMixin:
             }
             self.automatic_detail = reason
             self.automatic_terminal_reason = reason
+            if self.aging_communication_fault:
+                self.aging_communication_fault = "通信异常，正在保护下电"
             shutdown_confirmed = False
             try:
-                self.safe_ramp_down()
+                if not (self._aging_test_selected() and self.shutdown_confirmed and self.shutdown_output_off_confirmed):
+                    self.safe_ramp_down()
                 shutdown_confirmed = True
             except Exception as shutdown_error:
                 self.notify("error", "安全下电失败", str(shutdown_error))
@@ -1585,6 +1876,8 @@ class StationAutomaticMixin:
                 self._queue_automatic_export()
             except Exception as sample_error:
                 self.notify("error", "逐秒记录失败", str(sample_error))
+                if settings and settings.aging_record_times_s:
+                    self._queue_automatic_export()
             self.automatic.complete()
             self._clear_automatic_pause()
 
@@ -1594,12 +1887,26 @@ class StationAutomaticMixin:
 
     def safe_ramp_down(self) -> None:
         with self.command_safety.stopping(), self._safe_ramp_lock:
+            # The emergency thread and the automatic worker both reach this
+            # lock. Reuse only a verified OFF from this trip, never a failed one.
+            protection = self.power_drop_protection.tripped and not self.manual_controls_allowed()
+            if (protection and self.shutdown_requested
+                    and self.shutdown_confirmed and self.shutdown_output_off_confirmed
+                    and self.active_current_a == 0.0):
+                return
             self._tdk_voltage_burst_stop.set()
             self._shutdown_measurement_candidate = None
             self._shutdown_off_acknowledged = False
             try:
-                with self._supply_io_lock:
-                    measured_current_a, output_off_confirmed = self._safe_ramp_down_impl()
+                # A hung telemetry driver cannot be interrupted safely. Report unknown
+                # and leave the output guard in place rather than issuing concurrent I/O.
+                timed = self.automatic.settings and self.automatic.settings.aging_record_times_s
+                if not self._supply_io_lock.acquire(timeout=3.0 if timed else -1):
+                    raise TimeoutError("电源通信占用超时，未能发送下电命令，输出状态未知")
+                try:
+                    measured_current_a, output_off_confirmed = self._safe_ramp_down_impl(protection=protection)
+                finally:
+                    self._supply_io_lock.release()
             except Exception as exc:
                 self._record_shutdown_result(
                     confirmed=False,
@@ -1627,21 +1934,31 @@ class StationAutomaticMixin:
         self.active_current_a = self.configuration["setCurrentA"] = 0.0
         return measured, True
 
-    def _safe_ramp_down_impl(self) -> tuple[float | None, bool]:
+    def _safe_ramp_down_impl(self, *, protection: bool) -> tuple[float | None, bool]:
         if self.power_supply_identity_error:
             raise RuntimeError("CH341 端口身份校验失败，禁止下发电流指令；请先安全断开")
+        retry = self.shutdown_requested and not self.shutdown_confirmed
         supply = self._power_supply()
         if supply is None:
+            if protection or (retry and self.power_drop_protection.tripped):
+                raise RuntimeError("功率保护触发时电源连接丢失，无法确认下电")
             if self.automatic.state not in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED} and self._aging_test_selected():
                 raise RuntimeError("老化电源连接丢失，无法确认下电")
             return None, True
-        if self.power_supply_kind == "ch341" and self.shutdown_requested and not self.shutdown_confirmed:
-            return self._switch_off_lpower(supply), True
-        if self.power_supply_kind in SERIAL_SUPPLY_KINDS and self.shutdown_requested and not self.shutdown_confirmed:
-            # A write may have succeeded while its acknowledgement was lost.
-            # Intermediate setpoints based on cached current could raise output.
-            return self._finish_serial_shutdown(supply, clear_setpoint=True)
+        # Never issue an intermediate setpoint after a trip or a lost OFF acknowledgement.
+        if protection or retry or self.aging_communication_fault:
+            if self.power_supply_kind == "ch341":
+                return self._switch_off_lpower(supply), True
+            if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
+                return self._finish_serial_shutdown(supply, clear_setpoint=True)
         settings = self.automatic.settings
+        if settings is None and self._serial_aging_selected():
+            # Emergency shutdown before a run must not depend on a valid target.
+            settings = AutomaticTestSettings(
+                ramp_down_step_a=SERIAL_RAMP_STEP_A,
+                ramp_down_interval_s=SERIAL_RAMP_INTERVAL_S,
+                maximum_current_a=self._maximum_current_a(),
+            )
         if settings is None:
             try:
                 configured_step = float(self.configuration.get("rampDownStepA", 5.0))
@@ -1798,18 +2115,28 @@ class StationAutomaticMixin:
         with self.command_safety.stopping():
             self._end_automatic_impl()
 
+    def _wait_for_shutdown_thread(self, thread: threading.Thread, error: str) -> None:
+        # Keep the timeout for stalled commands, but allow a progressing ramp.
+        while True:
+            previous = self.active_current_a
+            thread.join(30.0)
+            if not thread.is_alive():
+                return
+            current = self.active_current_a
+            if not (self.power_supply_kind in SERIAL_SUPPLY_KINDS
+                    and self.automatic.settings
+                    and self.automatic.state == AutomaticTestState.RAMPING_DOWN
+                    and previous is not None and current is not None and 0 <= current < previous):
+                raise RuntimeError(error)
+
     def _end_automatic_impl(self) -> None:
         self.request_emergency_stop()
         thread = self._automatic_thread
         if thread is not None:
-            thread.join(30.0)
-            if thread.is_alive():
-                raise RuntimeError("自动测试安全下电超时，后台线程仍在运行")
+            self._wait_for_shutdown_thread(thread, "自动测试安全下电超时，后台线程仍在运行")
         ramp_thread = self._emergency_ramp_thread
         if ramp_thread is not None:
-            ramp_thread.join(30.0)
-            if ramp_thread.is_alive():
-                raise RuntimeError("电源安全降流超时，后台线程仍在运行")
+            self._wait_for_shutdown_thread(ramp_thread, "电源安全降流超时，后台线程仍在运行")
         if not self.shutdown_confirmed:
             self.safe_ramp_down()
 
@@ -1828,6 +2155,7 @@ class StationAutomaticMixin:
         self._export_generation += 1
         self.automatic = AutomaticTestOrchestrator()
         self.record_store = self._new_record_store()
+        self.power_drop_protection.reset()
         self.automatic_stability_generation = None
         self._automatic_integration_progress = None
         self._automatic_spectrum_generation = None

@@ -6,6 +6,7 @@ import math
 import platform
 import time
 from datetime import datetime, timezone
+from itertools import islice
 from typing import Any
 
 from combined_test.automation import AutomaticTestState, ORDINARY_AUTO_POST_STABLE_DELAY_S
@@ -53,6 +54,8 @@ class SnapshotBuilder:
                     "spectrometer_detection_detail": backend.spectrometer_detection_detail,
                     "spectrometer_resources": [dict(item) for item in backend.spectrometer_resources],
                 }
+            if backend.aging is not None:
+                shared["aging_locked"] = backend.aging.window_locked()
             with active_st._lock:
                 return self._build_with_station_lock(backend, view_params, shared)
 
@@ -273,6 +276,14 @@ class SnapshotBuilder:
                 measurements["power"] = power_points
             else:
                 series_patches["power"] = power_patch
+        elif (view == "data" and params.get("agingMeterPreview") is True
+              and auto_state == AutomaticTestState.IDLE and active_st.power_meter_reader is not None
+              and active_st.workflow_access.allows_series("power", "automatic")):
+            # The setup dialog needs live samples, not scheduled aging records.
+            # Keep 120 display points plus four for the trailing average.
+            preview = list(islice(reversed(active_st.power_points), 124))
+            preview.reverse()
+            measurements["power"] = preview
         if include_series("stable", include_live):
             measurements["stable"] = active_st.build_stable_snapshot()
         if include_series("aging", include_live):
@@ -313,6 +324,9 @@ class SnapshotBuilder:
 
         if active_st.power_supply_identity_error:
             power_supply_detail = active_st.power_supply_identity_error
+        elif supply is not None and active_st.power_supply_kind == "az":
+            controller = active_st.power_supply_controller
+            power_supply_detail = f"地址 {controller.address:X} · SN {controller.serial_number} · 已连接"
         elif supply is not None and active_st.power_supply_kind == "ch341" and active_st.connected_ch341_port:
             power_supply_detail = f"Device {active_st.connected_ch341_port['deviceIndex']} · 已连接"
         else:
@@ -473,9 +487,9 @@ class SnapshotBuilder:
                 "pauseActions": list(active_st.automatic_pause_actions),
                 "terminalOutcome": active_st.automatic_terminal_outcome,
                 "terminalReason": active_st.automatic_terminal_reason,
-                "savedPointCount": len(active_st.aging_power_points) if timed_aging else len(active_st.record_store.recorded_currents),
+                "savedPointCount": (active_st.aging_recorder.durable_count if active_st.aging_recorder else 0) if timed_aging else len(active_st.record_store.recorded_currents),
                 "exportedPointCount": (
-                    len(active_st.aging_power_points) if timed_aging and active_st.export_status == "completed"
+                    active_st.aging_power_points.total if timed_aging and active_st.export_status == "completed"
                     else len(active_st.record_store.exported_currents)
                 ),
                 "journalPath": "" if active_st.record_store.journal_path is None else str(active_st.record_store.journal_path),
@@ -529,6 +543,7 @@ class SnapshotBuilder:
                 "manualControlsAllowed": active_st.manual_controls_allowed(),
                 "workflowOwner": active_st.workflow_access.owner,
                 "workflowBusy": active_st.workflow_access.busy(),
+                "agingLocked": shared.get("aging_locked", False),
                 "shutdown": active_st.shutdown_snapshot(),
             },
             "status": {"message": status_message},

@@ -1,10 +1,13 @@
 """GreatBing AZ manual V1.0. All RTU traffic uses a simulated instrument."""
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import threading
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
-from combined_test.az_power_supply import AzPowerSupply
+from combined_test.az_power_supply import AzPowerSupply, scan_az_serial_resource
 from combined_test.modbus_rtu import rtu_frame
 from combined_test.models import PowerMeterReading
 from tauri_bridge.headless_backend import HeadlessBackend
@@ -16,9 +19,15 @@ class Instrument:
         self.values = {0x60: b"AZ3000-250".ljust(16), 0x50: b"TEST-001".ljust(16),
                        0x3A: 250000, 0x3C: 12000, 0x1C: 0, 0x1D: 0, 0x1F: 0, 0x21: 0,
                        0x2E: 0, 0x30: 64312, 0x37: 0}
+        self.units = {1: self.values}
         self.sent = []
+        self.times = []
         self.ignore = self.corrupt = None
         self.closed = False
+
+    def open(self, resource):
+        self.closed = False
+        return self
 
     def close(self):
         self.closed = True
@@ -27,19 +36,24 @@ class Instrument:
         self.pending = b""
 
     def write_raw(self, frame):
+        assert not self.closed
         self.sent.append(frame)
-        assert frame == rtu_frame(frame[:-2]) and frame[0] == 1
+        self.times.append(time.monotonic())
+        assert frame == rtu_frame(frame[:-2]) and 1 <= frame[0] <= 15
+        if frame[0] not in self.units:
+            raise TimeoutError("VI_ERROR_TMO")
+        unit = self.units[frame[0]]
         register = int.from_bytes(frame[2:4], "big")
         size = int.from_bytes(frame[4:6], "big") * 2
         if frame[1] == 3:
-            value = self.values[register]
+            value = unit[register]
             data = value if isinstance(value, bytes) else value.to_bytes(size, "big")
-            response = bytes([1, 3, len(data)]) + data
+            response = bytes([frame[0], 3, len(data)]) + data
         else:
             assert frame[1] == 16 and size == frame[6] == len(frame[7:-2])
             assert register in (0x1C, 0x1D, 0x1F, 0x21)
             if register != self.ignore:
-                self.values[register] = int.from_bytes(frame[7:-2], "big")
+                unit[register] = int.from_bytes(frame[7:-2], "big")
             response = frame[:6]
         self.pending = rtu_frame(response)
         if self.corrupt:
@@ -64,7 +78,7 @@ class AzTests(unittest.TestCase):
         self.st = self.backend.runtime
         self.port = Instrument()
         self.manager = MagicMock()
-        self.manager.open_resource.return_value = self.port
+        self.manager.open_resource.side_effect = self.port.open
         lease = patch("tools.visa_session._default_pool._factory", return_value=self.manager)
         lease.start()
         self.addCleanup(lease.stop)
@@ -97,6 +111,89 @@ class AzTests(unittest.TestCase):
                 self.assertTrue(worker.wait(3000))
         self.manager.open_resource.assert_called_once_with("ASRL10::INSTR")
         self.assertEqual(self.st.configuration["azResource"], "ASRL10::INSTR")
+
+    def test_shared_bus_scan_select_rename_and_reconnect(self):
+        self.port.units[2] = {**self.port.values, 0x50: b"TEST-002".ljust(16)}
+        self.scan()
+        rows = self.backend.snapshot()["devices"]["powerSupply"]["identities"]
+        self.assertEqual([(r["address"], r["serial"]) for r in rows], [(1, "TEST-001"), (2, "TEST-002")])
+        self.assertEqual(self.backend.power_supply_resources, ["ASRL10::INSTR"])
+        self.assertEqual(set(f[0] for f in self.port.sent), set(range(1, 16)))
+        self.assertFalse(self.port.writes)
+        self.backend.dispatch("app.configure", {"azAddress": 2})
+        self.backend.dispatch("device.rename", {"device": "powerSupply", "key": rows[1]["key"],
+                                                 "resource": rows[1]["resource"], "name": "右边"})
+        self.assertEqual(self.backend.aliases.pins["az"].serial, "TEST-002")
+        self.enable()
+        self.assertIn("地址 2 · SN TEST-002", self.backend.snapshot()["devices"]["powerSupply"]["detail"])
+        self.st.set_manual_current({"currentA": 1.25})
+        self.assertEqual(self.port.units[2][29], 1250)
+        self.assertEqual(self.port.units[1][29], 0)
+        self.st.disconnect_power_supply()
+        self.backend.dispatch("app.configure", {"azAddress": 1})
+        self.st.connect_power_supply()
+        self.assertEqual(self.st.power_supply_controller.serial_number, "TEST-001")
+        self.st.disconnect_power_supply()
+        self.backend.dispatch("app.configure", {"azAddress": 3})
+        with self.assertRaisesRegex(ValueError, "未识别"):
+            self.st.connect_power_supply()
+        for i, frame in enumerate(self.port.sent[1:], 1):
+            if frame[0] != self.port.sent[i - 1][0]:
+                self.assertGreaterEqual(self.port.times[i] - self.port.times[i - 1], .100)
+
+    def test_scan_skips_busy_address_and_yields_to_pending_shutdown(self):
+        self.port.units[2] = {**self.port.values, 0x50: b"TEST-002".ljust(16)}
+        self.enable()
+        start = len(self.port.sent)
+        waiting = threading.Event()
+        supply = self.st.power_supply_controller
+
+        def switch_off():
+            waiting.set()
+            supply.set_output_enabled(False)
+
+        def delay_during_model(frame):
+            if frame[0] == 2 and frame[3:].startswith(b"AZ3000-250"):
+                requests.append(executor.submit(switch_off))
+                self.assertTrue(waiting.wait(1))
+            return frame
+
+        requests = []
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            self.port.corrupt = delay_during_model
+            found = scan_az_serial_resource("ASRL10::INSTR", 9600, self.backend.az_bus, lambda _: None)
+            requests[0].result(timeout=2)
+        self.assertEqual([item.address for item in found], [2])
+        frames = self.port.sent[start:]
+        self.assertFalse(any(f[0] == 1 and f[3] == 0x60 for f in frames))
+        off = next(i for i, f in enumerate(frames) if f[0] == 1 and f[1] == 16 and f[3] == 33)
+        self.assertLess(off, next(i for i, f in enumerate(frames) if f[0] == 3))
+        self.assertFalse(self.port.closed)
+        self.assertFalse(self.port.values[33])
+
+    def test_failed_address_cannot_replace_or_close_another_session(self):
+        self.st.connect_power_supply()
+        pool = self.backend.az_bus
+        for address, baud in [(1, 9600), (2, 4800), (2, 9600)]:
+            other = AzPowerSupply("ASRL10::INSTR", baud, address, bus_pool=pool)
+            self.assertFalse(other.connect_device()[0])
+            self.assertFalse(self.port.closed)
+        self.assertEqual(self.st.power_supply_controller.read_output_voltage(), 64.312)
+        self.assertFalse(self.port.writes)
+        self.manager.open_resource.assert_called_once()
+
+    def test_missing_selected_address_does_not_fall_back_to_neighbor(self):
+        self.port.units[2] = self.port.units.pop(1)
+        with patch("tauri_bridge.device_discovery.list_tdk_serial_resources", return_value=["ASRL10::INSTR"]):
+            self.backend.dispatch("device.refresh", {"device": "powerSupply"})
+            worker = self.backend.power_supply_detect_thread
+            if worker:
+                self.assertTrue(worker.wait(3000))
+        self.assertEqual(self.st.configuration["azResource"], "")
+        self.assertEqual(self.st.configuration["azAddress"], 1)
+        with self.assertRaises(ValueError):
+            self.st.connect_power_supply()
+        self.assertFalse(self.port.writes)
 
     def test_read_only_discovery_and_connect(self):
         self.scan()
@@ -248,11 +345,12 @@ class AzTests(unittest.TestCase):
               patch.object(st, "_wait_for_automatic_stable_hold", return_value=(reading, None))):
             st.start_automatic({"sn": "AZ-AUTO", "outputDir": str(self.directory),
                                 "initialCurrentA": 2, "currentStepA": 2, "targetCurrentA": 6})
-            st._automatic_thread.join(5)
+            st._automatic_thread.join(10)
             self.assertFalse(st._automatic_thread.is_alive(), st.automatic_detail)
         self.assertEqual(st.automatic_terminal_outcome, "succeeded", st.automatic_detail)
         self.assertEqual([(row.current_a, row.voltage_v) for row in st.record_store.snapshot()],
                          [(2, 64.312), (4, 64.312), (6, 64.312)])
-        self.assertEqual([v for r, v in self.port.writes if r == 29], [0, 2000, 4000, 6000, 4000, 2000, 0])
+        self.assertEqual([v for r, v in self.port.writes if r == 29],
+                         [*range(0, 6001, 500), *range(5500, -1, -500)])
         self.assertTrue(st.shutdown_confirmed)
         self.assertEqual(self.port.values[33], 0)

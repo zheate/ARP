@@ -322,8 +322,50 @@ function LicensedApp({
   const automaticInteractionLocked = automaticWorkflowActive || pendingCommand === "automatic.start"
   const automaticPageBlocked = workflowBlocked(snapshot, "automatic")
   const manualPageBlocked = workflowBlocked(snapshot, "manual")
+  const [agingActive, setAgingActive] = useState(false)
+  const [startingLanes, setStartingLanes] = useState(0)
+  const agingLocked = agingActive || startingLanes > 0
+  // View changes clear the snapshot until the new subscription delivers data.
+  // Keep protection across that gap and through temporary connection failures.
+  useLayoutEffect(() => {
+    if (snapshot?.safety.agingLocked != null) setAgingActive(snapshot.safety.agingLocked)
+  }, [snapshot])
+  useLayoutEffect(() => {
+    if (agingLocked && page !== "aging" && page !== "settings") setPage("aging")
+  }, [agingLocked, page])
+  const beginAgingStart = useCallback(() => {
+    if (closeRequestInFlightRef.current) throw new Error("正在退出，无法开启老化输出")
+    setStartingLanes(count => count + 1)
+    return (started: boolean) => {
+      if (started) setAgingActive(true)
+      setStartingLanes(count => count - 1)
+    }
+  }, [])
+
+  const [customNotices, setCustomNotices] = useState<Array<{ key: string; level: "error" | "info" | "warning"; title: string; message: string }>>([])
+  const notify = useCallback((notice: { level?: "error" | "info" | "warning"; title: string; message: string; durationMs?: number }) => {
+    const key = `custom-notice:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`
+    const level = notice.level ?? "error"
+    setCustomNotices((current) => {
+      const filtered = current.filter((item) => !(item.title === notice.title && item.message === notice.message))
+      return [...filtered, { key, level, title: notice.title, message: notice.message }]
+    })
+    const duration = notice.durationMs ?? (level === "info" ? INFO_TOAST_DURATION_MS : 5000)
+    if (duration > 0) {
+      window.setTimeout(() => {
+        setDismissedNotifications((current) => new Set(current).add(key))
+        setCustomNotices((current) => current.filter((item) => item.key !== key))
+      }, duration)
+    }
+  }, [])
+
+  const blockAgingClose = useCallback(() => {
+    setCloseFailure(null)
+    notify({ level: "warning", title: "暂时无法退出", message: "请在「老化测试」结束全部工位，确认下电后再退出。" })
+  }, [notify])
   const attemptGracefulClose = useCallback(async () => {
     if (!("__TAURI_INTERNALS__" in window) || closeRequestInFlightRef.current) return
+    if (agingLocked) return blockAgingClose()
     if (DEMO_PREVIEW_ENABLED) {
       await getCurrentWindow().destroy()
       return
@@ -332,7 +374,11 @@ function LicensedApp({
     setCloseRequestPending(true)
     let shutdownConfirmed = false
     try {
-      const result = await sendBackendRequest("app.shutdown", {})
+      const result = await sendBackendRequest("app.shutdown", { windowClose: true })
+      if (result.agingBlocked) {
+        setAgingActive(true)
+        return blockAgingClose()
+      }
       shutdownConfirmed = result.shutdownConfirmed
       if (!shutdownConfirmed) {
         throw new Error(result.shutdown.reason || "后端未确认安全下电")
@@ -366,10 +412,11 @@ function LicensedApp({
       closeRequestInFlightRef.current = false
       setCloseRequestPending(false)
     }
-  }, [licenseStatus.valid, currentConfiguration, waitForSave])
+  }, [licenseStatus.valid, currentConfiguration, waitForSave, agingLocked, blockAgingClose])
 
   const forceClose = useCallback(async () => {
     if (closeRequestInFlightRef.current) return
+    if (agingLocked) return blockAgingClose()
     closeRequestInFlightRef.current = true
     setCloseRequestPending(true)
     try {
@@ -379,22 +426,24 @@ function LicensedApp({
       closeRequestInFlightRef.current = false
       setCloseRequestPending(false)
     }
-  }, [])
+  }, [agingLocked, blockAgingClose])
 
   const cancelClose = useCallback(() => {
     setCloseFailure(null)
   }, [])
 
+  const closeHandler = useRef(attemptGracefulClose)
+  useLayoutEffect(() => { closeHandler.current = attemptGracefulClose }, [attemptGracefulClose])
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return
     const unlistenPromise = getCurrentWindow().onCloseRequested((event) => {
       event.preventDefault()
-      void attemptGracefulClose()
+      void closeHandler.current()
     })
     return () => {
       void unlistenPromise.then((unlisten) => unlisten())
     }
-  }, [attemptGracefulClose])
+  }, [])
 
   const manualStopGeneration = useRef(0)
   const run: RunCommand = useCallback(async (...args) => {
@@ -443,6 +492,7 @@ function LicensedApp({
 
   const pageIsBlocked = useCallback((targetPage: Page, includePending = true): boolean => {
     if (targetPage === "settings" || targetPage === "aging") return false
+    if (agingLocked) return true
     if (!licenseStatus.valid) return true
     // The data browser stays reachable while a run is active: the page keeps
     // its own read-only lock and states the reason, instead of leaving a dead
@@ -454,10 +504,11 @@ function LicensedApp({
       return (includePending && commandPending) || (targetPage === "automatic" ? automaticPageBlocked : manualPageBlocked)
     }
     return automaticInteractionLocked
-  }, [automaticInteractionLocked, licenseStatus.valid, commandPending, automaticPageBlocked, manualPageBlocked, page])
+  }, [agingLocked, automaticInteractionLocked, licenseStatus.valid, commandPending, automaticPageBlocked, manualPageBlocked, page])
 
   /** Blocked navigation explains itself in the tooltip of the disabled item. */
   const pageBlockedReason = useCallback((targetPage: Page): string => {
+    if (agingLocked && targetPage !== "aging" && targetPage !== "settings") return "请先结束全部老化工位并确认下电"
     if (!licenseStatus.valid) return "软件尚未激活，激活后可继续。"
     if ((targetPage === "automatic" || targetPage === "manual") && pageIsBlocked(targetPage)) {
       return commandPending ? "设备操作正在处理中，请稍候" : targetPage === "automatic"
@@ -466,7 +517,7 @@ function LicensedApp({
     }
     if (targetPage === "shipping") return automaticInteractionLocked ? "自动测试执行中，出货报告已锁定；执行“结束并安全下电”后可继续。" : ""
     return ""
-  }, [automaticInteractionLocked, commandPending, licenseStatus.valid, pageIsBlocked])
+  }, [agingLocked, automaticInteractionLocked, commandPending, licenseStatus.valid, pageIsBlocked])
 
   const changePage = useCallback((nextPage: Page) => {
     if (pageIsBlocked(nextPage)) return
@@ -531,23 +582,6 @@ function LicensedApp({
       }
     })
     .filter((item) => !notices.some((notice) => notice.message === item.message))
-
-  const [customNotices, setCustomNotices] = useState<Array<{ key: string; level: "error" | "info" | "warning"; title: string; message: string }>>([])
-  const notify = useCallback((notice: { level?: "error" | "info" | "warning"; title: string; message: string; durationMs?: number }) => {
-    const key = `custom-notice:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`
-    const level = notice.level ?? "error"
-    setCustomNotices((current) => {
-      const filtered = current.filter((item) => !(item.title === notice.title && item.message === notice.message))
-      return [...filtered, { key, level, title: notice.title, message: notice.message }]
-    })
-    const duration = notice.durationMs ?? (level === "info" ? INFO_TOAST_DURATION_MS : 5000)
-    if (duration > 0) {
-      window.setTimeout(() => {
-        setDismissedNotifications((current) => new Set(current).add(key))
-        setCustomNotices((current) => current.filter((item) => item.key !== key))
-      }, duration)
-    }
-  }, [])
 
   const notifications: Array<{ key: string; level: "error" | "info" | "warning"; title: string; message: string; code?: string; id?: string }> = [
     ...(error ? [{ key: `request-error:${error}`, level: "error" as const, title: "系统错误", message: error }] : []),
@@ -632,14 +666,15 @@ function LicensedApp({
   }, [run])
 
   const visibleNotifications = notifications.filter((notification) => !dismissedNotifications.has(notification.key))
-  const powerProtectionNotification = visibleNotifications.find(
+  const powerProtectionQueue = visibleNotifications.filter(
     (notification) => notification.code === "power_protection" || notification.title.endsWith("功率保护"),
   )
+  const powerProtectionNotification = powerProtectionQueue[0]
   const spectrumSaturationNotification = visibleNotifications.find(
     (notification) => notification.code === "spectrum_saturation" || notification.title.endsWith("光谱饱和"),
   )
   const activeAlertNotification = powerProtectionNotification
-  const toastNotifications = visibleNotifications.filter((notification) => notification !== powerProtectionNotification && notification !== spectrumSaturationNotification)
+  const toastNotifications = visibleNotifications.filter((notification) => !powerProtectionQueue.includes(notification) && notification !== spectrumSaturationNotification)
   const couplingBlockingError = error && !(page === "manual" && currentCommandRejected)
   const coupling = usePowerCouplingMode(
     (message) => notify({ title: "功率耦合全屏切换失败", message }),
@@ -683,6 +718,7 @@ function LicensedApp({
           {toastNotifications.length > 0 && (
             <AnimatedToastStack
               disabled={automaticInteractionLocked}
+              avoidAgingActions={page === "aging" && agingLocked}
               onDismiss={(id) => {
                 setDismissedNotifications((current) => new Set(current).add(id))
                 setCustomNotices((current) => current.filter((item) => item.key !== id))
@@ -735,7 +771,8 @@ function LicensedApp({
             {page === "shipping" && <ShippingReportPage active={operational} controlsLocked={automaticInteractionLocked || !licenseStatus.valid} />}
             {page === "settings" && <SystemSettingsPage curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} licenseStatus={licenseStatus} onCurveLineStyleChange={setCurveLineStyle} onImportLicense={onImportLicense} onLatestPointMarkerStyleChange={setLatestPointMarkerStyle} theme={theme} onThemeChange={setTheme} accentTheme={accentTheme} onAccentThemeChange={setAccentTheme} />}
           </div>
-          <AgingPage visible={page === "aging"} host={agingHost} active={operational} demo={DEMO_PREVIEW_ENABLED}
+          <AgingPage visible={page === "aging"} host={agingHost} active={operational && !closeRequestPending} demo={DEMO_PREVIEW_ENABLED}
+            beginStart={beginAgingStart}
             stopAll={() => run("app.stopAll")} lineStyle={curveLineStyle} />
           <div className="db-page-host min-h-0 flex-1" style={{ display: page === "data" ? "flex" : "none", flexDirection: "column" }}>
             {dataBrowserVisited && <DataBrowserPage

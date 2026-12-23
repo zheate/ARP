@@ -51,7 +51,7 @@ class Identity:
 
     @classmethod
     def supply(cls, kind: str, resource: str, config: dict, locations: dict, serials: dict) -> Identity:
-        if kind in {"cotek", "az"}:
+        if kind == "cotek":
             return cls(kind, resource, serials[resource].serial_number.strip().upper())
         if kind == "ch341":
             return cls(kind, resource, port=resource)
@@ -93,6 +93,8 @@ class DeviceAliases:
     def snapshot(self, kind: str) -> dict:
         pin = self.pins.get(kind)
         remembered = pin and self.backend.configuration[resource_field(kind)] == pin.resource
+        if kind == "az" and pin and pin.address:
+            remembered = remembered and self.backend.configuration["azAddress"] == pin.address
         rows = self.scans.get(kind, [pin] if remembered else [])
         if kind == "powerMeter" and not rows and kind not in self.scans:
             rows = [Identity.meter(option, {}) for option in self.backend.power_meter_options]
@@ -108,7 +110,8 @@ class DeviceAliases:
 
     def selected(self, kind: str) -> Identity | None:
         resource = self.backend.configuration[resource_field(kind)]
-        return next((row for row in self.scans.get(kind, []) if row.resource == resource), None)
+        return next((row for row in self.scans.get(kind, []) if row.resource == resource
+                     and (kind != "az" or row.address == self.backend.configuration["azAddress"])), None)
 
     def save(self, values: dict) -> None:
         # Publish new pins only after the configuration and names reach disk together.
@@ -168,11 +171,14 @@ class DeviceAliases:
         pin = self.pins.get(kind)
         if row and sum(item.key == row.key for item in self.scans[kind]) != 1:
             raise ValueError("设备身份重复，请核对后重新识别")
+        if kind == "az" and kind in self.scans and not row:
+            raise ValueError("未识别到所选格平串口和地址，请重新识别")
         if not pin:
             return None
         resource = config[resource_field(kind)]
         if (resource != pin.resource or (kind in self.scans and (not row or row.key != pin.key))
-                or (kind == "ru" and pin.address != config["ruAddress"])):
+                or (kind == "ru" and pin.address != config["ruAddress"])
+                or (kind == "az" and pin.address and pin.address != config["azAddress"])):
             raise ValueError("绑定设备缺失或身份不符，请重新识别")
         if verify_port and pin.port and kind != "ch341" and port_locations().get(resource) != pin.port:
             raise ValueError("绑定的 USB 端口已变化，请重新识别")

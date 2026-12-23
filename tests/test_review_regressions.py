@@ -4,7 +4,7 @@ import threading
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from openpyxl import Workbook
 
@@ -47,18 +47,107 @@ class RuntimeRegressionTests(unittest.TestCase):
         st._on_power_reading(PowerMeterReading(0, 10, True, 0, 5, 10))
         st._request_automatic_point_retry(AttemptValidity.SATURATED, "mock saturation", hold_current=True)
 
+    def trigger_power_drop(self):
+        for t in (5, 5.1):
+            self.st._on_power_reading(PowerMeterReading(t, 4, False, 0, 0, 4))
+        self.assertFalse(self.st._automatic_stop.is_set())
+        self.assertEqual(self.supply.method_calls, [])
+        self.st._on_power_reading(PowerMeterReading(5.2, 4, False, 0, 0, 4))
+        self.st._emergency_ramp_thread.join(4)
+        self.assertFalse(self.st._emergency_ramp_thread.is_alive())
+
     def test_saturation_retains_current_but_drop_still_shuts_output_off(self):
         self.pause_at_current(30)
         self.assertEqual(self.st.automatic.state, State.PAUSED)
         self.assertIsNotNone(self.st.automatic_pause_deadline_at_utc)
-        self.supply.set_output_enabled.assert_not_called()
-        for t in (5, 5.1):
-            self.st._on_power_reading(PowerMeterReading(t, 4, False, 0, 0, 4))
-        self.assertFalse(self.st._automatic_stop.is_set())
-        self.st._on_power_reading(PowerMeterReading(5.2, 4, False, 0, 0, 4))
-        self.st._emergency_ramp_thread.join(2)
+        self.trigger_power_drop()
         self.assertTrue(self.st.shutdown_confirmed)
-        self.supply.set_output_enabled.assert_called_once_with(False)
+        self.assertEqual(self.supply.method_calls, [
+            call.set_output_enabled(False), call.set_output_current(0.0), call.read_output_current(),
+        ])
+
+    def start_aging_hold(self, kind="az"):
+        st = self.st
+        st.power_supply_kind = kind
+        st.configuration.update(powerSupplyKind=kind, selectedScriptId="timed-aging")
+        st.automatic.settings = AutomaticTestSettings(
+            aging_record_times_s=(0, 60), ramp_down_step_a=0.5, ramp_down_interval_s=0.0,
+        )
+        st.automatic.state = State.WAITING_VOLTAGE
+        st.active_current_a = 6
+        st._on_power_reading(PowerMeterReading(0, 10, True, 0, 5, 10))
+
+    def test_aging_drop_closes_before_zero_and_cleanup_does_not_repeat(self):
+        self.start_aging_hold()
+        self.trigger_power_drop()
+        self.st.safe_ramp_down()  # automatic worker unwinding after the stop
+        self.assertTrue(self.st.shutdown_confirmed)
+        self.assertEqual(self.supply.method_calls, [
+            call.set_output_enabled(False), call.set_output_current(0.0), call.read_output_current(),
+        ])
+        self.st.automatic.complete()
+        # The operator can use manual controls before selecting the next product.
+        self.st._clear_shutdown_result()
+        self.st.active_current_a = 1.0
+        self.supply.reset_mock()
+        self.st.safe_manual_power_down()
+        self.assertEqual(self.supply.set_output_current.call_args_list, [call(0.5), call(0.0)])
+        self.st.prepare_next_device()
+        self.assertFalse(self.st.power_drop_protection.tripped)
+
+    def test_drop_at_final_automatic_point_does_not_report_success(self):
+        st = self.st
+        st.automatic.start(AutomaticTestSettings(use_spectrometer=False, target_current_a=1),
+                           power_meter_ready=True, spectrum_meter_ready=False)
+        st.record_store = MagicMock()
+
+        def save_point(*_):
+            st.automatic.state = State.SAVING_POINT
+            st.active_current_a = 1.0
+            st._on_power_reading(PowerMeterReading(0, 10, True, 0, 5, 10))
+            self.trigger_power_drop()
+
+        with patch.object(st, "_run_automatic_point", side_effect=save_point), \
+                patch.object(st, "_queue_automatic_export"):
+            st._run_automatic()
+        self.assertEqual(st.automatic_terminal_outcome, "aborted_shutdown_confirmed")
+        self.assertIn("下降", st.automatic_terminal_reason)
+        self.assertEqual(self.supply.method_calls, [
+            call.set_output_enabled(False), call.set_output_current(0.0), call.read_output_current(),
+        ])
+
+    def test_drop_without_supply_remains_unconfirmed(self):
+        self.start_aging_hold()
+        self.st.power_supply_controller = None
+        self.trigger_power_drop()
+        self.assertFalse(self.st.shutdown_confirmed)
+        self.st.automatic.complete()
+        with self.assertRaisesRegex(RuntimeError, "电源连接丢失"):
+            self.st.safe_ramp_down()
+        self.assertFalse(self.st.shutdown_confirmed)
+
+    def test_aging_drop_off_failure_retries_off_without_ramp(self):
+        self.start_aging_hold()
+        self.supply.set_output_enabled.side_effect = [OSError("OFF failed"), None]
+        self.trigger_power_drop()
+        self.assertFalse(self.st.shutdown_confirmed)
+        self.assertEqual(self.supply.method_calls, [call.set_output_enabled(False)])
+        self.st.safe_ramp_down()
+        self.assertTrue(self.st.shutdown_confirmed)
+        self.assertEqual(self.supply.method_calls, [
+            call.set_output_enabled(False), call.set_output_enabled(False),
+            call.set_output_current(0.0), call.read_output_current(),
+        ])
+
+    def test_aging_drop_lpower_off_then_readback_without_current_writes(self):
+        self.start_aging_hold("ch341")
+        self.supply.read_output_current.side_effect = [0.2, 0.15]
+        self.trigger_power_drop()
+        self.assertFalse(self.st.shutdown_confirmed)
+        self.assertEqual(self.st.shutdown_measured_current_a, 0.15)
+        self.assertEqual(self.supply.method_calls, [
+            call.set_output_enabled(False), call.read_output_current(), call.read_output_current(),
+        ])
 
     def test_saturation_timeout_wins_over_inflight_resume(self):
         self.pause_at_current(0.05)

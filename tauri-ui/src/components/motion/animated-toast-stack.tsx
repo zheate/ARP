@@ -17,6 +17,7 @@ export type AnimatedToast = {
 type AnimatedToastStackProps = {
   toasts: AnimatedToast[]
   disabled?: boolean
+  avoidAgingActions?: boolean
   onDismiss: (id: string) => void
 }
 
@@ -47,7 +48,7 @@ const statusClasses: Record<ToastStatus, { border: string; icon: string }> = {
 }
 
 // Keep the normal corner inset unless the stack would cover dialog actions.
-function useToastPlacement() {
+function useToastPlacement(avoidAgingActions: boolean) {
   const ref = useRef<HTMLOListElement>(null)
   useLayoutEffect(() => {
     const stack = ref.current
@@ -67,6 +68,10 @@ function useToastPlacement() {
       resize.observe(stack)
       const modal = document.querySelector("[data-arp-modal-root]:not([inert])")
       footer = modal?.querySelector<HTMLElement>(".device-settings-dialog__footer, .status-dialog > :last-child") ?? null
+      if (!modal && avoidAgingActions) {
+        const actions = document.querySelectorAll<HTMLElement>(".aging-card:not([hidden]) > footer")
+        footer = actions[actions.length - 1] ?? null
+      }
       if (footer) {
         resize.observe(footer)
         if (footer.parentElement) resize.observe(footer.parentElement)
@@ -83,7 +88,7 @@ function useToastPlacement() {
       portals.disconnect()
       window.removeEventListener("resize", place)
     }
-  }, [])
+  }, [avoidAgingActions])
   return ref
 }
 
@@ -92,10 +97,10 @@ function useToastPlacement() {
  * remains the source of notification truth; this component only presents and
  * dismisses its current notification list.
  */
-export function AnimatedToastStack({ toasts, disabled = false, onDismiss }: AnimatedToastStackProps) {
+export function AnimatedToastStack({ toasts, disabled = false, avoidAgingActions = false, onDismiss }: AnimatedToastStackProps) {
   const reduce = useReducedMotion()
 
-  const stack = useToastPlacement()
+  const stack = useToastPlacement(avoidAgingActions)
 
   // DialogPortal makes #root inert. Keep notices outside it, above the
   // fullscreen coupling view (1000), without making them another modal.

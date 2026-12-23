@@ -7,6 +7,7 @@ import math
 import os
 import queue
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +20,7 @@ _LOGGER = get_runtime_logger("automatic_samples")
 
 
 AUTOMATIC_SAMPLE_INTERVAL_S = 1.0
+AGING_QUEUE_SIZE = 64
 AGING_UNIT_MINUTES = {"min": 1, "h": 60, "d": 1440}
 
 
@@ -108,11 +110,17 @@ class AutomaticSampleRecorder:
         self._queue_lock = threading.Lock()
         self._writer_thread: threading.Thread | None = None
         self._writer_failed = False
+        self.durable_count = 0
+        self._pending_since = None
+        self._closing = threading.Event()
         self._write_error: Exception | None = None
         if self._file is None:
             with self.path.open("x" if aging_unit else "w", newline="", encoding="utf-8-sig") as output:
                 csv.writer(output).writerow(header)
-            self._queue = queue.Queue()
+                if aging_unit:
+                    output.flush()
+                    self._expected_size = os.fstat(output.fileno()).st_size
+            self._queue = queue.Queue(maxsize=AGING_QUEUE_SIZE if aging_unit else 0)
             self._writer_thread = threading.Thread(
                 target=self._write_rows_loop,
                 name="automatic-sample-csv-writer",
@@ -148,7 +156,7 @@ class AutomaticSampleRecorder:
             # Probe append access when the worker starts so startup failures
             # are reported before callers can enqueue rows. Do not retain the
             # handle: on Windows flush_now() must also release the file lock.
-            with self.path.open("a", newline="", encoding="utf-8"):
+            with self.path.open("r+" if self._aging_unit else "a", newline="", encoding="utf-8"):
                 pass
         except Exception as exc:
             _LOGGER.exception("逐秒 CSV 追加文件打开失败")
@@ -157,22 +165,40 @@ class AutomaticSampleRecorder:
             return
         try:
             while True:
-                row = self._queue.get()
+                if self._aging_unit:
+                    try:
+                        row = self._queue.get(timeout=0.1)
+                    except queue.Empty:
+                        if self._closing.is_set():
+                            return
+                        continue
+                else:
+                    row = self._queue.get()
                 if row is None:
                     break
                 try:
                     # Sampling is one row per second. Opening in the worker is
                     # cheap relative to that cadence and guarantees readers,
                     # exporters, and cleanup can access the file after a flush.
-                    with self.path.open("a", newline="", encoding="utf-8") as output:
+                    with self.path.open("r+" if self._aging_unit else "a", newline="", encoding="utf-8") as output:
+                        if self._aging_unit and output.seek(0, os.SEEK_END) != self._expected_size:
+                            raise OSError("老化 CSV 长度发生变化，停止写入并保留原文件")
                         writer = csv.writer(output)
                         writer.writerow(row)
                         output.flush()
                         if self._aging_unit:
                             os.fsync(output.fileno())
+                            self._expected_size = os.fstat(output.fileno()).st_size
+                    if self._aging_unit:
+                        with self._queue_lock:
+                            self.durable_count += 1
+                            self._pending_since = time.monotonic() if not self._queue.empty() else None
                 except Exception as exc:
                     _LOGGER.exception("逐秒 CSV 后台写入失败")
                     with self._queue_lock:
+                        if self._aging_unit:
+                            self._mark_writer_failed(exc)
+                            return
                         self._write_error = exc
                 finally:
                     self._queue.task_done()
@@ -224,6 +250,9 @@ class AutomaticSampleRecorder:
         self._enqueue(aging_result_row(elapsed_minutes, power_w, self._aging_unit))
 
     def check_aging_writer(self) -> None:
+        since = self._pending_since
+        if since is not None and time.monotonic() - since >= 5:
+            raise TimeoutError("老化记录连续 5 秒未写入硬盘")
         if self._write_error is not None:
             raise RuntimeError(f"老化记录写入失败：{self._write_error}") from self._write_error
 
@@ -235,7 +264,17 @@ class AutomaticSampleRecorder:
                     raise RuntimeError(
                         "逐秒 CSV 后台写线程已退出，样本未记录"
                     ) from error
-                self._queue.put(row)
+                if self._aging_unit:
+                    if self._closing.is_set():
+                        raise RuntimeError("老化记录正在关闭")
+                    if self._pending_since is None:
+                        self._pending_since = time.monotonic()
+                    try:
+                        self._queue.put_nowait(row)
+                    except queue.Full:
+                        raise RuntimeError(f"老化记录积压达到 {AGING_QUEUE_SIZE} 条，停止测试") from None
+                else:
+                    self._queue.put(row)
         elif self._file is not None:
             csv.writer(self._file).writerow(row)
             self._file.flush()
@@ -249,18 +288,27 @@ class AutomaticSampleRecorder:
         """
         if self._queue is None:
             return
-        self._queue.join()
+        if self._aging_unit:
+            while self.durable_count < self._sample_index:
+                self.check_aging_writer()
+                time.sleep(0.01)
+        else:
+            self._queue.join()
         if self._write_error is not None:
             raise self._write_error
 
     def close(self) -> None:
         """Drain queued rows, stop the writer thread, then surface failures.
 
-        The writer thread is always stopped before any stored write error is
-        raised, so callers that catch the error are never left with a leaked
-        background thread holding the file open.
+        A stalled aging writer has a bounded shutdown wait. The caller retains
+        the last acknowledged sequence and its bounded in-memory tail.
         """
-        if self._queue is not None:
+        if self._aging_unit and self._queue is not None:
+            self._closing.set()
+            self._writer_thread.join(timeout=5)
+            if self._writer_thread.is_alive():
+                raise TimeoutError("老化记录写入超时，部分数据尚未确认")
+        elif self._queue is not None:
             self._queue.join()
             self._queue.put(None)
             if self._writer_thread is not None:

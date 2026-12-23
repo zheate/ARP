@@ -1,4 +1,4 @@
-"""One dedicated timed-aging station. Only this process opens its two instruments."""
+"""One dedicated timed-aging station. AZ serial ports are shared through the parent."""
 from __future__ import annotations
 
 import math
@@ -8,12 +8,16 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from combined_test.automation import MIN_POWER_SUPPLY_COMMAND_INTERVAL_S
+from .az_bus_worker import WorkerAzBus
+from .aging_recovery import AgingRecovery
 from .settings import JsonSettings
 from .station_support import TIMED_AGING_SCRIPT_ID
 
+AGING_POWER_METER_INTERVAL_MS = 500
+
 # No general-purpose nested dispatch from the renderer.
 ACTIONS = frozenset({
+    "recovery.confirmOff", "recovery.export", "recovery.refresh",
     "app.configure", "device.refresh", "device.rename",
     "powerSupply.connect", "powerSupply.disconnect", "powerSupply.setVoltage",
     "powerSupply.setOutput", "powerSupply.read", "powerMeter.start", "powerMeter.stop",
@@ -37,8 +41,13 @@ def create_backend(root: Path, number: int, defaults: dict):
             },
         })
     backend = HeadlessBackend(settings, aging_worker=True)
+    if "az_bus" in defaults:
+        backend.az_bus = WorkerAzBus(defaults["az_bus"])
     backend.configuration["sn"] = ""
+    # Override the shared test default and any old station setting before acquisition.
+    backend.configuration["powerMeterIntervalMs"] = AGING_POWER_METER_INTERVAL_MS
     backend.aging_voltage_sent = None
+    backend.runtime.aging_recovery = AgingRecovery(backend.runtime)
     backend.discovery.start_remembered_device_discovery(include_spectrum=False)
     return backend
 
@@ -49,6 +58,8 @@ def execute(backend, action, args, generation):
         # Synchronize with a connect that was already inside the station lock.
         with st._lock:
             connected = st.power_supply_controller is not None
+        if st.aging_recovery.locked and not connected:
+            raise RuntimeError("上次输出状态未知，请核查实体电源")
         if connected or st.power_meter_reader or st.automatic.state.value not in {"idle", "completed"}:
             backend._stop_all()
         elif st.shutdown_requested and not st.shutdown_confirmed:
@@ -59,6 +70,12 @@ def execute(backend, action, args, generation):
     backend.reserved_resources = args.pop("_reserved", ())
     with st.command_safety.command(generation):
         state = st.automatic.state.value
+        if action.startswith("recovery."):
+            if state != "idle":
+                raise ValueError("仅空闲工位可以恢复记录")
+            return st.aging_recovery.execute(action, args)
+        if st.aging_recovery.locked:
+            raise RuntimeError("上次输出状态未知，请先核查实体电源")
         if action in {"automatic.nextDevice", "automatic.retryExport"}:
             if state != "completed":
                 raise ValueError("测试尚未结束")
@@ -70,6 +87,7 @@ def execute(backend, action, args, generation):
             raise ValueError("老化仅使用电源和功率计")
         if action == "app.configure":
             args = {**args, "selectedScriptId": TIMED_AGING_SCRIPT_ID,
+                    "powerMeterIntervalMs": AGING_POWER_METER_INTERVAL_MS,
                     "station": st.configuration["station"], "currentPlanMode": "range"}
             if not args.get("agingSchedule", st.configuration.get("agingSchedule")):
                 raise ValueError("请设置老化时长和记录间隔")
@@ -99,6 +117,8 @@ def execute(backend, action, args, generation):
             args = {}  # always use the exact configuration checked and reserved by the parent
         if action == "powerSupply.setOutput" and (args.get("enabled") is not True or st.power_supply_kind == "ch341"):
             raise ValueError("请使用老化启动或结束并下电")
+        if action == "powerSupply.setOutput" or (action == "automatic.start" and st.power_supply_kind == "ch341"):
+            st.aging_recovery.arm(st.configuration)
         backend.dispatch(action, {**args, "workflow": "automatic", "view": "data"},
                          command_generation=generation)
         if action == "powerSupply.setVoltage":
@@ -107,52 +127,30 @@ def execute(backend, action, args, generation):
 
 def snapshot(backend):
     st = backend.runtime
-    snap = backend.snapshot({"view": "data"})
+    snap = backend.snapshot({"view": "data", "agingMeterPreview": True})
     with st._lock:
         # Bounded transport only. The recorder and workbook retain every scheduled point.
         points = st.aging_power_points
-        step = max(1, (len(points) + 599) // 600)
+        # Retain both endpoints so thinning never changes the decay reference.
+        step = max(1, math.ceil((len(points) - 1) / 599))
         samples = points[::step]
         if points and samples[-1] is not points[-1]:
             samples.append(points[-1])
         snap["trend"] = [[p["elapsedMinutes"] * 60, p["powerW"]] for p in samples]
+        if isinstance(snap.get("automaticTest"), dict):
+            snap["recovery"] = st.aging_recovery.snapshot()
+            snap["collected"] = points.total
+            snap["settling"] = (st.automatic.state.value == "waiting_voltage"
+                                and st.aging_feedback_at is not None and st.automatic_hold_started_at is None)
+            snap["communicationFault"] = st.aging_communication_fault if not st.shutdown_requested else ""
+            snap["feedbackAgeS"] = (max(0, time.monotonic() - st.aging_feedback_at)
+                                    if st.aging_feedback_at is not None else None)
         snap["generation"] = st.command_safety.capture()
         snap["voltageSent"] = backend.aging_voltage_sent
         if st.automatic_hold_started_at is not None and st.automatic.state.value != "idle":
             end = st.automatic_finished_at or time.monotonic()
             snap["automaticTest"]["currentDwellElapsedS"] = max(0, end - st.automatic_hold_started_at)
         return snap
-
-
-def monitor_supply(st, done):
-    """Only sample during the constant-current hold. Never queue behind a write."""
-    voltage = False
-    while not done.wait(1):
-        if st.automatic_hold_started_at is None or st.automatic.state.value != "waiting_voltage":
-            continue
-        if not st._supply_io_lock.acquire(blocking=False):
-            continue
-        try:
-            if st._automatic_stop.is_set() or st.automatic.state.value != "waiting_voltage":
-                continue
-            if st.power_supply_kind == "ch341":
-                remaining = st.automatic.current_dwell_s - (time.monotonic() - st.automatic_hold_started_at)
-                if remaining <= 2 * MIN_POWER_SUPPLY_COMMAND_INTERVAL_S or st._power_supply_command_delay() > 0:
-                    continue
-                st._reserve_power_supply_command(wait=False)
-            supply = st._require_power_supply()
-            value = float(supply.read_output_voltage() if voltage else supply.read_output_current())
-            if not math.isfinite(value):
-                raise ValueError("电源读回无效")
-            if voltage:
-                st.latest_power_supply_output_voltage_v = value
-            else:
-                st.latest_power_supply_output_current_a = value
-            voltage = not voltage
-        except Exception as exc:
-            st.request_emergency_stop(f"老化电源读回失败：{exc}")
-        finally:
-            st._supply_io_lock.release()
 
 
 def serve(pipe, root, number, defaults):
@@ -185,7 +183,6 @@ def serve(pipe, root, number, defaults):
     try:
         publish()
         threading.Thread(target=updates, daemon=True).start()
-        threading.Thread(target=monitor_supply, args=(backend.runtime, done), daemon=True).start()
         while True:
             request, action, args, generation = pipe.recv()
             if action == "exit":

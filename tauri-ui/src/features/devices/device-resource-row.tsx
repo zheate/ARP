@@ -1,16 +1,18 @@
 import { type ReactNode, useRef, useState } from "react"
+import { Pencil } from "lucide-react"
 import { ControlRow } from "@/components/control-layout"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { DeviceIdentity } from "@/lib/backend"
 import type { RunCommand } from "@/lib/command-contract"
 
-export function DeviceResourceRow({ device, row, missing, disabled, run, children }: {
+export function DeviceResourceRow({ device, row, missing, disabled, run, headerAction, children }: {
   device: "powerMeter" | "powerSupply"
   row?: DeviceIdentity
   missing?: string
   disabled: boolean
   run: RunCommand
+  headerAction?: ReactNode
   children: ReactNode
 }) {
   const [draft, setDraft] = useState<string | null>(null)
@@ -44,14 +46,16 @@ export function DeviceResourceRow({ device, row, missing, disabled, run, childre
     : row?.remembered && row.serial ? "上次选择的设备，请先识别再重命名"
     : row && !row.serial ? (row.port ? "按物理端口绑定" : "仅按串口号绑定") + "，连接前请核对设备"
     : ""
+  const rename = <Button ref={trigger} variant={headerAction ? "ghost" : "outline"} type="button"
+    disabled={disabled || !row || row.conflict || row.remembered}
+    title={!row || row.remembered ? "请先识别并选择设备" : "修改本机显示名称"}
+    onClick={() => setDraft(row?.name ?? "")}>{headerAction && <Pencil />}重命名</Button>
   return <>
     {draft === null || !row ? (
-      <ControlRow className="device-resource-row">
+      headerAction ? <>
+        <div className="device-resource-actions">{headerAction}{rename}</div>
         {children}
-        <Button ref={trigger} variant="outline" type="button" disabled={disabled || !row || row.conflict || row.remembered}
-          title={!row || row.remembered ? "请先识别并选择设备" : "修改本机显示名称"}
-          onClick={() => setDraft(row?.name ?? "")}>重命名</Button>
-      </ControlRow>
+      </> : <ControlRow className="device-resource-row">{children}{rename}</ControlRow>
     ) : (
       <div className="grid min-w-0 gap-1.5" onKeyDown={event => {
         if (event.nativeEvent.isComposing) return

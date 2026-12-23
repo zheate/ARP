@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from time import perf_counter_ns
 from typing import Any
 
 from .runtime_logging import get_runtime_logger
@@ -777,6 +778,7 @@ class PowerMeterReaderThread(WorkerThread):
                     detector.noise_jump_w = noise_jump_w
                 transaction_started = time.monotonic()
                 elapsed = transaction_started - start
+                transaction_started_perf_ns = perf_counter_ns()
                 try:
                     raw_power_w = meter.read_power_w()
                     zero_offset_w = (
@@ -834,6 +836,8 @@ class PowerMeterReaderThread(WorkerThread):
                 instrument_token = getattr(meter, "measurement_configuration_token", "")
                 if not isinstance(instrument_token, str):
                     instrument_token = ""
+                meter_time = (getattr(meter, "last_sample_time_s", None)
+                              if self.settings.driver_kind == "ophir" else None)
                 self.reading.emit(
                     PowerMeterReading(
                         elapsed_s=elapsed,
@@ -853,9 +857,11 @@ class PowerMeterReaderThread(WorkerThread):
                         stability_two_sigma_w=stability.two_sigma_w,
                         connection_generation=connection_generation,
                         transaction_started_monotonic_s=transaction_started,
+                        transaction_started_perf_ns=transaction_started_perf_ns,
                         instrument_configuration_token=instrument_token,
                         raw_power_w=raw_power_w,
                         relative_zero_offset_w=zero_offset_w,
+                        meter_time_s=meter_time if isinstance(meter_time, (int, float)) else None,
                     )
                 )
                 next_poll_at += poll_interval_s

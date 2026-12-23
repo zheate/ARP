@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from combined_test.aging_archive import AgingTrend
 from combined_test.automation import (
     AutomaticTestOrchestrator,
     AutomaticTestState,
@@ -66,6 +67,8 @@ from .errors import CommandRejected
 from .workflow_access import WorkflowAccess
 from .command_safety import CommandSafetyGate, finite_number
 from .test_script_presets import normalize_script_presets
+from .ophir_point import OphirAdvanceBlocked, OphirPoint
+from .station_automatic import AgingWriteUncertain
 from .station_automatic import StationAutomaticMixin
 from .power_meter_profiles import MEASUREMENT_CONFIGURATION_KEYS
 from .power_stability_runtime import PowerStabilityRuntime
@@ -189,8 +192,13 @@ class StationRuntime(StationAutomaticMixin):
 
         self.stable_power_points: dict[float, float] = {}
         self.efficiency_points: dict[float, float] = {}
-        self.aging_power_points: list[dict[str, float]] = []
-        self._aging_initial_sample: tuple[PowerMeterReading, float] | None = None
+        self.aging_power_points = AgingTrend()
+        self.aging_recovery = None
+        self.aging_archive = None
+        self.aging_recorder = None
+        self.aging_feedback_at = None
+        self.aging_communication_fault = ""
+        self.aging_monitor_stop = threading.Event()
         self.series_revisions = {
             "power": 0,
             "stable": 0,
@@ -212,6 +220,7 @@ class StationRuntime(StationAutomaticMixin):
         self._manual_voltage_due_at: float | None = None
 
         self.automatic = AutomaticTestOrchestrator()
+        self._ophir_point: OphirPoint | None = None
         self.automatic_stability_generation: int | None = None
         self._automatic_spectrum_generation: int | None = None
         self._automatic_integration_progress: dict[str, Any] | None = None
@@ -349,6 +358,8 @@ class StationRuntime(StationAutomaticMixin):
             self.shutdown_measured_current_a = measured_current_a
             self.shutdown_output_off_confirmed = output_off_confirmed
             self.shutdown_reason = reason
+        if confirmed and output_off_confirmed and self.aging_recovery is not None:
+            self.aging_recovery.confirmed()
 
     def _clear_shutdown_result(self) -> None:
         with self._lock:
@@ -781,6 +792,7 @@ class StationRuntime(StationAutomaticMixin):
                     raise ValueError("请选择电源串口资源")
                 if kind == "az":
                     supply = AzPowerSupply(resource, self.configuration["azBaudRate"], self.configuration["azAddress"],
+                                           bus_pool=self.backend.az_bus,
                                            check_enable=self.command_safety.check)
                     binding = binding or self.backend.aliases.selected(kind)
                 elif kind == "cotek":
@@ -999,6 +1011,17 @@ class StationRuntime(StationAutomaticMixin):
                         remaining = self._power_supply_command_delay()
                         ready = not wait_for_slot or remaining <= 0.0
                         if ready:
+                            # A power reading may arrive while waiting for a command slot.
+                            # The frame callback and the actual write share this state lock.
+                            point = self._ophir_point
+                            if point is not None and current_a > point.current_a:
+                                if (point.recorded_epoch is None
+                                        or self.active_current_a != point.current_a
+                                        or self.automatic.state != AutomaticTestState.SETTING_CURRENT
+                                        or not point.live(self.latest_power, self.power_meter_reader,
+                                                          self._automatic_pause_generation, time.monotonic(),
+                                                          point.recorded_epoch)):
+                                    raise OphirAdvanceBlocked("升流前 Ophir 功率失稳或采样中断，取消升流")
                             self._reserve_power_supply_command(wait=False)
                             self.command_safety.check()
                             if not (self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and self.shutdown_requested
@@ -1009,6 +1032,9 @@ class StationRuntime(StationAutomaticMixin):
                             except ValueError:
                                 raise
                             except Exception as exc:
+                                if (self.power_supply_kind == "ch341" and wait_for_slot
+                                        and self.automatic.settings and self.automatic.settings.aging_record_times_s):
+                                    raise AgingWriteUncertain(str(exc)) from exc
                                 if self.power_supply_kind in {"xfr", "cotek", "az"}:
                                     self._record_shutdown_result(confirmed=False, measured_current_a=None,
                                                                  output_off_confirmed=False, reason=str(exc))
@@ -1019,6 +1045,7 @@ class StationRuntime(StationAutomaticMixin):
                                 self._tdk_voltage_burst_stop.set()
                                 self.latest_power_supply_output_voltage_v = None
                     if ready:
+                        self._ophir_point = None
                         self.active_current_a = current_a
                         self.configuration["setCurrentA"] = current_a
                         if self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}:
@@ -1040,7 +1067,11 @@ class StationRuntime(StationAutomaticMixin):
                             if current_a <= 0:
                                 detail = "电流已归零，未完成的测试点已取消"
                             self._set_manual_capture("waiting_stable" if current_a > 0 else "cancelled", detail, current_a)
-                        if self.power_supply_kind in SERIAL_SUPPLY_KINDS:
+                        transition = (self.automatic.state == AutomaticTestState.SETTING_CURRENT
+                                      and self.automatic.current_a != current_a)
+                        timed_ramp = (self.automatic.state == AutomaticTestState.SETTING_CURRENT
+                                      and self.automatic.settings and self.automatic.settings.aging_record_times_s)
+                        if self.power_supply_kind in SERIAL_SUPPLY_KINDS and not transition and not timed_ramp:
                             self._start_tdk_voltage_read_burst()
                         return
                 self._wait_power_supply_command_interval(remaining)
@@ -1382,6 +1413,11 @@ class StationRuntime(StationAutomaticMixin):
         with self._lock:
             received_at = time.monotonic()
             self.power_stability.observe(reading, received_at)
+            point = self._ophir_point
+            if point is not None and self.automatic.state not in {
+                AutomaticTestState.IDLE, AutomaticTestState.COMPLETED, AutomaticTestState.RAMPING_DOWN,
+            }:
+                reading = point.observe(reading, received_at, self._automatic_pause_generation)
             previous = self.latest_power
             # Count only observed, consecutive stable samples in the same
             # measurement window. Snapshot refreshes never advance this clock.
@@ -1403,15 +1439,6 @@ class StationRuntime(StationAutomaticMixin):
                     self.power_stable_started_elapsed_s = reading.elapsed_s
                 self.power_stable_elapsed_s = math.floor(max(0.0, reading.elapsed_s - self.power_stable_started_elapsed_s))
             self.latest_power = reading
-            # Keep the first post-ramp acquisition even if several readings
-            # arrive before the automatic worker next polls the meter.
-            if (self.automatic.state == AutomaticTestState.WAITING_VOLTAGE
-                    and self.automatic.settings and self.automatic.settings.aging_record_times_s
-                    and not self.aging_power_points and self._aging_initial_sample is None
-                    and self.automatic_hold_started_at is not None
-                    and reading.transaction_started_monotonic_s >= self.automatic_hold_started_at
-                    and math.isfinite(reading.power_w)):
-                self._aging_initial_sample = (reading, received_at)
             if (
                 self.automatic.state in {
                     AutomaticTestState.WAITING_STABLE,
@@ -2306,7 +2333,10 @@ class StationRuntime(StationAutomaticMixin):
             self._manual_stable_power_before_capture = None
             self.efficiency_points.clear()
             self.aging_power_points.clear()
-            self._aging_initial_sample = None
+            self.aging_archive = None
+            self.aging_recorder = None
+            self.aging_feedback_at = None
+            self.aging_communication_fault = ""
             self.latest_spectrum = None
             self.latest_spectrum_received_monotonic_s = None
             self.latest_spectrum_sampled_at_utc = None
