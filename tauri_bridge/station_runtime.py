@@ -67,11 +67,11 @@ from .errors import CommandRejected
 from .workflow_access import WorkflowAccess
 from .command_safety import CommandSafetyGate, finite_number
 from .test_script_presets import normalize_script_presets
-from .ophir_point import OphirAdvanceBlocked, OphirPoint
+from combined_test.power_plateau import CONFIRM_S, LIMIT_PERCENT
+from .power_point import PowerAdvanceBlocked, PowerPoint
 from .station_automatic import AgingWriteUncertain
 from .station_automatic import StationAutomaticMixin
 from .power_meter_profiles import MEASUREMENT_CONFIGURATION_KEYS
-from .power_stability_runtime import PowerStabilityRuntime
 from .power_meter_zero import PowerMeterRelativeZero
 from .station_support import (
     AGING_TEST_SCRIPT_ID,
@@ -140,7 +140,6 @@ class StationRuntime(StationAutomaticMixin):
                 self.configuration["selectedScriptId"] = "standard"
                 self.configuration["currentPlanMode"] = "range"
 
-        self.power_stability = PowerStabilityRuntime(self)
 
         self.power_supply_controller: Any | None = None
         self.cotek_identities: dict[str, CotekIdentity] = {}
@@ -220,7 +219,8 @@ class StationRuntime(StationAutomaticMixin):
         self._manual_voltage_due_at: float | None = None
 
         self.automatic = AutomaticTestOrchestrator()
-        self._ophir_point: OphirPoint | None = None
+        self._power_point: PowerPoint | None = None
+        self._manual_voltage_pending: tuple[float, float, int] | None = None
         self.automatic_stability_generation: int | None = None
         self._automatic_spectrum_generation: int | None = None
         self._automatic_integration_progress: dict[str, Any] | None = None
@@ -590,8 +590,6 @@ class StationRuntime(StationAutomaticMixin):
         with self._lock:
             params = self.backend.power_meter_profiles.protect_configuration(dict(params))
             candidate = dict(self.configuration)
-            if self.power_stability.job:
-                raise ValueError("跳动量学习中，请先完成或取消")
             kind = str(params.get("powerSupplyKind", candidate["powerSupplyKind"])).lower()
             if kind not in SUPPLY_LABELS:
                 raise ValueError(f"未知电源类型：{kind}")
@@ -699,14 +697,9 @@ class StationRuntime(StationAutomaticMixin):
                 candidate[key] != self.configuration[key] for key in ("pibCenterWavelengthNm", "pibHalfRangeNm")
             ):
                 raise ValueError("请先停止光谱采集，再修改 PIB 波段并重新开始采集")
-            if self.power_meter_reader is not None:
-                self.power_meter_reader.update_stability_settings(
-                    candidate["stableWindowS"], candidate["stabilityLimitPercent"],
-                )
             if kind != "cotek" or candidate["cotekAddress"] != self.configuration["cotekAddress"]:
                 self.cotek_identities.clear()
             self.configuration = candidate
-            self.power_stability.configure()
             self.power_supply_kind = kind
 
     @staticmethod
@@ -1013,7 +1006,7 @@ class StationRuntime(StationAutomaticMixin):
                         if ready:
                             # A power reading may arrive while waiting for a command slot.
                             # The frame callback and the actual write share this state lock.
-                            point = self._ophir_point
+                            point = self._power_point
                             if point is not None and current_a > point.current_a:
                                 if (point.recorded_epoch is None
                                         or self.active_current_a != point.current_a
@@ -1021,7 +1014,7 @@ class StationRuntime(StationAutomaticMixin):
                                         or not point.live(self.latest_power, self.power_meter_reader,
                                                           self._automatic_pause_generation, time.monotonic(),
                                                           point.recorded_epoch)):
-                                    raise OphirAdvanceBlocked("升流前 Ophir 功率失稳或采样中断，取消升流")
+                                    raise PowerAdvanceBlocked("升流前功率失稳或采样中断，取消升流")
                             self._reserve_power_supply_command(wait=False)
                             self.command_safety.check()
                             if not (self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and self.shutdown_requested
@@ -1045,7 +1038,14 @@ class StationRuntime(StationAutomaticMixin):
                                 self._tdk_voltage_burst_stop.set()
                                 self.latest_power_supply_output_voltage_v = None
                     if ready:
-                        self._ophir_point = None
+                        self._power_point = None
+                        if self.power_meter_reader is not None and not self._aging_test_selected():
+                            previous = self.latest_power
+                            reference = (previous.power_w if previous and current_a > 0
+                                         and self.active_current_a != current_a else None)
+                            expect_response = getattr(self.power_meter_reader, "expect_response", None)
+                            if expect_response is not None:
+                                expect_response(reference)
                         self.active_current_a = current_a
                         self.configuration["setCurrentA"] = current_a
                         if self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}:
@@ -1334,7 +1334,7 @@ class StationRuntime(StationAutomaticMixin):
             }:
                 self._record_manual_voltage_point(measured)
 
-    def start_power_meter(self, *, stable_window_s: float | None = None) -> None:
+    def start_power_meter(self) -> None:
         with self._lock:
             if self.power_meter_reader is not None:
                 return
@@ -1352,15 +1352,10 @@ class StationRuntime(StationAutomaticMixin):
                 wavelength_nm=float(self.configuration["powerMeterWavelengthNm"]),
                 interval_ms=int(self.configuration["powerMeterIntervalMs"]),
                 software_gain=float(self.configuration["softwareGain"]),
-                stable_window_s=(
-                    float(self.configuration["stableWindowS"])
-                    if stable_window_s is None
-                    else float(stable_window_s)
-                ),
-                stability_limit_percent=float(self.configuration["stabilityLimitPercent"]),
+                stable_window_s=CONFIRM_S,
+                stability_limit_percent=LIMIT_PERCENT,
                 driver_kind=str(self.configuration.get("powerMeterDriverKind", "caihuang")),
                 serial_number=str(self.configuration.get("powerMeterSerialNumber", "")),
-                noise_jump_w=self.power_stability.noise_jump_w(),
                 relative_zero_offset_w=self.power_meter_zero.snapshot()["offsetW"],
             )
             tec = self.backend.tec.snapshot()
@@ -1412,8 +1407,7 @@ class StationRuntime(StationAutomaticMixin):
     def _on_power_reading(self, reading: PowerMeterReading) -> None:
         with self._lock:
             received_at = time.monotonic()
-            self.power_stability.observe(reading, received_at)
-            point = self._ophir_point
+            point = self._power_point
             if point is not None and self.automatic.state not in {
                 AutomaticTestState.IDLE, AutomaticTestState.COMPLETED, AutomaticTestState.RAMPING_DOWN,
             }:
@@ -1462,6 +1456,19 @@ class StationRuntime(StationAutomaticMixin):
             }
             current_a = float(self.active_current_a or 0.0)
             manual_mode = self.automatic.state in {AutomaticTestState.IDLE, AutomaticTestState.COMPLETED}
+            pending = self._manual_voltage_pending
+            if pending is not None:
+                finished, voltage, generation = pending
+                if not manual_mode or not reading.stable or generation != self._manual_voltage_timer_generation:
+                    self._manual_voltage_pending = None
+                elif reading.transaction_started_monotonic_s >= finished:
+                    self._manual_voltage_pending = None
+                    try:
+                        self._record_manual_voltage_point(voltage, timer_generation=generation)
+                    except Exception as exc:
+                        self._rollback_manual_stable_power()
+                        self._set_manual_capture("failed", f"测试点未暂存：{exc}", current_a)
+                        self.notify("error", "手动效率记录", str(exc))
             if manual_mode and not reading.stable:
                 manual_current_a = self.recorded_manual_stable_current_a
                 if (
@@ -1601,7 +1608,10 @@ class StationRuntime(StationAutomaticMixin):
                     self._reserve_power_supply_command(wait=True)
                     raw_voltage_v = float(self._require_power_supply().read_output_voltage())
                     self.latest_power_supply_output_voltage_v = raw_voltage_v
-                self._record_manual_voltage_point(raw_voltage_v, timer_generation=timer_generation)
+                with self._lock:
+                    if timer_generation == self._manual_voltage_timer_generation:
+                        self._manual_voltage_pending = (time.monotonic(), raw_voltage_v, timer_generation)
+                        self._set_manual_capture("validating", "等待读压后的功率确认", current_a)
             except Exception as exc:
                 with self._lock:
                     if timer_generation != self._manual_voltage_timer_generation:
@@ -1753,10 +1763,7 @@ class StationRuntime(StationAutomaticMixin):
         stats = None if frame is None else frame.stats
         self._ensure_manual_recording_session()
         stability = {} if stable_reading is None else {
-            "stable_span_w": stable_reading.stable_span_w,
             "stable_window_s": stable_reading.stable_window_s,
-            "stability_percent": stable_reading.stability_percent,
-            "stability_limit_percent": float(self.configuration["stabilityLimitPercent"]),
         }
         self.record_store.queue(
             ExcelTestRecord(
@@ -1886,7 +1893,6 @@ class StationRuntime(StationAutomaticMixin):
         self.automatic.mark_power_meter_ready()
 
     def _on_power_failed(self, message: str) -> None:
-        self.power_stability.cancel_background()
         with self._lock:
             self.power_stable_started_elapsed_s = None
             self.power_stable_elapsed_s = None
@@ -1908,7 +1914,6 @@ class StationRuntime(StationAutomaticMixin):
             )
 
     def _on_power_finished(self) -> None:
-        self.power_stability.cancel_background()
         with self._lock:
             self.power_stable_started_elapsed_s = None
             self.power_stable_elapsed_s = None

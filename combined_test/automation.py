@@ -479,6 +479,7 @@ def validate_automatic_test_settings(
     settings: AutomaticTestSettings,
     *,
     stable_window_s: float,
+    power_observation_s: float = 0.,
     post_stable_delay_s: float,
     minimum_ramp_down_interval_s: float = MIN_POWER_SUPPLY_COMMAND_INTERVAL_S,
     auto_integration: bool = False,
@@ -504,7 +505,9 @@ def validate_automatic_test_settings(
         raise ValueError("稳定窗口必须大于 0 s")
     if not math.isfinite(post_stable_delay) or post_stable_delay < 0.0:
         raise ValueError("稳定后等待时间必须大于或等于 0 s")
-    stability_time_s = 2 * stable_window if settings.use_spectrometer and auto_integration else stable_window
+    power_time = power_observation_s or stable_window
+    spectrum_time = stable_window if settings.use_spectrometer else 0.
+    stability_time_s = power_time + spectrum_time if auto_integration else max(power_time, spectrum_time)
     minimum_timeout_s = stability_time_s + post_stable_delay
     if not settings.aging_record_times_s and (
         not math.isfinite(settings.point_timeout_s) or settings.point_timeout_s < minimum_timeout_s

@@ -108,7 +108,10 @@ export function powerStabilityPresentation(meter: DeviceSnapshot | undefined) {
       : meter?.quality === "saturated" ? "读数饱和" : "等待采样"
     return { label, time: "—", tone: "muted" }
   }
-  if (meter?.stable !== true) return { label: "未稳定", time: "—", tone: "warning" }
+  if (meter?.stable !== true) {
+    const time = meter?.confirmationRequiredS ? `${(meter.confirmationS ?? 0).toFixed(1)} / ${meter.confirmationRequiredS.toFixed(1)} 秒` : "—"
+    return { label: meter?.confirmationS ? "判稳中" : "未稳定", time, tone: "warning" }
+  }
   const elapsed = meter.stableElapsedS
   const time = typeof elapsed === "number" && Number.isFinite(elapsed) && elapsed >= 0
     ? `持续 ${Math.floor(elapsed)} s` : "待更新"
@@ -118,7 +121,7 @@ export function powerStabilityPresentation(meter: DeviceSnapshot | undefined) {
 export function automaticStabilityPresentation(auto: Automatic | undefined, meter?: DeviceSnapshot) {
   const stability = auto?.stability
   const state = auto?.state ?? "idle"
-  const result = (label: string, tone = "normal", time = "—", detail = "功率连续满足波动条件的时间") => ({ label, tone, time, detail })
+  const result = (label: string, tone = "normal", time = "—", detail = "功率连续确认时间") => ({ label, tone, time, detail })
   if (state === "idle") return result("未开始")
   if (auto?.runContext?.selectedScriptId === "timed-aging" && auto.state === "waiting_voltage") {
     return result("老化中", "normal", formatTestDuration(auto.currentDwellElapsedS), auto.detail || "按计划记录功率")
@@ -145,10 +148,9 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
   const elapsed = usable && stability.powerStable ? Math.min(required, Math.max(0, holdElapsed)) : 0
   const holdTime = required === 0 ? "—" : `${elapsed.toFixed(1)} / ${required.toFixed(1)} 秒`
   const time = waitingForPower ? windowTime : holdTime
-  const criterion = `2σ / 平均功率 ≤ ${stability.limitPercent}%，窗口内线性漂移 / 平均功率 ≤ ${stability.limitPercent}%`
   const detail = required === 0
-    ? `已学习的同幅往返跳动按噪声忽略；功率${criterion}，满足稳定条件后直接读取最终电压。`
-    : `已学习的同幅往返跳动按噪声忽略；功率${criterion}，判稳后连续保持 ${required} 秒才继续；超限或采样中断后重新判稳、重新计时。`
+    ? "完成连续确认后直接读取最终电压，并复核功率。"
+    : `判稳后连续保持 ${required} 秒才继续，采样或稳定中断后重新计时。`
   if (preparing) return result("等待判稳", "normal", time, detail)
   if (state === "paused") return result("已暂停", "warning", usable ? time : "—", detail)
   if (["completed", "ramping_down"].includes(state)) {
@@ -163,9 +165,7 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
       ? result("等待波长稳定", "warning", time, `${detail}功率已稳定，等待波长满足条件。`)
       : result(required === 0 ? "已稳定" : elapsed < required ? "保持中" : "保持完成", "success", time, detail)
   }
-  if (stability.driftExceeded) return result("功率漂移", "warning", time, detail)
-  const exceeds = stability.percent !== null && stability.percent > stability.limitPercent
-  return result(exceeds ? "波动超限" : "判稳中", "warning", time, detail)
+  return result("判稳中", "warning", time, detail)
 }
 
 export function formatTestDuration(seconds: number | null | undefined): string {

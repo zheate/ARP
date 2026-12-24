@@ -26,7 +26,8 @@ from .concurrency import Signal, WorkerThread
 
 from tools.visa_session import visa_resource_manager
 
-from .core import PowerStabilityDetector, decode_i2c_value
+from .core import decode_i2c_value
+from .power_plateau import LIMIT_PERCENT, PowerStabilityDetector, maximum_gap
 from .models import (
     PowerMeterOption,
     PowerMeterReading,
@@ -543,12 +544,7 @@ class PowerMeterReaderThread(WorkerThread):
         self._stability_reset_requested = threading.Event()
         self._stability_state_lock = threading.Lock()
         self._stability_generation = 0
-        self._stable_window_s = float(settings.stable_window_s)
-        self._stability_limit_percent = float(settings.stability_limit_percent)
-        # Historical brand/current-specific limits are ignored in the product.
-        self._absolute_floor_w = 0.0
-        self._noise_jump_w = float(settings.noise_jump_w)
-        self._absolute_span_limit_w: float | None = None
+        self._response_reference = None
         self.is_ready = False
 
     def stop(self) -> None:
@@ -582,42 +578,14 @@ class PowerMeterReaderThread(WorkerThread):
             self._stability_reset_requested.set()
         return generation
 
-    def update_stability_settings(
-        self,
-        window_s: float,
-        limit_percent: float,
-        absolute_span_limit_w: float | None = None,
-        *,
-        absolute_floor_w: float | None = None,
-    ) -> None:
-        """Apply stability settings to the active acquisition loop."""
-        if absolute_floor_w is not None and (
-            not math.isfinite(float(absolute_floor_w)) or absolute_floor_w < 0
-        ):
-            raise ValueError("功率判稳绝对下限必须是大于或等于 0 W 的有限数值")
-        if window_s <= 0:
-            raise ValueError("稳定窗口必须大于 0 秒")
-        if limit_percent < 0:
-            raise ValueError("稳定度限值必须大于或等于 0%")
-        if absolute_span_limit_w is not None and (
-            not math.isfinite(float(absolute_span_limit_w))
-            or float(absolute_span_limit_w) < 0.0
-        ):
-            raise ValueError("功率峰峰值限值必须大于或等于 0 W")
+    def expect_response(self, previous_w: float | None) -> None:
         with self._stability_state_lock:
-            self._stable_window_s = float(window_s)
-            self._stability_limit_percent = float(limit_percent)
-            self._absolute_floor_w = 0.0
-            self._absolute_span_limit_w = None
+            self._response_reference = previous_w
 
-    def update_noise_jump(self, jump_w: float) -> None:
-        if not math.isfinite(jump_w) or jump_w < 0:
-            raise ValueError("功率计跳动量必须是非负有限数值")
+    def restart_confirmation(self) -> None:
+        """Discard sample history without changing the current setpoint ID."""
         with self._stability_state_lock:
-            if self._noise_jump_w != float(jump_w):
-                self._noise_jump_w = float(jump_w)
-                self._stability_generation += 1
-                self._stability_reset_requested.set()
+            self._stability_reset_requested.set()
 
     def run(self) -> None:
         meter = None
@@ -734,19 +702,10 @@ class PowerMeterReaderThread(WorkerThread):
             self.is_ready = True
             self.ready.emit()
 
-            with self._stability_state_lock:
-                stable_window_s = self._stable_window_s
-                stability_limit_percent = self._stability_limit_percent
-                absolute_span_limit_w = self._absolute_span_limit_w
-                absolute_floor_w = self._absolute_floor_w
-                noise_jump_w = self._noise_jump_w
-            detector = PowerStabilityDetector(
-                stable_window_s,
-                stability_limit_percent,
-                absolute_span_limit_w,
-                absolute_floor_w=absolute_floor_w,
-                noise_jump_w=noise_jump_w,
-            )
+            ophir = self.settings.driver_kind == "ophir"
+            gap = maximum_gap(ophir, self.settings.interval_ms)
+            detector = PowerStabilityDetector(gap_s=gap, min_per_second=5 if ophir else 2)
+            last_host = None
             start = time.monotonic()
             connection_generation = 0
             poll_interval_s = self.settings.interval_ms / 1000.0
@@ -757,25 +716,8 @@ class PowerMeterReaderThread(WorkerThread):
                     if reset_requested:
                         self._stability_reset_requested.clear()
                     generation = self._stability_generation
-                    stable_window_s = self._stable_window_s
-                    stability_limit_percent = self._stability_limit_percent
-                    absolute_span_limit_w = self._absolute_span_limit_w
-                    absolute_floor_w = self._absolute_floor_w
-                    noise_jump_w = self._noise_jump_w
                 if reset_requested:
-                    detector = PowerStabilityDetector(
-                        stable_window_s,
-                        stability_limit_percent,
-                        absolute_span_limit_w,
-                        absolute_floor_w=absolute_floor_w,
-                        noise_jump_w=noise_jump_w,
-                    )
-                else:
-                    detector.window_s = stable_window_s
-                    detector.stability_limit_percent = stability_limit_percent
-                    detector.absolute_span_limit_w = absolute_span_limit_w
-                    detector.absolute_floor_w = absolute_floor_w
-                    detector.noise_jump_w = noise_jump_w
+                    detector.reset()
                 transaction_started = time.monotonic()
                 elapsed = transaction_started - start
                 transaction_started_perf_ns = perf_counter_ns()
@@ -832,12 +774,30 @@ class PowerMeterReaderThread(WorkerThread):
                     continue
                 if self._stop_requested.is_set():
                     break
-                stability = detector.add_sample(elapsed, power_w)
                 instrument_token = getattr(meter, "measurement_configuration_token", "")
                 if not isinstance(instrument_token, str):
                     instrument_token = ""
                 meter_time = (getattr(meter, "last_sample_time_s", None)
                               if self.settings.driver_kind == "ophir" else None)
+                step = getattr(meter, "step_w", 0.)
+                if not isinstance(step, (int, float)) or not math.isfinite(step) or step <= 0:
+                    step = 0.
+                stamp = meter_time if ophir else elapsed
+                # Repeated copies of the pre-command code cannot establish a new plateau.
+                with self._stability_state_lock:
+                    if self._response_reference is not None and generation == self._stability_generation:
+                        if power_w == self._response_reference:
+                            stamp = math.nan
+                        elif math.isfinite(power_w) and isinstance(stamp, (int, float)) and math.isfinite(stamp):
+                            self._response_reference = None
+                if last_host is not None and not 0 < elapsed-last_host <= gap:
+                    detector.reset()
+                last_host = elapsed
+                if not isinstance(stamp, (int, float)) or (ophir and time.monotonic()-transaction_started > gap):
+                    stamp = math.nan
+                stability = detector.add_sample(
+                    stamp, power_w, token=instrument_token, step_w=step*self.settings.software_gain,
+                )
                 self.reading.emit(
                     PowerMeterReading(
                         elapsed_s=elapsed,
@@ -848,7 +808,7 @@ class PowerMeterReaderThread(WorkerThread):
                         stable_median_w=stability.median_w,
                         stability_generation=generation,
                         stability_percent=stability.stability_percent,
-                        stability_limit_percent=stability_limit_percent,
+                        stability_limit_percent=LIMIT_PERCENT,
                         stable_duration_s=stability.stable_duration_s,
                         stability_limit_w=stability.effective_limit_w,
                         stability_drift_w=stability.drift_w,

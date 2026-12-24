@@ -771,11 +771,12 @@ class StationRuntimeTests(unittest.TestCase):
         station.automatic.current_index = 0
         station.automatic.state = AutomaticTestState.WAITING_STABLE
         station.power_meter_reader = MagicMock(is_ready=True)
+        station.power_meter_reader.reset_stability_window.return_value = 7
         station._begin_automatic_measurement_window(0.6)
         reading = PowerMeterReading(
             elapsed_s=3.3, power_w=1.3, stable=False, stable_span_w=0.05,
             stable_window_s=3.3, stable_median_w=1.3,
-            stability_generation=7, stable_duration_s=3.3,
+            stability_generation=7, stable_duration_s=3.3, transaction_started_monotonic_s=time.monotonic(),
         )
         station._on_power_reading(replace(reading, stability_generation=6))
         self.assertFalse(self.backend.snapshot()["automaticTest"]["stability"]["hasReading"])
@@ -783,14 +784,14 @@ class StationRuntimeTests(unittest.TestCase):
         for view in ("automatic", "manual", "automatic"):
             progress = self.backend.snapshot({"view": view})["automaticTest"]["stability"]
             self.assertEqual(progress["elapsedS"], 3.3)
-            self.assertEqual(progress["requiredS"], 5.0)
-            self.assertIsNone(progress["spanLimitW"])
+            self.assertEqual(progress["requiredS"], 8.0)
+            self.assertNotIn("spanLimitW", progress)
             self.assertEqual(progress["quality"], "live")
             self.assertFalse(progress["powerStable"])
-        station._on_power_reading(replace(reading, stable_duration_s=4.96))
+        station._on_power_reading(replace(reading, stable_duration_s=4.96, elapsed_s=3.4))
         self.assertEqual(self.backend.snapshot()["automaticTest"]["stability"]["elapsedS"], 4.9)
-        station._on_power_reading(replace(reading, stable=True, stable_duration_s=5.0))
-        self.assertEqual(self.backend.snapshot()["automaticTest"]["stability"]["elapsedS"], 5.0)
+        station._on_power_reading(replace(reading, stable=True, stable_duration_s=8.0, elapsed_s=3.5))
+        self.assertEqual(self.backend.snapshot()["automaticTest"]["stability"]["elapsedS"], 8.0)
         station.automatic.current_index = 1
         station.automatic.state = AutomaticTestState.SETTING_CURRENT
         self.assertFalse(self.backend.snapshot()["automaticTest"]["stability"]["hasReading"])
@@ -800,8 +801,8 @@ class StationRuntimeTests(unittest.TestCase):
         station._on_power_reading(reading)
         progress = self.backend.snapshot()["automaticTest"]["stability"]
         self.assertEqual(progress["elapsedS"], 0.0)
-        self.assertEqual(progress["requiredS"], 5.0)
-        self.assertIsNone(progress["spanLimitW"])
+        self.assertEqual(progress["requiredS"], 8.0)
+        self.assertNotIn("spanLimitW", progress)
 
     def test_stability_snapshot_rejects_stale_data_and_freezes_on_pause_or_completion(self) -> None:
         station = self.backend.runtime
@@ -809,25 +810,26 @@ class StationRuntimeTests(unittest.TestCase):
         station.automatic.current_index = 0
         station.automatic.state = AutomaticTestState.WAITING_STABLE
         station.power_meter_reader = MagicMock(is_ready=True)
+        station.power_meter_reader.reset_stability_window.return_value = 7
         station._begin_automatic_measurement_window(0.6)
         reading = PowerMeterReading(
             elapsed_s=3.3, power_w=1.3, stable=False, stable_span_w=0.05,
             stable_window_s=3.3, stable_median_w=1.3,
-            stability_generation=7, stable_duration_s=3.3,
+            stability_generation=7, stable_duration_s=3.3, transaction_started_monotonic_s=time.monotonic(),
         )
         station._on_power_reading(reading)
         station.latest_power_received_monotonic_s -= 60
         self.assertEqual(self.backend.snapshot()["automaticTest"]["stability"]["elapsedS"], 0.0)
         station.automatic.state = AutomaticTestState.PAUSED
-        station._on_power_reading(replace(reading, stable_duration_s=0.0))
+        station._on_power_reading(replace(reading, stable_duration_s=0.0, elapsed_s=3.4))
         self.assertEqual(self.backend.snapshot()["automaticTest"]["stability"]["elapsedS"], 3.3)
         station.automatic.state = AutomaticTestState.WAITING_STABLE
-        station._on_power_reading(replace(reading, stable=True, stable_duration_s=5.0))
+        station._on_power_reading(replace(reading, stable=True, stable_duration_s=8.0, elapsed_s=3.5))
         station.automatic.state = AutomaticTestState.COMPLETED
-        station._on_power_reading(replace(reading, stable_duration_s=0.0))
+        station._on_power_reading(replace(reading, stable_duration_s=0.0, elapsed_s=3.4))
         progress = self.backend.snapshot()["automaticTest"]["stability"]
         self.assertTrue(progress["powerStable"])
-        self.assertEqual(progress["elapsedS"], 5.0)
+        self.assertEqual(progress["elapsedS"], 8.0)
 
     def _simulate_stable_hold(self, *, stable=lambda _t: True, samples=lambda _t: True, wave=lambda _t: True, power=lambda _t: 1.3, spectral=False, dwell=0.0, pause=False, stop_at=None, full_point=False, point_count=2, index=0, power_supply_kind="ch341", voltage_v=12.0):
         station = self.backend.runtime
@@ -968,8 +970,8 @@ class StationRuntimeTests(unittest.TestCase):
     def test_tdk_timeout_validation_no_longer_includes_removed_confirmation(self) -> None:
         station = self.backend.runtime
         station.power_supply_kind = "tdk"
-        station.configuration.update({"initialCurrentA": 2.0, "pointTimeoutS": 5.0})
-        self.assertEqual(station._automatic_settings().point_timeout_s, 5.0)
+        station.configuration.update({"initialCurrentA": 2.0, "pointTimeoutS": 10.5})
+        self.assertEqual(station._automatic_settings().point_timeout_s, 10.5)
         station.power_supply_kind = "ch341"
         with self.assertRaisesRegex(ValueError, "单点超时"):
             station._automatic_settings()
@@ -977,7 +979,7 @@ class StationRuntimeTests(unittest.TestCase):
     def test_auto_integration_timeout_requires_two_windows_only_with_active_spectrum(self) -> None:
         station = self.backend.runtime
         station.configuration.update(autoIntegration=True)
-        for supply, base, minimum in (("tdk", 5.0, 10.0), ("ch341", 15.0, 20.0)):
+        for supply, base, minimum in (("tdk", 10.5, 15.0), ("ch341", 20.5, 25.0)):
             with self.subTest(supply=supply):
                 station.power_supply_kind = supply
                 station.spectrometer_reader = None
@@ -1186,11 +1188,11 @@ class StationRuntimeTests(unittest.TestCase):
                 station.automatic.settings = AutomaticTestSettings()
                 station.automatic.currents = (1.0,)
                 station._begin_automatic_measurement_window(1.0)
-                reader.update_stability_settings.assert_called_with(5.0, 0.35, None)
+                self.assertIsNotNone(station._power_point)
                 if failure:
                     station._automatic_stop.set()
                 station._run_automatic()
-                reader.update_stability_settings.assert_called_with(3.25, 0.35)
+                self.assertIsNone(station._power_point)
 
     def test_automatic_start_and_point_reset_wavelength_under_the_reading_lock(self) -> None:
         station = self.backend.runtime
@@ -1218,7 +1220,7 @@ class StationRuntimeTests(unittest.TestCase):
         self.assertFalse(station.latest_wavelength_stable)
         self.assertEqual(station.latest_wavelength_span_nm, math.inf)
 
-    def test_standard_test_requires_five_seconds_of_power_and_wavelength_stability(self) -> None:
+    def test_standard_test_keeps_five_seconds_of_wavelength_stability(self) -> None:
         window_s = automatic_stability_window_s("standard", 3.0)
         detector = WavelengthStabilityDetector(window_s, 0.2)
 
@@ -1235,19 +1237,19 @@ class StationRuntimeTests(unittest.TestCase):
         self.assertIsNone(automatic_power_stability_span_limit_w(2.0))
         self.assertIsNone(automatic_power_stability_span_limit_w(2.01))
 
-    def test_low_current_uses_the_same_five_second_relative_and_slope_rule(self) -> None:
+    def test_low_current_uses_two_plus_eight_seconds(self) -> None:
         station = self.backend.runtime
         reader = MagicMock()
         station.power_meter_reader = reader
         station._begin_automatic_measurement_window(0.6)
-        detector = PowerStabilityDetector(*reader.update_stability_settings.call_args.args)
+        detector = PowerStabilityDetector()
         for i in range(51):
             result = detector.add_sample(i / 10, 1.25 + (i % 2) * 0.1)
         self.assertFalse(result.stable)
         self.assertGreater(result.stability_percent, 0.2)
         self.assertEqual(result.window_s, 5)
         for i in range(51, 102):
-            result = detector.add_sample(i / 10, 1.25)
+            result = detector.add_sample(i / 10, 1.25 + (i % 2)*.1)
         self.assertTrue(result.stable)
 
     def test_point_specific_power_limits_are_reset_when_current_changes(self) -> None:
@@ -1266,38 +1268,30 @@ class StationRuntimeTests(unittest.TestCase):
                 with self.subTest(script_id=script_id, current_a=current_a):
                     reader.reset_mock()
                     station._begin_automatic_measurement_window(current_a)
-                    reader.update_stability_settings.assert_called_once_with(
-                        expected_window_s, 0.2, expected_span_w,
-                    )
+                    self.assertEqual(self.backend.snapshot()["automaticTest"]["stability"]["requiredS"], 8)
                     reader.reset_stability_window.assert_called_once_with()
 
     def test_all_meter_brands_share_limits_windows_and_snapshot(self) -> None:
         station = self.backend.runtime
-        station.configuration["powerMeterDriverKind"] = "ophir"
-        reader = MagicMock()
-        station.power_meter_reader = reader
-        for current_a, window_s in ((0.6, 5.0), (2.0, 5.0), (20.0, 5.0)):
-            with self.subTest(current_a=current_a):
-                station._begin_automatic_measurement_window(current_a)
-                reader.update_stability_settings.assert_called_with(window_s, 0.2, None)
-                snapshot = self.backend.snapshot()["automaticTest"]["stability"]
-                self.assertIsNone(snapshot["spanLimitW"])
-        for driver in ("caihuang", "coherent", "laserpoint"):
+        station.power_meter_reader = MagicMock()
+        for driver in ("ophir", "laserpoint", "coherent", "caihuang", "gentec", "fieldbest"):
             station.configuration["powerMeterDriverKind"] = driver
-            station._begin_automatic_measurement_window(20.0)
-            reader.update_stability_settings.assert_called_with(5.0, 0.2, None)
-            self.assertIsNone(self.backend.snapshot()["automaticTest"]["stability"]["spanLimitW"])
+            station._begin_automatic_measurement_window(20.)
+            self.assertIsNotNone(station._power_point)
+            snapshot = self.backend.snapshot()["automaticTest"]["stability"]
+            self.assertEqual(snapshot["requiredS"], 8)
+            self.assertNotIn("spanLimitW", snapshot)
 
     def test_low_current_point_timeout_uses_the_same_window_budget(self) -> None:
         station = self.backend.runtime
-        station.configuration.update({"initialCurrentA": 0.6, "pointTimeoutS": 14.9})
-        with self.assertRaisesRegex(ValueError, "单点超时不能小于 15.0 s"):
+        station.configuration.update({"initialCurrentA": 0.6, "pointTimeoutS": 19.9})
+        with self.assertRaisesRegex(ValueError, "单点超时不能小于 20.0 s"):
             station._automatic_settings()
-        station.configuration["pointTimeoutS"] = 15.0
-        self.assertEqual(station._automatic_settings().point_timeout_s, 15.0)
+        station.configuration["pointTimeoutS"] = 20.5
+        self.assertEqual(station._automatic_settings().point_timeout_s, 20.5)
 
-        station.configuration.update({"initialCurrentA": 2.0, "pointTimeoutS": 15.0})
-        self.assertEqual(station._automatic_settings().point_timeout_s, 15.0)
+        station.configuration.update({"initialCurrentA": 2.0, "pointTimeoutS": 20.5})
+        self.assertEqual(station._automatic_settings().point_timeout_s, 20.5)
 
         # A custom hold at 2 A only passes through low currents while ramping.
         station.power_supply_kind = "tdk"
@@ -1306,7 +1300,7 @@ class StationRuntimeTests(unittest.TestCase):
             "currentPlanMode": "custom",
             "customCurrentPoints": [{"currentA": 2.0, "dwellS": 5.0}],
         })
-        self.assertEqual(station._automatic_settings().point_timeout_s, 15.0)
+        self.assertEqual(station._automatic_settings().point_timeout_s, 20.5)
 
     def test_two_amp_monotonic_wavelength_drift_is_not_stable(self) -> None:
         detector = WavelengthStabilityDetector(
@@ -1712,10 +1706,7 @@ class StationRuntimeTests(unittest.TestCase):
             )
 
         self.assertFalse(station.automatic.settings.use_spectrometer)
-        self.assertEqual(
-            station.power_meter_reader.update_stability_settings.call_args.args,
-            (5.0, 0.2),
-        )
+        station.power_meter_reader.update_stability_settings.assert_not_called()
         start_power_meter.assert_not_called()
         start_spectrometer.assert_not_called()
         thread_class.return_value.start.assert_called_once_with()
@@ -2590,7 +2581,7 @@ class StationRuntimeTests(unittest.TestCase):
 
         generation, spectrum_revision = station._begin_automatic_measurement_window(2.0)
 
-        reader.update_stability_settings.assert_called_once_with(5.0, 0.2, None)
+        self.assertEqual(station._power_point.generation, 7)
         reader.reset_stability_window.assert_called_once_with()
         self.assertEqual((generation, spectrum_revision), (7, 12))
         self.assertIsNone(

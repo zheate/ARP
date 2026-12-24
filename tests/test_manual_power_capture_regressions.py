@@ -178,6 +178,8 @@ class ManualPowerCaptureRegressions(unittest.TestCase):
         callback = self._arm_delayed_capture()
         with patch("tauri_bridge.station_runtime.time.sleep"):
             callback()
+        self.assertEqual(len(station.record_store.snapshot()), 1)
+        station._on_power_reading(replace(self._reading(2), elapsed_s=5.1, transaction_started_monotonic_s=time.monotonic()))
         self.assertEqual(len(station.record_store.snapshot()), 2)
         self.assertAlmostEqual(station.efficiency_points[2.0], 20.0)
 

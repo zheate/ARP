@@ -11,7 +11,7 @@ from pathlib import Path
 from time import perf_counter_ns
 from typing import Any, Callable
 
-from combined_test import ophir_stability
+from combined_test.power_plateau import ALGORITHM, CONFIRM_S, EARLIEST_S
 from combined_test.aging_archive import AgingArchive
 from combined_test.automation import (
     AgingSchedule,
@@ -48,7 +48,7 @@ from combined_test.spectrum_math import calculate_pib, pib_band_error
 from combined_test.tdk_power_supply import compensate_tdk_output_voltage
 
 from .export_queue import ExportTask
-from .ophir_point import OphirAdvanceBlocked, OphirPoint
+from .power_point import PowerAdvanceBlocked, PowerPoint
 from .station_support import (
     AGING_HOLD_DURATION_S,
     AGING_POWER_SAMPLE_INTERVAL_S,
@@ -101,7 +101,7 @@ def automatic_stability_window_s(
     selected_script_id: Any,
     configured_window_s: Any,
 ) -> float:
-    """Use a five-second power and wavelength window for the standard test."""
+    """Use a five-second wavelength window for the standard test."""
     if str(selected_script_id).strip() == "standard":
         return STANDARD_TEST_STABILITY_WINDOW_S
     return float(configured_window_s)
@@ -113,7 +113,7 @@ def automatic_power_stability_window_s(
     current_a: float | None,
 ) -> float:
     """Use one script/configuration window for every meter and current."""
-    return automatic_stability_window_s(selected_script_id, configured_window_s)
+    return CONFIRM_S
 
 
 class AgingWriteUncertain(RuntimeError):
@@ -124,10 +124,6 @@ class StationAutomaticMixin:
     def _begin_recording_session(self, settings: AutomaticTestSettings) -> Path:
         started_at = datetime.now()
         run_context = self.automatic_run_context or {}
-        stability = self.power_stability.session_metadata()
-        if not self._aging_test_selected() and self.configuration["powerMeterDriverKind"] == "ophir":
-            stability.update(mode="ophir-plateau", algorithm=ophir_stability.ALGORITHM,
-                             rawStepW=ophir_stability.STEP_W, noiseExemption=False)
         workbook_path = self.record_store.begin_session(
             Path(str(self.configuration["outputDir"])),
             str(self.configuration["sn"]),
@@ -137,7 +133,7 @@ class StationAutomaticMixin:
             product_model=str(self.configuration.get("productModel", "")),
             batch=str(self.configuration.get("batch", "")),
             settings={
-                **self._recording_configuration(), "powerStability": stability,
+                **self._recording_configuration(), "powerStability": {"algorithm": ALGORITHM},
                 "initialCurrentA": settings.initial_current_a,
                 "currentStepA": settings.current_step_a,
                 "rampDownStepA": settings.ramp_down_step_a,
@@ -672,33 +668,22 @@ class StationAutomaticMixin:
                     validate_plan_current(point.current_a)
         validated = validate_automatic_test_settings(
             settings,
-            stable_window_s=max(
-                automatic_stability_window_s(
-                    self.configuration.get("selectedScriptId", "standard"),
-                    self.configuration["stableWindowS"],
-                ),
-                automatic_power_stability_window_s(
-                    self.configuration.get("selectedScriptId", "standard"),
-                    self.configuration["stableWindowS"],
-                    build_test_currents(settings)[0],
-                ),
+            stable_window_s=automatic_stability_window_s(
+                self.configuration.get("selectedScriptId", "standard"), self.configuration["stableWindowS"],
             ),
+            power_observation_s=0 if self._aging_test_selected() else EARLIEST_S,
             post_stable_delay_s=(0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else FINAL_AUTO_POST_STABLE_DELAY_S),
             minimum_ramp_down_interval_s=(
                 0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else MIN_POWER_SUPPLY_COMMAND_INTERVAL_S
             ),
             auto_integration=bool(self.configuration["autoIntegration"]),
         )
-        if not self._aging_test_selected() and self.configuration["powerMeterDriverKind"] == "ophir":
-            if float(self.configuration["stabilityLimitPercent"]) <= 0:
-                raise ValueError("Ophir 自动判稳要求稳定度限值大于 0%")
-            hold = 0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else FINAL_AUTO_POST_STABLE_DELAY_S
-            minimum_s = ophir_stability.EARLIEST_S + hold
-            if validated.point_timeout_s <= minimum_s:
-                raise ValueError(f"Ophir 单点超时须大于 {minimum_s:g} s，建议 120 s")
-            max_interval_ms = 1000 / ophir_stability.MIN_SAMPLES_PER_SECOND
+        if not self._aging_test_selected():
+            if validated.point_timeout_s <= EARLIEST_S + (0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else FINAL_AUTO_POST_STABLE_DELAY_S):
+                raise ValueError("单点超时必须为判稳后的读压复核留出时间")
+            max_interval_ms = 200 if self.configuration["powerMeterDriverKind"] == "ophir" else 400
             if float(self.configuration["powerMeterIntervalMs"]) > max_interval_ms:
-                raise ValueError(f"Ophir 自动判稳要求功率计采集间隔不超过 {max_interval_ms:g} ms")
+                raise ValueError(f"功率计采集间隔不能超过 {max_interval_ms} ms")
         if self.power_supply_kind in {"ru", "xfr", "cotek", "az"} and self.power_supply_controller is not None:
             currents = build_test_currents(validated)
             previous = 0.0
@@ -723,9 +708,6 @@ class StationAutomaticMixin:
 
         def block(code: str, message: str) -> None:
             blockers.append({"code": code, "message": message})
-
-        if self.power_stability.job:
-            block("noise_learning", "跳动量学习中，请先完成或取消")
 
         if self.automatic.state not in {
             AutomaticTestState.IDLE,
@@ -875,17 +857,8 @@ class StationAutomaticMixin:
             not aging_test and settings.use_spectrometer and self.spectrometer_reader is None
         )
         try:
-            stable_window_s = automatic_stability_window_s(
-                self.configuration.get("selectedScriptId", "standard"),
-                self.configuration["stableWindowS"],
-            )
             if self.power_meter_reader is None:
-                self.start_power_meter(stable_window_s=stable_window_s)
-            else:
-                self.power_meter_reader.update_stability_settings(
-                    stable_window_s,
-                    float(self.configuration["stabilityLimitPercent"]),
-                )
+                self.start_power_meter()
             if not aging_test and settings.use_spectrometer:
                 if self.spectrometer_reader is None:
                     self.start_spectrometer()
@@ -934,13 +907,7 @@ class StationAutomaticMixin:
 
     def _restore_manual_power_stability(self) -> None:
         with self._lock:
-            self._ophir_point = None
-            reader = self.power_meter_reader
-            if reader is not None:
-                reader.update_stability_settings(
-                    float(self.configuration["stableWindowS"]),
-                    float(self.configuration["stabilityLimitPercent"]),
-                )
+            self._power_point = None
 
     def _begin_automatic_measurement_window(
         self,
@@ -950,26 +917,13 @@ class StationAutomaticMixin:
         reader = self.power_meter_reader
         if reader is None:
             raise RuntimeError("功率计采集线程未运行")
-        window_s = automatic_power_stability_window_s(
-            self.configuration.get("selectedScriptId", "standard"),
-            self.configuration["stableWindowS"], current_a,
-        )
-        reader.update_stability_settings(
-            window_s,
-            float(self.configuration["stabilityLimitPercent"]),
-            automatic_power_stability_span_limit_w(
-                current_a, str(self.configuration.get("powerMeterDriverKind", "")),
-            ),
-        )
         with self._lock:
             stability_generation = reader.reset_stability_window()
-            self._ophir_point = None
-            if self.configuration["powerMeterDriverKind"] == "ophir" and current_a is not None:
-                self._ophir_point = OphirPoint(
-                    reader, stability_generation, current_a, window_s=window_s,
-                    gain=float(self.configuration["softwareGain"]),
-                    limit_percent=float(self.configuration["stabilityLimitPercent"]),
-                )
+            self._power_point = None if current_a is None else PowerPoint(
+                reader, stability_generation, current_a,
+                ophir=self.configuration["powerMeterDriverKind"] == "ophir",
+                interval_ms=float(self.configuration["powerMeterIntervalMs"]),
+            )
             self.automatic_stability_generation = stability_generation
             self.automatic_stability_reading = None
             self.automatic_stable_hold_elapsed_s = 0.0
@@ -997,7 +951,7 @@ class StationAutomaticMixin:
             spectrum_received_at = self.latest_spectrum_received_monotonic_s
             if require_live:
                 now = time.monotonic()
-                if self._ophir_point is not None and not self._ophir_point.live(
+                if self._power_point is not None and not self._power_point.live(
                     reading, self.power_meter_reader, self._automatic_pause_generation, now,
                 ):
                     return None
@@ -1119,9 +1073,6 @@ class StationAutomaticMixin:
                 use_spectrometer=settings.use_spectrometer,
                 require_live=True,
             )
-            point = self._ophir_point
-            if point is not None and not point.detector.stable and self.automatic.state == AutomaticTestState.WAITING_STABLE:
-                self.automatic_detail = f"正在等待 {current_a:g} A 的 Ophir 功率稳定，已观察 {point.detector.elapsed} 秒"
             remaining_s = budget.deadline - time.monotonic()
             if measurement is not None and remaining_s >= 0.0:
                 reading, frame = measurement
@@ -1157,7 +1108,7 @@ class StationAutomaticMixin:
                 timer.reset()
                 started_at += paused_s
                 deadline += paused_s
-                if self._ophir_point is not None and budget is not None:
+                if budget is not None:
                     budget.deadline += paused_s
                 self.automatic_hold_started_at = started_at
             with self._lock:
@@ -1179,8 +1130,8 @@ class StationAutomaticMixin:
                     self.automatic_stable_hold_elapsed_s = 0.0
                     self.automatic.set_state(AutomaticTestState.WAITING_STABLE)
                     self.automatic_detail = (
-                        f"{current_a:g} A 波动超限或采样中断，重新判稳后保持 {required_s:g} 秒"
-                        if required_s else f"{current_a:g} A 波动超限或采样中断，重新等待稳定"
+                        f"{current_a:g} A 稳定中断，重新判稳后保持 {required_s:g} 秒"
+                        if required_s else f"{current_a:g} A 稳定中断，重新等待稳定"
                     )
                 else:
                     reading, frame = measurement
@@ -1195,7 +1146,7 @@ class StationAutomaticMixin:
                     else:
                         self.automatic_detail = f"{current_a:g} A 已稳定，正在读取输出电压"
                     power_w = self._stable_power_w(reading)
-                    if self._ophir_point is None and self.stable_power_points.get(current_a) != power_w:
+                    if self._power_point is None and self.stable_power_points.get(current_a) != power_w:
                         self.stable_power_points[current_a] = power_w
                         self.efficiency_points.pop(current_a, None)
                         self.series_revisions["stable"] += 1
@@ -1293,7 +1244,7 @@ class StationAutomaticMixin:
                 self.latest_power_supply_output_current_a = measured
                 self.aging_communication_fault = ""
                 self.notify("warning", "老化通信恢复", f"写入未确认，回读 {measured:g} A 符合目标")
-        except OphirAdvanceBlocked:
+        except PowerAdvanceBlocked:
             raise
         except Exception:
             if (self.automatic.settings and self.automatic.settings.aging_record_times_s):
@@ -1330,7 +1281,7 @@ class StationAutomaticMixin:
         self, settings: AutomaticTestSettings, current_a: float, index: int,
         generation: int, spectrum_revision: int, budget: _AutomaticPointBudget,
     ) -> tuple[PowerMeterReading, SpectrumFrame | None, float]:
-        """For Ophir, bracket the voltage read with fresh frames on the same plateau."""
+        """Bracket the voltage read with fresh frames on the same plateau."""
         while True:
             reading, frame = self._wait_for_automatic_stable_hold(
                 settings, current_a, index, generation, spectrum_revision, budget=budget,
@@ -1341,7 +1292,7 @@ class StationAutomaticMixin:
                 self._reserve_power_supply_command(wait=True)
                 voltage = self._require_power_supply().read_output_voltage()
                 self.latest_power_supply_output_voltage_v = float(voltage)
-            if self._ophir_point is None:
+            if self._power_point is None:
                 return reading, frame, voltage
             finished = time.monotonic()
             deadline = budget.deadline + self.automatic.current_dwell_s
@@ -1353,13 +1304,13 @@ class StationAutomaticMixin:
                     use_spectrometer=settings.use_spectrometer, require_live=True,
                 )
                 if (measurement is None or self.automatic.state == AutomaticTestState.PAUSED
-                        or measurement[0].ophir_plateau_epoch != reading.ophir_plateau_epoch):
+                        or measurement[0].plateau_epoch != reading.plateau_epoch):
                     # Discard this voltage. The same point and timeout budget
                     # must qualify again before another voltage read.
                     with self._lock:
                         self.automatic_stable_hold_elapsed_s = 0.
-                        if self._ophir_point is not None:
-                            self._ophir_point.detector.reset()
+                        if self._power_point is not None:
+                            self._power_point.invalidate()
                     break
                 latest, latest_frame = measurement
                 if (latest.elapsed_s > reading.elapsed_s
@@ -1368,7 +1319,7 @@ class StationAutomaticMixin:
                     return latest, latest_frame, voltage
                 self._automatic_stop.wait(.01)
             else:
-                raise TimeoutError(f"{current_a:g} A 读压后未获得新的 Ophir 稳定读数")
+                raise TimeoutError(f"{current_a:g} A 读压后未获得新的稳定读数")
 
     def _run_automatic_point(
         self,
@@ -1461,26 +1412,19 @@ class StationAutomaticMixin:
             if self._automatic_stop.is_set():
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
             with self._lock:
-                point = self._ophir_point
+                point = self._power_point
                 if point is not None and not point.live(
                     self.latest_power, self.power_meter_reader, self._automatic_pause_generation,
-                    time.monotonic(), stable_reading.ophir_plateau_epoch,
+                    time.monotonic(), stable_reading.plateau_epoch,
                 ):
-                    raise RuntimeError("记录前 Ophir 功率失稳或采样中断，请重试当前点")
-                diagnostic = None if point is None else {
-                    "algorithm": ophir_stability.ALGORITHM,
-                    "observedSeconds": point.detector.elapsed,
-                    "rawStepW": ophir_stability.STEP_W,
-                }
+                    raise RuntimeError("记录前功率失稳或采样中断，请重试当前点")
+                diagnostic = {"algorithm": ALGORITHM}
             try:
                 self.record_store.queue(
                     record,
                     actual_current_a=float(self.active_current_a or current_a),
                     voltage_raw_v=raw_voltage_v,
-                    stable_span_w=stable_reading.stable_span_w,
                     stable_window_s=stable_reading.stable_window_s,
-                    stability_percent=stable_reading.stability_percent,
-                    stability_limit_percent=float(self.configuration["stabilityLimitPercent"]),
                     power_stability=diagnostic,
                     integration_time_us=(
                         int(frame.integration_time_us)
@@ -1506,7 +1450,7 @@ class StationAutomaticMixin:
                 self.automatic.set_state(AutomaticTestState.SAVING_POINT)
         with self._lock:
             if point is not None:
-                point.recorded_epoch = stable_reading.ophir_plateau_epoch
+                point.recorded_epoch = stable_reading.plateau_epoch
             self.stable_power_points[current_a] = stable_power_w
             self.efficiency_points[current_a] = efficiency
             self.series_revisions["stable"] += 1
@@ -1782,7 +1726,7 @@ class StationAutomaticMixin:
                     try:
                         self._run_automatic_point(index, current_a, settings)
                         break
-                    except OphirAdvanceBlocked:
+                    except PowerAdvanceBlocked:
                         # The previous point was already recorded. Do not retry
                         # a new current with the old point's revoked permission.
                         raise
@@ -2071,12 +2015,7 @@ class StationAutomaticMixin:
         }
         settings = self.automatic.settings
         if action_name == "recover_power_meter" and self.power_meter_reader is None:
-            self.start_power_meter(
-                stable_window_s=automatic_stability_window_s(
-                    self.configuration.get("selectedScriptId", "standard"),
-                    self.configuration["stableWindowS"],
-                )
-            )
+            self.start_power_meter()
         if action_name == "recover_spectrometer" and self.spectrometer_reader is None:
             self.start_spectrometer()
         if settings is not None and settings.use_spectrometer and action_name in {

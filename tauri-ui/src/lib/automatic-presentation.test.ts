@@ -60,16 +60,16 @@ test("run progress does not invent a point, a clock, or shutdown confirmation", 
 })
 
 const stability: NonNullable<Automatic["stability"]> = {
-  powerStable: false, elapsedS: 3.3, requiredS: 5, spanW: 0.05, spanLimitW: null,
+  powerStable: false, elapsedS: 3.3, requiredS: 8,
   holdElapsedS: 0, holdRequiredS: 5,
-  percent: 0.1, limitPercent: 0.2, quality: "live", hasReading: true,
+  quality: "live", hasReading: true,
   wavelengthRequired: false, wavelengthStable: false,
 }
 
 test("confirmation starts only after stability and completes after five seconds", () => {
   const pending = automaticStabilityPresentation(auto({ state: "waiting_stable", stability }))
   assert.equal(pending.label, "判稳中")
-  assert.equal(pending.time, "3.3 / 5.0 秒")
+  assert.equal(pending.time, "3.3 / 8.0 秒")
   assert.match(pending.detail, /判稳后连续保持 5 秒/)
   const holding = automaticStabilityPresentation(auto({ state: "waiting_voltage", stability: { ...stability, powerStable: true, holdElapsedS: 2.3 } }))
   assert.equal(holding.label, "保持中")
@@ -83,10 +83,10 @@ test("zero confirmation reads directly while preserving freshness, wavelength an
   const immediate = { ...stability, powerStable: true, holdRequiredS: 0, holdElapsedS: 0 }
   const snapshot = auto({ state: "waiting_voltage", stability: immediate })
   const waiting = { ...immediate, powerStable: false }
-  for (const [metrics, label] of [[{}, "判稳中"], [{ percent: 1 }, "波动超限"], [{ driftExceeded: true }, "功率漂移"]] as const) {
+  for (const [metrics, label] of [[{}, "判稳中"], [{ percent: 1 }, "判稳中"], [{ driftExceeded: true }, "判稳中"]] as const) {
     const stage = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: { ...waiting, ...metrics } }))
     assert.equal(stage.label, label)
-    assert.equal(stage.time, "3.3 / 5.0 秒")
+    assert.equal(stage.time, "3.3 / 8.0 秒")
   }
   const ready = automaticStabilityPresentation(snapshot)
   assert.equal(ready.label, "已稳定")
@@ -105,9 +105,9 @@ test("new points, lost stability and stale readings clear the confirmation clock
   const stale = automaticStabilityPresentation(auto({ state: "waiting_voltage", stability: { ...held, quality: "stale" } }))
   assert.equal(stale.time, "0.0 / 5.0 秒")
   assert.equal(stale.label, "等待采样")
-  const excursion = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: { ...held, powerStable: false, spanW: 0.11, percent: 0.3 } }))
-  assert.equal(excursion.time, "3.3 / 5.0 秒")
-  assert.equal(excursion.label, "波动超限")
+  const excursion = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: { ...held, powerStable: false } }))
+  assert.equal(excursion.time, "3.3 / 8.0 秒")
+  assert.equal(excursion.label, "判稳中")
   assert.equal(automaticStabilityPresentation(auto({ state: "idle", stability })).time, "—")
 })
 
@@ -137,22 +137,11 @@ test("paused and finished runs retain their recorded confirmation interval", () 
   assert.equal(automaticStabilityPresentation(auto({ state: "waiting_voltage", stability, runContext: { selectedScriptId: "aging", sn: "", station: "", testTemperatureC: "" } })).label, "定时老化")
 })
 
-test("all meters report relative deviation and drift with no absolute floor", () => {
-  const noisy = { ...stability, spanLimitW: null, percent: 0.1, absoluteFloorW: 0, effectiveLimitW: 0.065, driftW: 0.01, driftLimitW: 0.065, driftExceeded: false }
-  const gathering = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: noisy }))
-  assert.equal(gathering.label, "判稳中")
-  assert.match(gathering.detail, /2σ \/ 平均功率 ≤ 0.2%/)
-  assert.match(gathering.detail, /漂移/)
-  const drifting = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: { ...noisy, driftW: 0.15, driftExceeded: true } }))
-  assert.equal(drifting.label, "功率漂移")
-  assert.equal(drifting.time, "3.3 / 5.0 秒")
-  const accepted = automaticStabilityPresentation(auto({ state: "waiting_voltage", stability: { ...noisy, powerStable: true } }))
-  assert.equal(accepted.label, "保持中")
-})
-
-test("relative deviation above the common limit reports fluctuation", () => {
-  const noisy = { ...stability, spanLimitW: null, percent: 1, absoluteFloorW: 0, effectiveLimitW: 0.065, twoSigmaW: 0.325 }
-  assert.equal(automaticStabilityPresentation(auto({ state: "waiting_stable", stability: noisy })).label, "波动超限")
+test("private power metrics are not exposed by status text even on older snapshots", () => {
+  const legacy = { ...stability, percent: 1, limitPercent: 0.2, driftExceeded: true }
+  const result = automaticStabilityPresentation(auto({ state: "waiting_stable", stability: legacy }))
+  assert.doesNotMatch(JSON.stringify(result), /σ|漂移|波动|0.2%|稳定度/)
+  assert.equal(result.time, "3.3 / 8.0 秒")
 })
 
 test("older timing fields cannot be mistaken for the post-stability hold", () => {

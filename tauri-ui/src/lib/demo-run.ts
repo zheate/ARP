@@ -8,7 +8,8 @@ const POINTS = [
   { currentA: 6, powerW: 0.61, efficiencyPercent: 8 },
   { currentA: 10, powerW: 0.76, efficiencyPercent: 8.5 },
 ]
-const POINT_DURATION_S = DEMO_STAGE_S * 3 + DEMO_DWELL_S
+const DEMO_CONFIRM_S = 8
+const POINT_DURATION_S = DEMO_STAGE_S * 2 + 2 + DEMO_CONFIRM_S + DEMO_DWELL_S
 const FINAL_HOLD_S = 10
 const POINTS_END_S = POINTS.length * POINT_DURATION_S + Math.max(0, FINAL_HOLD_S - DEMO_DWELL_S)
 export const DEMO_RUN_DURATION_S = POINTS_END_S + DEMO_STAGE_S
@@ -20,7 +21,7 @@ function stageAt(elapsedS: number) {
   const index = Math.min(POINTS.length - 1, Math.floor(elapsedMs / pointDurationMs))
   const point = POINTS[index]
   const localMs = elapsedMs - index * pointDurationMs
-  const holdStartedMs = DEMO_STAGE_S * 2000
+  const holdStartedMs = (DEMO_STAGE_S + 2 + DEMO_CONFIRM_S) * 1000
   const holdRequiredS = index === POINTS.length - 1 ? FINAL_HOLD_S : 5
   const recordAtMs = holdStartedMs + Math.max(DEMO_DWELL_S, holdRequiredS) * 1000
   const state = elapsedMs >= Math.round(DEMO_RUN_DURATION_S * 1000) ? "completed"
@@ -34,7 +35,7 @@ function stageAt(elapsedS: number) {
     : state === "setting_current" ? point.powerW * 0.6 : point.powerW
   const savedCount = POINTS.filter((_, i) => elapsedMs >= i * pointDurationMs + holdStartedMs + Math.max(DEMO_DWELL_S, i === POINTS.length - 1 ? FINAL_HOLD_S : 5) * 1000).length
   const stabilityElapsedS = state === "setting_current" ? 0
-    : state === "waiting_stable" ? Math.floor((localMs - DEMO_STAGE_S * 1000) / 100) / 10 : DEMO_STAGE_S
+    : state === "waiting_stable" ? Math.max(0, Math.floor((localMs - (DEMO_STAGE_S + 2) * 1000) / 100) / 10) : DEMO_CONFIRM_S
   return { index, state, stable, currentA, powerW, savedCount, stabilityElapsedS, holdRequiredS, holdElapsedS: Math.max(0, localMs - holdStartedMs) / 1000 }
 }
 
@@ -63,12 +64,10 @@ export function demoRunSnapshot(base: BackendSnapshot, elapsedSeconds: number): 
       state: stage.state,
       detail,
       stability: {
-        powerStable: stage.stabilityElapsedS >= DEMO_STAGE_S,
-        elapsedS: stage.stabilityElapsedS, requiredS: DEMO_STAGE_S,
-        holdElapsedS: stage.stabilityElapsedS >= DEMO_STAGE_S ? Math.min(stage.holdRequiredS, Math.floor(stage.holdElapsedS * 10 + 1e-9) / 10) : 0,
+        powerStable: stage.stabilityElapsedS >= DEMO_CONFIRM_S,
+        elapsedS: stage.stabilityElapsedS, requiredS: DEMO_CONFIRM_S,
+        holdElapsedS: stage.stabilityElapsedS >= DEMO_CONFIRM_S ? Math.min(stage.holdRequiredS, Math.floor(stage.holdElapsedS * 10 + 1e-9) / 10) : 0,
         holdRequiredS: stage.holdRequiredS,
-        spanW: 0, spanLimitW: stage.currentA === 2 ? 0.2 : null,
-        percent: 0, limitPercent: config.stabilityLimitPercent,
         quality: "live", hasReading: stage.state !== "setting_current",
         wavelengthRequired: false, wavelengthStable: false,
       },

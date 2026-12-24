@@ -6,6 +6,7 @@ replace the completed-test filter used for automatic-test reference curves.
 from __future__ import annotations
 
 import copy
+import json
 import math
 import os
 import re
@@ -334,6 +335,23 @@ def _read_detail(path: Path, version: str, modified: float, include_spectra: boo
     return result
 
 
+def filter_power_metadata(detail: dict[str, Any]) -> None:
+    # Filter old sessions at read time without rewriting source measurements.
+    metadata = detail.get("metadata", {})
+    private = ("stabilityLimitPercent", "powerStabilityAbsoluteFloorW", "powerStability")
+    for key in private:
+        metadata.pop(key, None)
+    if "测试配置" in metadata:
+        try:
+            settings = json.loads(metadata["测试配置"])
+            if isinstance(settings, dict):
+                for key in private:
+                    settings.pop(key, None)
+                metadata["测试配置"] = json.dumps(settings, ensure_ascii=False)
+        except (ValueError, TypeError):
+            metadata.pop("测试配置", None)
+
+
 def inspect_data_record(params: dict[str, Any]) -> dict[str, Any]:
     raw = str(params.get("path", "")).strip()
     if not raw:
@@ -344,7 +362,9 @@ def inspect_data_record(params: dict[str, Any]) -> dict[str, Any]:
     include_spectra = bool(params.get("includeSpectra", False))
     try:
         version, modified = _version(path)
-        return _copy_public_detail(_read_detail(path, version, modified, include_spectra=include_spectra))
+        detail = _copy_public_detail(_read_detail(path, version, modified, include_spectra=include_spectra))
+        filter_power_metadata(detail)
+        return detail
     except Exception as exc:
         raise ValueError(_describe_read_error(exc)) from exc
 

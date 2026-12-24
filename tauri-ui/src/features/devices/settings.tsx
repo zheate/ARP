@@ -404,7 +404,11 @@ export function PowerSupplySettingsForm({ snapshot, config, update, active, pend
   return (
     <div className="power-settings-layout" data-mode={mode}>
       <section className="power-settings-section">
-        {stationPower ? <h3 className="station-communication-title"><SlidersHorizontal />通信设置</h3> : <div className="power-settings-section-heading">
+        {stationPower ? <h3 className="station-communication-title">
+          <SlidersHorizontal />通信设置
+          {azSupply && <small>额定 {AZ_MAX_VOLTAGE_V} V / {AZ_MAX_CURRENT_A} A</small>}
+          {cotekSupply && <small>额定 {COTEK_MAX_VOLTAGE_V} V / {COTEK_MAX_CURRENT_A} A</small>}
+        </h3> : <div className="power-settings-section-heading">
           <p className="power-settings-section-title"><Zap aria-hidden="true" />{mode === "manual" ? "硬件配置与读取" : "手动控制"}</p>
           <p className="power-settings-section-description">{azSupply ? "额定 250 V / 12 A · 先设置电压，再开启输出" : cotekSupply ? "额定 200 V / 15 A · 连接后先设置电压，再开启输出" : mode === "manual" ? "选择控制器与硬件资源，并执行状态读取" : "连接设备并执行输出控制与状态读取"}</p>
         </div> }
@@ -943,71 +947,6 @@ export function PowerMeterProfileEditor({ snapshot, config, active, pending, run
   )
 }
 
-function PowerMeterNoiseSettings({ snapshot, active, pending, run, applied }: {
-  snapshot: BackendSnapshot | null; active: boolean; pending: boolean; run: RunCommand; applied: boolean
-}) {
-  const meter = snapshot?.devices.powerMeter
-  const noise = applied ? meter?.powerBackground : undefined
-  const learning = Boolean(noise?.job)
-  const [expanded, setExpanded] = useState(false)
-  const controlsId = useId()
-  const [confirmedZero, setConfirmedZero] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState("")
-  const lock = useRef(false)
-  useEffect(() => { setConfirmedZero(false) }, [snapshot?.configuration?.powerMeterSerialNumber, meter?.running])
-  async function command(cancel = false) {
-    if (lock.current) return
-    lock.current = true
-    setBusy(true)
-    setError("")
-    try {
-      if (cancel) await run("powerMeter.background.cancel", {}, false)
-      else await run("powerMeter.background.learn", { confirmedDark: confirmedZero }, true)
-      setConfirmedZero(false)
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : String(failure))
-    } finally {
-      lock.current = false
-      setBusy(false)
-    }
-  }
-  const status = !applied ? "保存设备后读取" : noise?.state === "尚未学习跳动量" ? "未学习" : noise?.state ?? "未学习"
-  const saved = noise?.model && `已记住跳动量 ±${formatNumber(noise.model.recurrent_jump_w ?? noise.model.quantization_w, " W", 4)}`
-  const savedStatus = `SN ${snapshot?.configuration?.powerMeterSerialNumber}：已记住反复跳动量`
-  const open = expanded || learning
-  return <section className="meter-noise" aria-label="功率计跳动噪声">
-    <button type="button" className="meter-noise__line" aria-expanded={open} aria-controls={controlsId}
-      aria-label="噪声学习" aria-disabled={learning || undefined} onClick={() => {
-        if (learning) return
-        setExpanded(!expanded)
-        setConfirmedZero(false)
-      }}>
-      <span className="min-w-0">
-        <span className="meter-setting-label" title="按探头 SN 保存反复跳动量，后续自动识别为噪声">噪声学习</span>
-        <span role="status" className="meter-setting-note">
-          {saved && status === savedStatus ? saved : [status, saved].filter(Boolean).join(" · ")}
-        </span>
-      </span>
-      <ChevronRight className={open ? "rotate-90" : ""} />
-    </button>
-    <div id={controlsId} hidden={!open}>
-      <div className="meter-noise__controls">
-        {!learning && <label className="device-settings-checkbox">
-          <input type="checkbox" disabled={!active || pending} checked={confirmedZero} onChange={event => setConfirmedZero(event.target.checked)} />
-          已确认 0 A、无激光输出
-        </label>}
-        {learning
-          ? <Button variant="outline" aria-disabled={busy || undefined} onClick={() => void command(true)}>取消学习</Button>
-          : <Button variant="outline" disabled={!active || pending || !meter?.running || !confirmedZero} aria-disabled={busy || undefined}
-              title={!meter?.running ? "请先开始功率采集" : "按探头 SN 保存跳动量"}
-              onClick={() => void command()}>{noise?.model ? "重新学习 (20 s)" : "学习跳动量 (20 s)"}</Button>}
-      </div>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    </div>
-  </section>
-}
-
 function powerMeterOptionLabel(row: DeviceIdentity | undefined, original: string) {
   if (!row) return original
   const head = row.resource.match(/^OPHIR::USB::(.+)$/i)
@@ -1022,7 +961,8 @@ function selectedMeterDriver(snapshot: BackendSnapshot | null, config: AppConfig
   ).driverKind
 }
 
-export function PowerMeterSettingsForm({ snapshot, config, update, active, pending, run, mode = "auto" }: {
+export function PowerMeterSettingsForm({ snapshot, config, update, active, pending, run, mode = "auto", stationMeter = false }: {
+  stationMeter?: boolean
   snapshot: BackendSnapshot | null; config: AppConfiguration; update: UpdateConfig; active: boolean; pending: boolean; run: RunCommand
   mode?: "auto" | "manual"
 }) {
@@ -1043,6 +983,13 @@ export function PowerMeterSettingsForm({ snapshot, config, update, active, pendi
   const resourceDisabled = !active || pending || Boolean(meter?.detecting || meter?.running)
   const smoothing = config.powerSmoothing ?? true
   const applied = selectedResource === powerMeterResourceValue(snapshot?.configuration?.powerMeterResource ?? "")
+  const zeroControls = !fieldBest && <>
+    <PowerMeterZeroStatus driver={driver} meter={applied ? meter : undefined} />
+    <div className="meter-settings__zero">
+      <Button aria-disabled={meter?.detecting || undefined} disabled={zeroDisabled} onClick={() => void run("powerMeter.setRelativeZero", { enabled: true }, true)} variant="outline">相对调零</Button>
+      <Button aria-disabled={meter?.detecting || undefined} disabled={zeroDisabled} onClick={() => void run("powerMeter.setRelativeZero", { enabled: false }, true)} variant="outline">取消调零</Button>
+    </div>
+  </>
   return (
     <div className="meter-settings" data-running={Boolean(meter?.running)}>
       <div className="meter-settings__left">
@@ -1062,7 +1009,7 @@ export function PowerMeterSettingsForm({ snapshot, config, update, active, pendi
           </DeviceResourceRow>
         </Field>
         {fieldBest
-          ? <p className="meter-setting-note">FieldBest 在表头设置波长和调零。读数以 W 显示，系数固定为 ×1。无探头 SN，无法使用系数方案和噪声学习。</p>
+          ? <p className="meter-setting-note">FieldBest 在表头设置波长和调零。读数以 W 显示，系数固定为 ×1。无探头 SN，无法使用系数方案。</p>
           : <PowerMeterProfileEditor embedded={Boolean(displayedResource && meterIdentity?.serial)} active={active} config={config} pending={pending} run={run} snapshot={snapshot} />}
         <div className="meter-settings__smoothing">
           <div>
@@ -1074,23 +1021,17 @@ export function PowerMeterSettingsForm({ snapshot, config, update, active, pendi
             <Switch.Thumb className="theme-switch__thumb" />
           </Switch.Root>
         </div>
-        {!fieldBest && <PowerMeterNoiseSettings key={selectedResource} applied={applied} snapshot={snapshot} active={active} pending={pending} run={run} />}
+        {stationMeter && zeroControls && <div className="station-meter-zero">{zeroControls}</div>}
       </div>
-      <PowerMeterMonitor meter={meter} rows={snapshot?.measurements?.power} smoothing={smoothing} applied={applied}>
-        {!fieldBest && <>
-          <PowerMeterZeroStatus driver={driver} meter={applied ? meter : undefined} />
-          <div className="meter-settings__zero">
-            <Button aria-disabled={meter?.detecting || undefined} disabled={zeroDisabled} onClick={() => void run("powerMeter.setRelativeZero", { enabled: true }, true)} variant="outline">相对调零</Button>
-            <Button aria-disabled={meter?.detecting || undefined} disabled={zeroDisabled} onClick={() => void run("powerMeter.setRelativeZero", { enabled: false }, true)} variant="outline">取消调零</Button>
-          </div>
-        </>}
+      {!stationMeter && <PowerMeterMonitor meter={meter} rows={snapshot?.measurements?.power} smoothing={smoothing} applied={applied}>
+        {zeroControls}
         {mode === "auto" && <Button className="meter-settings__acquire" aria-disabled={meter?.detecting || undefined}
           disabled={!active || pending || (!meter?.running && !selectedResourceAvailable)}
           onClick={() => void (meter?.running ? run("powerMeter.stop") : run("powerMeter.start", {}, true))}
           variant={meter?.running ? "destructive" : "outline"}>
           {meter?.running ? <><Square fill="currentColor" />停止采集</> : <><Play />开始采集</>}
         </Button>}
-      </PowerMeterMonitor>
+      </PowerMeterMonitor>}
     </div>
   )
 }
@@ -1115,7 +1056,7 @@ function useDeviceDialogScrollLock(open: boolean) {
 }
 
 export function DeviceSettingsDialog({ kind, open, onClose, onSave, onScriptSelect, snapshot, config, update, active, pending, run, mode = "auto", panelEntryMode, station }: {
-  station?: { name: string; controls?: ReactNode; warning: ReactNode; emergency: ReactNode }
+  station?: { name: string; warning: ReactNode; emergency: ReactNode }
   kind: DeviceSettingsKind; open: boolean; onClose: () => void; onSave: (patch?: Partial<AppConfiguration>) => Promise<void | false>; onScriptSelect?: (id: string) => void; snapshot: BackendSnapshot | null; config: AppConfiguration; update: UpdateConfig; active: boolean; pending: boolean; run: RunCommand; mode?: "auto" | "manual"
   panelEntryMode?: PanelEntryMode
 }) {
@@ -1150,6 +1091,7 @@ export function DeviceSettingsDialog({ kind, open, onClose, onSave, onScriptSele
     </svg> },
   }[kind]
   const stationPower = !!station && kind === "powerSupply"
+  const stationMeter = !!station && kind === "powerMeter"
   const manualPower = kind === "powerSupply" && !stationPower && mode === "manual"
   const spectrumDraft = { ...config, ...spectrumEdits }
   const editSpectrum: UpdateConfig = (key, value) => {
@@ -1204,7 +1146,7 @@ export function DeviceSettingsDialog({ kind, open, onClose, onSave, onScriptSele
 
   return (
     <DialogPortal>
-      <div className="dialog-overlay device-settings-overlay motion-overlay-enter" data-aging-panel={stationPower ? "power" : undefined} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <div className="dialog-overlay device-settings-overlay motion-overlay-enter" data-aging-panel={stationPower ? "power" : stationMeter ? "meter" : undefined} onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
         <div aria-labelledby={`${kind}-settings-title`} aria-modal="true" className="device-settings-dialog motion-dialog-enter" data-kind={kind} data-mode={mode} role="dialog">
           <div className="device-settings-dialog__header">
             <div className="device-settings-dialog__identity">
@@ -1217,15 +1159,13 @@ export function DeviceSettingsDialog({ kind, open, onClose, onSave, onScriptSele
           </div>
           <div className="device-settings-dialog__body" {...busyInteraction(() => commandLockRef.current || pending || saving || Boolean(snapshot?.devices[kind]?.detecting))}>
             {kind === "powerSupply" && <PowerSupplySettingsForm active={active} config={config} mode={mode} stationPower={stationPower} onScriptSelect={onScriptSelect} panelEntryMode={panelEntryMode} pending={false} run={runDialogCommand} snapshot={snapshot} update={update} />}
-            {kind === "powerMeter" && <PowerMeterSettingsForm active={active} config={config} mode={mode} pending={false} run={runDialogCommand} snapshot={snapshot} update={update} />}
+            {kind === "powerMeter" && <PowerMeterSettingsForm stationMeter={stationMeter} active={active} config={config} mode={mode} pending={false} run={runDialogCommand} snapshot={snapshot} update={update} />}
             {kind === "spectrometer" && <SpectrometerSettingsForm active={active} config={spectrumDraft} run={runDialogCommand} snapshot={snapshot} update={editSpectrum} />}
-            {station?.controls}
             {station?.warning}
           </div>
           <div className="device-settings-dialog__footer">
             {station?.emergency ?? (kind === "powerSupply" && <p className="device-settings-dialog__hint">{manualPower ? "电压、电流和输出开关位于主页面" : "修改内容将保存到当前测试配置"}</p>)}
             {kind === "spectrometer" && spectrumError && <p role="alert" className="text-sm text-destructive">{spectrumError}</p>}
-            {stationPower && <p className="device-settings-dialog__hint">{config.powerSupplyKind === "ch341" ? "保存设置不会开启输出" : "保存设置不会下发电压"}</p>}
             <div className="device-settings-dialog__actions">
               <Button className="device-settings-dialog__cancel" onClick={onClose} variant="outline"><span className="device-settings-button__label">关闭</span></Button>
               <Button aria-busy={saving} aria-disabled={!active || pending || saving || snapshot?.devices[kind]?.detecting} className="device-settings-dialog__save" disabled={!active || saving} onClick={() => void handleSave()}><span className="device-settings-button__label">{saving ? "保存中…" : "保存设置"}</span></Button>

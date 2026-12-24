@@ -113,6 +113,11 @@ impl PythonBridgeError {
     }
 }
 
+fn should_log_request(method: &str, elapsed: Duration, ok: bool) -> bool {
+    !ok || !matches!(method, "app.snapshot" | "aging.overview")
+        || elapsed >= Duration::from_millis(100)
+}
+
 fn request_timeout(method: &str) -> Duration {
     let seconds = match method {
         "app.snapshot" => SNAPSHOT_REQUEST_TIMEOUT_SECS,
@@ -513,8 +518,9 @@ impl PythonBridge {
                 "Python 响应线程意外退出".to_string(),
             )),
         };
-        if method != "app.snapshot" || queued_at.elapsed() >= Duration::from_millis(100) {
-            eprintln!("ARP bridge request | id={request_id} | method={method} | elapsed_ms={:.3} | ok={}", queued_at.elapsed().as_secs_f64() * 1000.0, result.is_ok());
+        let elapsed = queued_at.elapsed();
+        if should_log_request(method, elapsed, result.is_ok()) {
+            eprintln!("ARP bridge request | id={request_id} | method={method} | elapsed_ms={:.3} | ok={}", elapsed.as_secs_f64() * 1000.0, result.is_ok());
         }
         let result = result.map_err(|source| PythonBridgeError::Contextual {
             source: Box::new(source), request_id: request_id.clone(),
@@ -1000,6 +1006,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn polling_log_filter() {
+        use super::{should_log_request, Duration};
+        for method in ["aging.overview", "app.snapshot"] {
+            assert!(!should_log_request(method, Duration::from_millis(99), true));
+            assert!(should_log_request(method, Duration::from_millis(100), true));
+            assert!(should_log_request(method, Duration::from_millis(1), false));
+        }
+        assert!(should_log_request("aging.command", Duration::ZERO, true));
+    }
+
     use super::snapshot_stream::snapshot_state_fingerprint;
     use super::{
         await_webview_send_result, request_timeout, should_reset_bridge, snapshot_interval_ms,

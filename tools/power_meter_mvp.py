@@ -1078,6 +1078,7 @@ class LaserPointPowerMeter:
         if self._v2 is not None:
             watts = self._v2.read_power_w()
             self.measurement_configuration_token = self._v2.token
+            self.step_w = self._v2.step_w
             return watts
         for _attempt in range(LASERPOINT_RANGE_SYNC_ATTEMPTS):
             gain_before = parse_laserpoint_gain_index(self.inst.query("*X1D"))

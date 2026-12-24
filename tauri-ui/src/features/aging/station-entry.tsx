@@ -1,12 +1,11 @@
 import { useId, useState, type ReactNode } from "react"
-import { Clock3, ScanBarcode } from "lucide-react"
+import { ScanBarcode } from "lucide-react"
 import { NativeSelect } from "@/components/native-select"
 import { Input } from "@/components/ui/input"
 import type { UpdateConfig } from "@/features/configuration/model"
 import { agingInputTime, agingUnits, settleUnits, type agingSummary, type SettleUnit } from "@/lib/aging"
-import type { agingRampFields, agingVoltage } from "@/lib/aging-lanes"
+import type { agingRampFields } from "@/lib/aging-lanes"
 import type { AppConfiguration } from "@/lib/backend"
-import { VoltageInput } from "./station-devices"
 
 function Parameter({ name, unit, children }: { name: string; unit?: string; children: ReactNode }) {
   return <label>
@@ -81,7 +80,7 @@ type StationFieldProps = {
   update: UpdateConfig; disabled: boolean
 }
 
-export function StationFields({ name, config, plan: { schedule }, update, disabled, children }: StationFieldProps & { children?: ReactNode }) {
+export function StationFields({ name, config, plan: { schedule }, update, disabled }: StationFieldProps) {
   return <>
     <label className="aging-product">
       <span>产品 SN</span>
@@ -96,7 +95,6 @@ export function StationFields({ name, config, plan: { schedule }, update, disabl
         <AgingNumber name="老化电流" unit="A" step="0.01" disabled={disabled} value={config.targetCurrentA}
           onChange={value => update("targetCurrentA", value)} />
       </Parameter>
-      {children}
       <TimeParameter name="老化时长" disabled={disabled} ms={schedule.durationMs} unit={schedule.durationUnit}
         onTime={durationMs => update("agingSchedule", { ...schedule, durationMs })}
         onUnit={durationUnit => update("agingSchedule", { ...schedule, durationUnit })} />
@@ -105,33 +103,4 @@ export function StationFields({ name, config, plan: { schedule }, update, disabl
         onUnit={intervalUnit => update("agingSchedule", { ...schedule, intervalUnit })} />
     </div>
   </>
-}
-
-export function StationEntry({ voltage, warning, devices, children, ...fields }: StationFieldProps & {
-  voltage: ReturnType<typeof agingVoltage>; warning: ReactNode; devices: ReactNode; children: ReactNode
-}) {
-  const { plan: { schedule, count }, update, disabled } = fields
-  return <div className="aging-entry">
-    {devices}
-    <div className="aging-fields">
-      <StationFields {...fields}>
-        <Parameter name="输出电压" unit={voltage ? "V" : undefined}>
-          {voltage ? <VoltageInput voltage={voltage} update={update} disabled={disabled} />
-            : <Input aria-label="输出电压 (V)" value="不适用" title="CH341 不支持设置电压" disabled readOnly />}
-        </Parameter>
-      </StationFields>
-      <div className="aging-schedule">
-        {warning || <>
-          <div className="aging-plan" title="实际电流达标后计时，按记录间隔记录功率，到期记录末次功率">
-            <Clock3 /><span>预计记录 <strong>{count}</strong> 个点</span>
-          </div>
-          <div className="aging-ruler" aria-hidden="true">
-            <span>0 {agingUnits[schedule.durationUnit].label}</span>
-            <span>{agingInputTime(schedule.durationMs, schedule.durationUnit)} {agingUnits[schedule.durationUnit].label}</span>
-          </div>
-        </>}
-      </div>
-      <footer className="aging-start">{children}</footer>
-    </div>
-  </div>
 }

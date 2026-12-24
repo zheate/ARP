@@ -72,7 +72,6 @@ class PowerMeterSettings:
     driver_kind: str = "caihuang"
     serial_number: str = ""
     absolute_floor_w: float = 0.0
-    noise_jump_w: float = 0.0
     relative_zero_offset_w: float = 0.0
 
 
@@ -111,7 +110,7 @@ class PowerMeterReading:
     raw_power_w: float = math.nan
     relative_zero_offset_w: float = 0.0
     meter_time_s: float | None = None
-    ophir_plateau_epoch: int | None = None
+    plateau_epoch: int | None = None
     transaction_started_perf_ns: int | None = None
 
 

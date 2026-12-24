@@ -53,12 +53,13 @@ async (page) => {
             columns: panels.filter(r => r.y === panels[0].y).length,
             equal: panels.every(r => Math.abs(r.width - panels[0].width) < 1 && Math.abs(r.height - panels[0].height) < 1),
             fits: panels.every(r => r.right <= innerWidth && r.bottom <= innerHeight),
-            beside: plot.left >= metrics.right && plot.top < metrics.bottom,
+            below: plot.top >= metrics.bottom && plot.width >= metrics.width - 1 && plot.height > 50,
+            aligned: nodes.every(n => Math.abs(rect(n.querySelector("h2")).top - rect(n).top - (rect(first.querySelector("h2")).top - panels[0].top)) < 1),
             points: first.querySelector(".aging-plot canvas[role=img]").recordedMarkers,
           }
         })
         check(layout.columns === (count === 4 ? 2 : count) && layout.equal && layout.fits, "Station grid does not fit")
-        check(layout.beside === (count === 4), "Unexpected trend placement")
+        check(layout.below && layout.aligned, "Unexpected chart or heading alignment")
         // The running demo has 18,720 s of a 300 s schedule.
         check(layout.points === 62, "Layout change lost scheduled readings")
         results.push({ count, width, ...layout })
@@ -69,7 +70,7 @@ async (page) => {
     await page.keyboard.press("Escape")
     check(!await dialog.isVisible() && await cards.count() === 4, "Escape applied a pending change")
 
-    // The idle lane's settings and card must edit the same draft, even for sub-minute intervals.
+    // All edits stay in settings. Closing keeps the draft but must not arm the station.
     const idle = page.getByRole("article", { name: "工位 04" })
     const settings = page.getByRole("dialog", { name: "工位 04 · 设备设置" })
     const edit = () => idle.getByRole("button", { name: "设备设置", exact: true }).click()
@@ -78,6 +79,19 @@ async (page) => {
       ["老化时长 (h)", "1.5"], ["记录间隔 (min)", "0.5"],
     ]
     await edit()
+    for (const [device, retained] of [["电源", "通信设置"], ["功率计", "相对调零"]]) {
+      await settings.getByRole("button", { name: device + "设置", exact: true }).click()
+      const nested = page.getByRole("dialog", { name: "工位 04 · " + device + "设置" })
+      await nested.getByText(retained, { exact: true }).waitFor()
+      check(!await nested.getByText(/连接电源|断开电源|设置电压|启动功率计|开始采集|停止采集|实时功率|最后读数/).count(),
+        device + " settings repeated station controls")
+      check(!await nested.getByRole("complementary", { name: "功率监测" }).count(), "Duplicate power monitor")
+      await page.keyboard.press("Escape")
+      await settings.waitFor()
+    }
+    for (const label of ["安全断开电源", "设置电压", "停止功率采集", "实时功率"]) {
+      check(await settings.getByText(label, { exact: true }).isVisible(), "Missing station control " + label)
+    }
     for (const [label, text] of draft) {
       const input = settings.getByLabel(label, { exact: true })
       check(await input.isEditable(), label + " is read-only in station settings")
@@ -86,20 +100,26 @@ async (page) => {
       await input.pressSequentially(text)
     }
     await settings.getByRole("button", { name: "关闭", exact: true }).click()
-    for (const [label, text] of draft) {
-      check(await idle.getByLabel(label, { exact: true }).inputValue() === text, label + " lost its edit")
-    }
-    check(await idle.locator(".aging-plan strong").textContent() === "180", "Record count did not track edits")
-    await idle.getByLabel("老化时长 (h)", { exact: true }).fill("2")
+    check(await idle.locator("input").count() === 0, "Duplicate controls on the station")
+    check(await idle.getByText(/设置尚未保存/).isVisible(), "Draft should be identified")
+    check(await idle.getByText("开始老化").count() === 0, "Unsaved edits must not enable start")
     await edit()
-    check(await settings.getByLabel("老化时长 (h)", { exact: true }).inputValue() === "2", "Card edit missing in dialog")
+    for (const [label, text] of draft) {
+      check(await settings.getByLabel(label, { exact: true }).inputValue() === text, label + " lost its edit")
+    }
+    await settings.getByLabel("老化时长 (h)", { exact: true }).fill("2")
     const pickUnit = async (scope, field, unit) => {
       const trigger = scope.getByRole("combobox", { name: field + "单位", exact: true })
+      await settings.evaluate(async node => {
+        await document.fonts.ready
+        await Promise.allSettled(node.getAnimations().map(animation => animation.finished))
+      })
       const before = await trigger.boundingBox()
       await trigger.click()
       await scope.getByRole("option", { name: unit, exact: true }).click()
       check(await trigger.innerText() === unit, "Unit was not selected")
-      check(JSON.stringify(before) === JSON.stringify(await trigger.boundingBox()), "Unit selection moved the control")
+      const after = await trigger.boundingBox()
+      check(JSON.stringify(before) === JSON.stringify(after), "Unit selection moved the control " + JSON.stringify({before,after}))
     }
     await pickUnit(settings, "老化时长", "分钟")
     check(await settings.getByLabel("老化时长 (min)", { exact: true }).inputValue() === "120", "Duration conversion failed")
@@ -108,17 +128,15 @@ async (page) => {
     await page.keyboard.press("Escape")
     check(await settings.isVisible() && !await settings.getByRole("listbox").count(), "Escape closed the settings dialog")
     await page.keyboard.press("Escape")
-    check(await idle.locator(".aging-plan strong").textContent() === "240", "Unit change altered the schedule")
-    await pickUnit(idle, "记录间隔", "分钟")
-    check(await idle.getByLabel("记录间隔 (min)", { exact: true }).inputValue() === "0.5", "Interval drifted")
-    check(await idle.getByLabel("老化时长 (min)", { exact: true }).inputValue() === "120", "Units were coupled")
-    await pickUnit(idle, "老化时长", "天")
-    await idle.getByLabel("老化时长 (d)", { exact: true }).fill("1.5")
-    check(await idle.locator(".aging-plan strong").textContent() === "4320", "Duration was not interpreted in days")
-    await idle.getByRole("button", { name: "启动检查", exact: true }).click()
-    const summary = page.getByRole("dialog").locator(".aging-summary")
-    check(await summary.getByText("1.5 天", { exact: true }).isVisible(), "Start check has stale duration units")
-    check(await summary.getByText("0.5 分钟", { exact: true }).isVisible(), "Start check has stale interval units")
+    await edit()
+    await pickUnit(settings, "记录间隔", "分钟")
+    check(await settings.getByLabel("记录间隔 (min)", { exact: true }).inputValue() === "0.5", "Interval drifted")
+    check(await settings.getByLabel("老化时长 (min)", { exact: true }).inputValue() === "120", "Units were coupled")
+    await page.keyboard.press("Escape")
+    const running = cards.first()
+    check(await running.getByText(/已记录 62 \/ 96 点/).isVisible(), "Missing station record count")
+    await running.getByRole("button", { name: "查看详情" }).click()
+    check(await page.getByRole("dialog").getByText("记录进度").isVisible(), "Missing progress in details")
     await page.keyboard.press("Escape")
     return results
   } finally {

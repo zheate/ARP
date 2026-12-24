@@ -59,7 +59,6 @@ class DeviceDiscoveryService:
             station.configuration["powerMeterDriverKind"] = option.driver_kind
             station.configuration["powerMeterSerialNumber"] = serial_number
             service.apply_current()
-            station.power_stability.configure()
 
     def _rebind_remembered_power_meters(self, options: Sequence[PowerMeterOption]) -> None:
         backend = self._backend
@@ -522,7 +521,6 @@ class DeviceDiscoveryService:
                     aliases.scans["powerMeter"] = previous_rows
                     backend.runtime.configuration = old_config
                     backend.device_profiles = old_profiles
-                    backend.runtime.power_stability.configure()
                     on_failed(str(exc))
                     return
             with backend._lock:

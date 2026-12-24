@@ -588,9 +588,6 @@ def _write_xlsx_measurement_attempts(
         "FWHM(nm)",
         "PIB",
         "SMSR(dB)",
-        "功率峰峰值(W)",
-        "稳定度2σ/μ(%)",
-        "稳定度限值(%)",
         "判稳窗口(s)",
         "积分时间(us)",
         "光谱文件",
@@ -599,7 +596,7 @@ def _write_xlsx_measurement_attempts(
     sheet.set_column(0, len(headers) - 1, 16)
     sheet.set_column(3, 3, 28)
     sheet.set_column(5, 5, 42)
-    sheet.set_column(19, 19, 42)
+    sheet.set_column(len(headers)-1, len(headers)-1, 42)
     sheet.write_row(0, 0, headers, formats["result_header"])
     for row, attempt in enumerate(attempts, start=1):
         validity = getattr(attempt, "validity", "")
@@ -619,9 +616,6 @@ def _write_xlsx_measurement_attempts(
             _finite_or_none(getattr(attempt, "fwhm_nm", math.nan)),
             _finite_or_none(getattr(attempt, "pib", math.nan)),
             _finite_or_none(getattr(attempt, "smsr_db", math.nan)),
-            _finite_or_none(getattr(attempt, "stable_span_w", math.nan)),
-            _finite_or_none(getattr(attempt, "stability_percent", math.nan)),
-            _finite_or_none(getattr(attempt, "stability_limit_percent", math.nan)),
             _finite_or_none(getattr(attempt, "stable_window_s", math.nan)),
             None if integration_time_us is None else int(integration_time_us),
             getattr(attempt, "spectrum_path", ""),

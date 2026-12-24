@@ -1,19 +1,20 @@
 // Isolated production dialogs: never sends real device commands.
 async (page) => {
   const report = [];
-  const base = 'http://127.0.0.1:1420/scripts/fixtures/power-background.html';
+  const base = new URL('/scripts/fixtures/power-background.html', page.url()).href;
   const same = (a, b) => a && b && ['x','y','width','height'].every(k => Math.abs(a[k] - b[k]) < 0.5);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   for (const width of [1440, 1180, 760]) {
     const height = width === 760 ? 600 : width === 1180 ? 720 : 900;
     await page.setViewportSize({width, height});
     await page.goto(base);
+    await page.getByTestId('cards').waitFor();
     await page.evaluate(() => document.fonts.ready);
     const cards = await page.getByTestId('cards').boundingBox();
     for (const name of ['电源设置', '功率计设置', '光谱仪设置']) {
       await page.getByRole('button', {name, exact: true}).click();
       const dialog = page.getByRole('dialog');
-      if (!same(cards, await page.getByTestId('cards').boundingBox())) throw Error('Cards moved on open');
+      if (!same(cards, await page.getByTestId('cards').boundingBox())) throw Error(JSON.stringify({name,width,cards,after: await page.getByTestId('cards').boundingBox()}));
       const bounds = await dialog.boundingBox();
       const body = dialog.locator('.device-settings-dialog__body');
       if (width >= 1180 && (bounds.width > width * 0.8 || bounds.height > height * 0.85)) {
@@ -114,15 +115,8 @@ async (page) => {
         await manage.click();
         if (!await menuAction('查看历史').isEnabled() || await menuAction('删除方案').count()) throw Error('Wrong profile lock during acquisition');
         await page.keyboard.press('Escape');
-        if (await button('学习跳动量 (20 s)').isVisible()) throw Error('Noise controls should start collapsed');
-        await button('噪声学习').click();
-        if (!await button('学习跳动量 (20 s)').isDisabled()) throw Error('Learning enabled before confirmation');
-        await dialog.getByLabel('已确认 0 A、无激光输出', {exact:true}).check();
-        await dialog.getByRole('button', {name:'学习跳动量 (20 s)',exact:true}).click();
-        await dialog.getByRole('button', {name:'取消学习',exact:true}).waitFor();
-        await dialog.getByRole('button', {name:'取消学习',exact:true}).click();
-        await dialog.getByRole('region', {name:'功率计跳动噪声'}).scrollIntoViewIfNeeded();
-        await page.screenshot({path:`output/playwright/noise-sn-20s-20261023/dialog-${width}.png`});
+        if (/噪声学习|学习噪声|学习跳动量|已确认 0 A/.test(await dialog.innerText())) throw Error('Retired controls visible');
+        await page.screenshot({path:`output/playwright/online-plateau/dialog-${width}.png`});
       }
       const box = await dialog.boundingBox();
       if (!box || box.x < 0 || box.x + box.width > width + 0.5) throw Error('Clipped dialog');
@@ -132,14 +126,6 @@ async (page) => {
       if (!same(cards, await page.getByTestId('cards').boundingBox())) throw Error('Cards moved after close');
       report.push({width,name,selectors:count,aligned:true});
     }
-    await page.goto(base + '?learned=1');
-    await page.getByRole('button',{name:'功率计设置',exact:true}).click();
-    const saved = page.getByRole('dialog');
-    await saved.getByRole('button',{name:'噪声学习',exact:true}).click();
-    await saved.getByRole('button',{name:'重新学习 (20 s)',exact:true}).waitFor();
-    if (!(await saved.getByRole('region',{name:'功率计跳动噪声'}).innerText()).includes('已记住跳动量')) throw Error('Saved SN jump missing');
-    await saved.getByRole('region',{name:'功率计跳动噪声'}).scrollIntoViewIfNeeded();
-    await page.screenshot({path:`output/playwright/noise-sn-20s-20261023/saved-${width}.png`});
   }
   return report;
 }

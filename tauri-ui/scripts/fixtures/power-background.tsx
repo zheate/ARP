@@ -10,7 +10,6 @@ import type { RunCommand } from "../../src/lib/command-contract"
 import "../../src/index.css"
 import "../../src/workbench-appearance.css"
 
-const learned = new URLSearchParams(window.location.search).has("learned")
 const supplyPreview = new URLSearchParams(window.location.search)
 const laserpoint = supplyPreview.has("laserpoint")
 const initialConfig: AppConfiguration = {
@@ -37,14 +36,7 @@ function Fixture() {
     configuration: initialConfig,
     devices: { ...DEMO_SNAPSHOT.devices,
       powerSupply: { ...DEMO_SNAPSHOT.devices.powerSupply, connected: supplyPreview.has("connected"), outputEnabled: supplyPreview.has("output") },
-      powerMeter: { ...previewMeter, running: false, powerBackground: {
-        mode: "shadow", algorithm: "background-dual-window-v1", state: learned ? "SN DEMO-PROBE：已记住反复跳动量" : "尚未学习跳动量", job: null,
-        parametersConfirmed: learned, responseParametersConfirmed: learned,
-        model: learned ? { model_id: "example-background", quantization_w: 0.001, quantization_source: "observed-grid-v1",
-          center_w: 0.0005, noise_sigma_w: 0.0005, shift_guard_w: 0.001, slope_guard_w_s: 0.00005, created_at: "2026-10-23" } : null,
-        decision: { stable: false, reason: "参数待确认（仅诊断）",
-          metrics: null, tolerance_w: null, noise_limit_w: null, guarded_shift_w: null, guarded_drift_w: null },
-      } },
+      powerMeter: { ...previewMeter, running: false },
       spectrometer: { ...DEMO_SNAPSHOT.devices.spectrometer, running: false },
     }, automaticTest: { ...DEMO_SNAPSHOT.automaticTest, state: "idle" },
   })
@@ -73,16 +65,6 @@ function Fixture() {
       } } }))
     } else if (method === "powerMeter.start" || method === "powerMeter.stop") {
       setSnapshot(s => ({ ...s, devices: { ...s.devices, powerMeter: { ...s.devices.powerMeter, running: method === "powerMeter.start",
-        powerBackground: { ...s.devices.powerMeter.powerBackground!, detectedSettings: {
-          fullScaleW: method === "powerMeter.start" ? 3000 : null,
-          filter: "unavailable", softwareGain: config.softwareGain, intervalMs: config.powerMeterIntervalMs,
-        } },
-      } } }))
-    } else if (method.startsWith("powerMeter.background.")) {
-      setSnapshot(s => ({ ...s, devices: { ...s.devices, powerMeter: { ...s.devices.powerMeter,
-        powerBackground: { ...s.devices.powerMeter.powerBackground!,
-          state: method.endsWith("cancel") ? "学习已取消" : "学习跳动量 0.0 / 20 秒",
-          job: method.endsWith("cancel") ? null : "learn" },
       } } }))
     }
   }
@@ -97,9 +79,7 @@ function Fixture() {
     {kind && <DeviceSettingsDialog kind={kind} open onClose={() => setKind(null)} onSave={async patch => {
       const saved = { ...config, ...patch }
       setConfig(saved)
-      setSnapshot(s => ({ ...s, configuration: saved, devices: { ...s.devices, powerMeter: { ...s.devices.powerMeter,
-        powerBackground: { ...s.devices.powerMeter.powerBackground!, responseParametersConfirmed: true },
-      } } }))
+      setSnapshot(s => ({ ...s, configuration: saved }))
     }} snapshot={snapshot} config={config}
       update={(key, value) => setConfig(c => ({ ...c, [key]: value }))} active pending={false} run={run} />}
   </main>

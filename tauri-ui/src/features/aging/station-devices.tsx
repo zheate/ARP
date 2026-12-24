@@ -1,5 +1,5 @@
 import type { ReactNode } from "react"
-import { CircleCheck, FolderOpen, Gauge, Play, Plug, Power, SlidersHorizontal, Square, Unplug, Zap } from "lucide-react"
+import { CircleCheck, Gauge, Play, Plug, Power, SlidersHorizontal, Square, Unplug } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import type { UpdateConfig } from "@/features/configuration/model"
@@ -9,7 +9,7 @@ import type { RunCommand } from "@/lib/command-contract"
 import { agingVoltage, type AgingSnapshot } from "@/lib/aging-lanes"
 import { identityFor } from "@/lib/device-identity"
 import { powerMeterProfileForResource, powerMeterResourceValue } from "@/lib/power-meter-resource"
-import { AZ_MAX_CURRENT_A, AZ_MAX_VOLTAGE_V, COTEK_MAX_CURRENT_A, COTEK_MAX_VOLTAGE_V, serialPowerSupply } from "@/lib/power-supply"
+import { serialPowerSupply } from "@/lib/power-supply"
 import { InstrumentArt } from "@/features/devices/instrument-art"
 
 type DeviceProps = {
@@ -20,6 +20,7 @@ type DeviceProps = {
   needsStop: boolean
   update: UpdateConfig
   run: RunCommand
+  pendingAction: string
   configure?: () => void
 }
 
@@ -34,41 +35,27 @@ export function VoltageInput({ voltage, update, disabled }: {
     onChange={e => update(voltage.voltageKey, e.currentTarget.valueAsNumber)} />
 }
 
-function DeviceSection({ device, label, status, online, alert, info, configure, powerSetup, actions, children }: {
-  powerSetup?: boolean
+function DeviceSection({ device, label, status, online, alert, info, configure, actions, children }: {
   device: "supply" | "meter"; label: string; status: string; online: boolean; alert: boolean
-  info: { model: string; identity: string; description: string; rating?: string }
+  info: { model: string; identity: string; description: string }
   configure?: () => void; actions: ReactNode; children?: ReactNode
 }) {
   const title = <div className="aging-device-title">
-    {device === "meter" ? <Gauge /> : powerSetup ? <Zap /> : <Power />}<h3>{label}</h3>
+    {device === "meter" ? <Gauge /> : <Power />}<h3>{label}</h3>
     <span className="aging-device-status" data-alert={alert}>
       <StatusDot state={alert ? "error" : online ? "connected" : "idle"} />{status}
     </span>
-    {configure && <Button className="instrument-settings" variant="ghost" onClick={configure}>
-      <SlidersHorizontal />{label}设置
-    </Button>}
   </div>
-  if (powerSetup) {
-    return <section className="station-power-control" aria-label={label}>
-      {title}
-      <div className="station-power-overview">
-        <div className="station-power-model">
-          <strong>{info.model}</strong>
-          <p>{info.rating || info.identity}</p>
-        </div>
-        <InstrumentArt kind="supply" />
-        {actions}
-      </div>
-      {children}
-    </section>
-  }
   if (configure) {
     return <section className="station-instrument" aria-label={label}>
       {title}
       <div className="instrument-identity">
         <div><strong>{info.model}</strong><p>{info.identity}</p></div>
-        <InstrumentArt kind={device} />
+        <button type="button" className="instrument-settings" onClick={configure}
+          aria-label={label + "设置"} title={label + "设置"} aria-haspopup="dialog">
+          <InstrumentArt kind={device} />
+          <SlidersHorizontal aria-hidden="true" />
+        </button>
       </div>
       {children}
       {actions}
@@ -99,14 +86,12 @@ function supplyInfo(config: AppConfiguration, snap: AgingSnapshot) {
   const model = [row?.name, supply?.model ?? "CH341 I²C"].filter(Boolean).join(" · ")
   const identity = [port || "未选择端口", address != null && port && "地址 " + address,
     row?.serial && "SN " + row.serial].filter(Boolean).join(" · ")
-  const rating = kind === "az" ? "额定 " + AZ_MAX_VOLTAGE_V + " V / " + AZ_MAX_CURRENT_A + " A"
-    : kind === "cotek" ? "额定 " + COTEK_MAX_VOLTAGE_V + " V / " + COTEK_MAX_CURRENT_A + " A" : undefined
   const description = [model, identity].join(" · ")
-  return { supply, resource, row, model, identity, description, rating }
+  return { supply, resource, row, model, identity, description }
 }
 
-export function StationPower({ config, snap, disabled, unavailable, needsStop, update, run, configure, powerSetup = false, check = false }: DeviceProps & {
-  powerSetup?: boolean; check?: boolean
+export function StationPower({ config, snap, disabled, unavailable, needsStop, update, run, pendingAction, configure, check = false }: DeviceProps & {
+  check?: boolean
 }) {
   const { powerSupply: psu } = snap.devices
   const info = supplyInfo(config, snap)
@@ -119,25 +104,27 @@ export function StationPower({ config, snap, disabled, unavailable, needsStop, u
   const hint = !voltage ? "" : unknown ? "请核查电源状态" : voltage.error
     || (!psu.connected ? "连接电源后可下发电压" : voltage.applied ? "已下发 " + voltage.sent + " V"
       : voltage.locked ? "请先关闭输出" : voltage.sent != null ? "上次下发 " + voltage.sent + " V，请重新设置" : "等待下发电压")
+  const progress = pendingAction === "powerSupply.connect" ? "连接中…"
+    : pendingAction === "powerSupply.disconnect" ? "断开中…" : ""
   const ConnectionIcon = psu.connected ? Unplug : Plug
-  const showControls = powerSetup || !!configure
-  return <DeviceSection device="supply" powerSetup={powerSetup} label={powerSetup ? "电源控制" : "电源"} status={status} info={info}
+  return <DeviceSection device="supply" label="电源" status={status} info={info}
     online={!!psu.connected} alert={unknown} configure={configure} actions={(!check || !psu.connected) &&
-      <Button variant="outline" disabled={disabled || (!psu.connected && (!resource || row?.conflict))}
+      <Button variant="outline" aria-busy={!!progress} data-action={psu.connected ? "stop" : "start"}
+        disabled={disabled || (!psu.connected && (!resource || row?.conflict))}
         onClick={() => psu.connected ? void run("powerSupply.disconnect") : void run("powerSupply.connect", {}, true)}>
-        {showControls && <ConnectionIcon />}{psu.connected ? "安全断开电源" : "连接电源"}
+        {configure && <ConnectionIcon />}{progress || (psu.connected ? "安全断开电源" : "连接电源")}
       </Button>}>
     {voltage ? <div className="aging-voltage-row">
-      <label><span>输出电压{!showControls && " (V)"}</span>
+      <label><span>输出电压{!configure && " (V)"}</span>
         <VoltageInput voltage={voltage} update={update} disabled={disabled || needsStop} />
-        {showControls && <span className="instrument-unit">V</span>}
+        {configure && <span className="instrument-unit">V</span>}
       </label>
       <Button variant="outline" disabled={disabled || needsStop || !voltage.canSend}
         onClick={() => void run("powerSupply.setVoltage", { voltageV: voltage.value }, true)}>设置电压</Button>
       <span role="status" className="aging-voltage-hint" data-error={!!voltage.error}>
-        {showControls && voltage.applied && !unknown && <CircleCheck />}{hint}
+        {configure && voltage.applied && !unknown && <CircleCheck />}{hint}
       </span>
-    </div> : showControls && <div className="instrument-readout">
+    </div> : configure && <div className="instrument-readout">
       <span>输出电压</span><span className="instrument-unavailable">CH341 不支持设置电压</span>
     </div>}
   </DeviceSection>
@@ -161,33 +148,7 @@ function meterInfo(config: AppConfiguration, snap: AgingSnapshot) {
   return { resource, row, model, identity, description }
 }
 
-export function StationResources({ config, snap, powerStatus, meterStatus }: Pick<DeviceProps, "config" | "snap"> & {
-  powerStatus: ReactNode; meterStatus: ReactNode
-}) {
-  const supply = supplyInfo(config, snap)
-  const meter = meterInfo(config, snap)
-  return <dl className="aging-resources">
-    <div>
-      <dt><Power />电源</dt>
-      <dd className="aging-resource-status">{powerStatus}</dd>
-      <dd title={supply.description}>
-        <strong>{supply.model}</strong><span>{supply.identity}</span>
-        <InstrumentArt kind="supply" />
-      </dd>
-    </div>
-    <div>
-      <dt><Gauge />功率计</dt>
-      <dd className="aging-resource-status">{meterStatus}</dd>
-      <dd title={meter.description}>
-        <strong>{meter.model}</strong>{meter.resource && <span>{meter.identity}</span>}
-        <InstrumentArt kind="meter" />
-      </dd>
-    </div>
-    <div><dt><FolderOpen />记录目录</dt><dd title={config.outputDir}>{config.outputDir || "未选择目录"}</dd></div>
-  </dl>
-}
-
-export function StationMeter({ config, snap, disabled, unavailable, needsStop, run, configure }: DeviceProps) {
+export function StationMeter({ config, snap, disabled, unavailable, needsStop, run, pendingAction, configure }: DeviceProps) {
   const meter = snap.devices.powerMeter
   const info = meterInfo(config, snap)
   const { resource, row } = info
@@ -196,12 +157,15 @@ export function StationMeter({ config, snap, disabled, unavailable, needsStop, r
   const status = unavailable ? "状态未知" : meter.detecting ? "识别中" : alert ? "读数异常" : live
     ? configure ? "采集中" : "采集中 · " + formatNumber(meter.powerW, " W", 3)
     : meter.running ? "等待读数" : "未采集"
+  const progress = pendingAction === "powerMeter.start" ? "启动中…"
+    : pendingAction === "powerMeter.stop" ? "停止中…" : ""
+  const MeterIcon = meter.running ? Square : Play
   return <DeviceSection device="meter" label="功率计" status={status} info={info}
-    online={!!live} alert={alert} configure={configure} actions={!meter.running
-      ? <Button variant="outline" disabled={disabled || !resource || row?.conflict}
-        onClick={() => void run("powerMeter.start", {}, true)}>{configure && <Play />}启动功率计</Button>
-      : configure && <Button variant="outline" disabled={disabled || needsStop} onClick={() => void run("powerMeter.stop")}>
-        <Square />停止功率采集
+    online={!!live} alert={alert} configure={configure} actions={(!meter.running || configure) &&
+      <Button variant="outline" aria-busy={!!progress} data-action={meter.running ? "stop" : "start"}
+        disabled={disabled || (meter.running ? needsStop : !resource || row?.conflict)}
+        onClick={() => meter.running ? void run("powerMeter.stop") : void run("powerMeter.start", {}, true)}>
+        {configure && <MeterIcon />}{progress || (meter.running ? "停止功率采集" : "启动功率计")}
       </Button>}>
     {configure && <div className="instrument-readout">
       <span>实时功率</span>

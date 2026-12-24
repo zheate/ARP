@@ -57,7 +57,6 @@ export const emptyConfig: AppConfiguration = {
   fwhmMaximumNm: 0.6,
   pibMinimumPercent: 95,
   stableWindowS: 3,
-  stabilityLimitPercent: 0.2,
   initialCurrentA: 1,
   targetCurrentA: 20,
   currentStepA: 3,

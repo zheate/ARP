@@ -1,48 +1,61 @@
-/* An idle card owns one form. Only the resource summary changes with the space available. */
 .aging-entry {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
   flex: 1;
   min-height: 0;
-  font-size: clamp(.875rem, 3.5cqw, 1.0625rem);
-}
-.aging-entry > .aging-connections, .aging-resources {
-  display: grid;
-  gap: clamp(.5rem, 1.75cqh, 1rem);
-  padding-block: clamp(.625rem, 2.4cqh, 1.625rem);
-  border-bottom: 1px solid var(--app-border);
-}
-.aging-entry .aging-device .aging-indicator { margin-left: auto; }
-.aging-resources > div {
-  min-width: 0;
-  display: grid;
-  align-items: center;
-  grid-template-columns: 6em minmax(0, 1fr) auto;
-  column-gap: .875em;
-}
-.aging-resources dt { display: flex; align-items: center; gap: .5em; }
-.aging-resources dd { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; user-select: text; }
-.aging-resources .aging-resource-status { grid-column: 3; grid-row: 1; }
-.aging-resources div:last-child dd { grid-column: 2 / -1; }
-.aging-resources strong { font-weight: 500; }
-.aging-resources dd > span:not(.aging-indicator)::before { content: " · "; }
-.aging-resources .instrument-art { display: none; }
-
-.aging-fields, .aging-parameters, .aging-fields label, .aging-time-field { display: grid; min-width: 0; }
-.aging-fields {
-  min-height: 0;
-  grid-template-rows: auto auto minmax(0, 1fr) auto;
-  gap: clamp(.75rem, 3cqh, 2rem);
-  padding-block: clamp(1rem, 3cqh, 2rem);
-}
-.aging-fields :is(label, .aging-time-field) {
-  gap: clamp(.25rem, 1.5cqh, .5rem);
+  overflow: auto;
+  padding-block: .75rem;
+  gap: clamp(.75rem, 3cqh, 1.5rem);
+  text-align: center;
   color: var(--app-text-secondary);
-  font-size: clamp(.8125rem, 4.4cqw, 1.0625rem);
-  line-height: 1.35;
+  font-size: clamp(.875rem, 3cqw, 1.0625rem);
 }
-.aging-parameters { grid-template-columns: repeat(2, minmax(0,1fr)); gap: clamp(.5rem, 2cqw, 1rem); }
+.aging-entry > * { flex: none; max-width: 100%; }
+.aging-product-name, .aging-entry-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .75rem;
+}
+.aging-product-name { font-size: 1.3em; color: var(--app-text); font-weight: 600; }
+.aging-product-name svg { flex: none; width: 1em; height: 1em; }
+.aging-plan { line-height: 1.8; overflow-wrap: anywhere; }
+.aging-entry:has(> p) { gap: 16px; }
+.aging-entry > p { font-size: 15px; }
+.aging-entry-actions {
+  --entry-width: 144px;
+  --entry-height: 40px;
+  flex-wrap: wrap;
+  color: var(--app-text);
+}
+.aging-grid:is([data-count="3"], [data-count="4"]) .aging-entry-actions {
+  --entry-width: 128px;
+  --entry-height: 36px;
+}
+.aging-entry-actions button { min-width: 7rem; height: var(--entry-height); font-size: 15px; }
+.aging-entry-actions .aging-open-settings {
+  width: var(--entry-width);
+  min-width: 0;
+  max-width: 100%;
+  gap: 8px;
+  color: color-mix(in srgb, var(--app-accent) 65%, var(--app-text));
+  background: color-mix(in srgb, var(--app-accent) 9%, var(--app-surface));
+  border-color: color-mix(in srgb, var(--app-accent) 45%, var(--app-surface));
+}
+.aging-entry-actions .aging-open-settings:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--app-accent) 16%, var(--app-surface));
+  border-color: var(--app-accent);
+}
+.aging-entry-actions .aging-open-settings svg { width: 18px; height: 18px; }
+@container station (width < 18rem) {
+  .aging-entry-actions { gap: .375rem; }
+  .aging-entry-actions button { min-width: 0; padding-inline: .5rem; }
+}
+
+/* Editable parameters live only in station settings. */
+.aging-parameters, .aging-time-field { display: grid; min-width: 0; }
 .aging-field {
   min-width: 0;
   height: clamp(2.25rem, 7cqh, 3.75rem);
@@ -71,18 +84,12 @@
 .aging-field input:disabled { color: var(--app-text-secondary); }
 .aging-field input[readonly] { font-size: 1em; font-weight: 400; }
 .aging-field:hover:not(:has(:disabled)) { border-color: var(--app-text-tertiary); }
-.aging-card .aging-field:focus-within {
-  border-color: var(--primary);
-  outline: 1px solid var(--primary);
-  background: var(--app-surface);
-}
 .aging-field:has([aria-invalid="true"]) { border-color: var(--app-danger); }
 .aging-time-field {
   container: time-parameter / inline-size;
   grid-template-columns: minmax(0, 1fr) auto;
 }
 .aging-parameters .aging-time-field { column-gap: 0; }
-.aging-fields .aging-time-field > label,
 .aging-summary .aging-time-field > label { grid-column: 1 / -1; white-space: nowrap; font-size: inherit; }
 .aging-time-field .aging-field { container-type: inline-size; }
 .aging-time-field input::-webkit-inner-spin-button { appearance: none; }
@@ -116,7 +123,6 @@
 }
 /* In dense cards give the full input width to the number. */
 @container time-parameter (width < 10.5rem) {
-  .aging-fields .aging-time-field > label,
   .aging-summary .aging-time-field > label { grid-column: 1; align-items: center; }
   .aging-time-field .aging-field { grid-area: 2 / 1 / 3 / -1; }
   .aging-time-field .native-select { grid-area: 1 / 2; width: 3.5em; font-size: .8125rem; }
@@ -130,7 +136,6 @@
   }
 }
 @container time-parameter (width < 6.375rem) {
-  .aging-fields .aging-time-field > label { font-size: .75rem; }
   .aging-time-field .native-select { width: 3.1em; font-size: .75rem; }
   .aging-time-field .native-select > [role="combobox"] { gap: 0; }
 }
@@ -138,139 +143,3 @@
 .aging-scan svg { width: 1.25rem; height: 1.25rem; flex: none; }
 .aging-scan input { font-size: clamp(1rem, 3.2cqw, 1.375rem); }
 .aging-scan input::placeholder { font-size: clamp(.875rem, 2.65cqw, 1.0625rem); font-weight: 400; color: var(--app-text-secondary); }
-.aging-plan { color: var(--app-text-secondary); font-size: clamp(.8125rem, 3.9cqw, 1rem); flex-wrap: wrap; gap: .25em .5em; }
-.aging-plan strong { font-size: 1.125em; font-weight: 600; color: var(--app-accent); }
-.aging-plan svg, .aging-resources dt svg { width: 1rem; height: 1rem; flex: none; }
-.aging-plan span + span { padding-left: .75rem; margin-left: .25rem; border-left: 1px solid var(--app-border-strong); line-height: 1.1; }
-
-.aging-schedule { display: flex; flex-direction: column; justify-content: space-evenly; min-height: 0; min-width: 0; }
-.aging-schedule .aging-error { max-height: 100%; min-height: 0; }
-.aging-start button { flex: 1; }
-.aging-card .aging-start button { height: clamp(2.5rem, 7cqh, 4rem); font-size: 1.125em; }
-.aging-ruler {
-  display: flex;
-  position: relative;
-  justify-content: space-between;
-  margin: 0 .375rem .25rem;
-  padding-bottom: .75rem;
-  font-size: .9em;
-  color: var(--app-text-secondary);
-  border-bottom: 1px solid var(--app-text-tertiary);
-  background: repeating-linear-gradient(to right, var(--app-text-tertiary) 0 1px, transparent 1px 10%) left bottom / 100% .375rem no-repeat;
-}
-.aging-ruler::before, .aging-ruler::after {
-  position: absolute;
-  content: "";
-  bottom: 0;
-  width: .625rem;
-  height: .625rem;
-  border-radius: 50%;
-  border: 1.5px solid var(--app-text-tertiary);
-  background: var(--app-surface);
-  transform: translate(-50%, 50%);
-}
-.aging-ruler::after { left: 100%; }
-
-/* A single workstation has space for the full device identification and artwork. */
-.aging-grid[data-count="1"] {
-  & .aging-entry:has(.aging-resources) {
-    grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr);
-    gap: 3cqw;
-    padding-block: clamp(1rem, 4cqh, 2.5rem);
-  }
-  & .aging-fields { grid-area: 1 / 1; gap: 4cqh; padding: 0; }
-  & .aging-parameters { gap: 3.5cqh 1.25rem; }
-  & .aging-field { height: clamp(2.5rem, 8cqh, 4.5rem); }
-  & .aging-resources {
-    grid-area: 1 / 2;
-    gap: 0;
-    padding: 0 0 0 3cqw;
-    border: 0;
-    border-left: 1px solid var(--app-border);
-    grid-template-rows: 2fr 2fr 1.2fr;
-  }
-  & .aging-resources > div {
-    position: relative;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-content: center;
-    gap: .625em 1.5em;
-  }
-  & .aging-resources div:not(:last-child) { padding-right: 15cqw; border-bottom: 1px solid var(--app-border); }
-  & .aging-resources dt { font-size: 1.125em; font-weight: 500; }
-  & .aging-resources .aging-resource-status { grid-column: 2; }
-  & .aging-resources dd:not(.aging-resource-status) {
-    grid-column: 1 / -1;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    overflow: auto;
-    max-height: 5.5em;
-  }
-  & .aging-resources strong { display: block; font-size: 1.25em; font-weight: 600; }
-  & .aging-resources dd > span:not(.aging-indicator) { color: var(--app-text-secondary); }
-  & .aging-resources dd > span:not(.aging-indicator)::before { content: none; }
-  & .aging-resources .instrument-art {
-    display: block;
-    position: absolute;
-    right: 0;
-    top: 50%;
-    transform: translateY(-50%);
-    width: 14cqw;
-    height: auto;
-    max-height: 24cqh;
-    color: var(--app-text-secondary);
-  }
-}
-
-/* A short slot keeps the four inputs in one row, with the action next to the schedule. */
-.aging-grid[data-count="4"] {
-  & .aging-entry > .aging-connections { grid-template-columns: repeat(2, minmax(0, 1fr)); padding-block: clamp(.375rem, 2.5cqh, 1rem); }
-  & .aging-device { min-width: 0; }
-  & .aging-entry .aging-device + .aging-device { border-left: 1px solid var(--app-border); padding-left: 3cqw; }
-  & .aging-fields {
-    grid-template: auto auto minmax(0, 1fr) / minmax(0, 1fr) auto;
-    padding-block: clamp(.5rem, 3cqh, 1.125rem);
-    gap: clamp(.5rem, 3.75cqh, 1.25rem);
-  }
-  & .aging-product, & .aging-parameters { grid-column: 1 / -1; }
-  & .aging-product { grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 1.5em; }
-  & .aging-parameters { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-  & .aging-field { height: clamp(2.125rem, 12cqh, 3.5rem); }
-  & .aging-field input:not([readonly]) { font-size: clamp(1rem, min(4.2cqw, 6.5cqh), 1.625rem); }
-  & .aging-start { align-self: end; }
-  & .aging-start button { height: clamp(2.25rem, 12cqh, 3.25rem); font-size: 1em; padding-inline: 1.5em; }
-  & .aging-schedule { justify-content: space-evenly; max-width: 60cqw; }
-  & .aging-ruler { font-size: .875em; }
-}
-@container station (width < 32rem) {
-  .aging-fields { gap: 2.5cqh; }
-  .aging-plan { font-size: .8125rem; }
-  .aging-parameters .aging-field { padding-inline: .5rem; gap: .25rem; }
-  .aging-parameters input::-webkit-inner-spin-button { appearance: none; }
-  .aging-resources > div { column-gap: .5rem; }
-  .aging-grid[data-count="4"] {
-    & .aging-fields :is(label, .aging-time-field) { font-size: .875rem; }
-    & .aging-entry .aging-device > svg { display: none; }
-    & .aging-entry .aging-connections { gap: .625rem; font-size: .8125rem; }
-    & .aging-entry .aging-device + .aging-device { padding-left: .625rem; }
-    & .aging-fields { gap: .5rem; }
-    & .aging-start button { padding-inline: .625rem; }
-  }
-}
-@container station (height < 43rem) {
-  .aging-grid[data-count="2"] .aging-fields { gap: 1.75cqh; padding-block: 1.75cqh; }
-}
-@container station (width < 22rem) {
-  .aging-card .aging-start button { font-size: .9375rem; }
-  .aging-plan span + span { padding-left: .5rem; margin: 0; }
-}
-@container station (height < 22rem) {
-  .aging-grid[data-count="4"] {
-    & .aging-ruler { padding-bottom: .5rem; }
-    & .aging-fields :is(label, .aging-time-field) { font-size: .875rem; }
-    & .aging-plan { font-size: .8125rem; }
-    & .aging-fields { gap: .5rem; padding-block: .5rem; }
-  }
-}
-@container station (height < 19rem) {
-  .aging-grid[data-count="4"] .aging-ruler { display: none; }
-}

@@ -28,9 +28,7 @@ def export_diagnostic_bundle(*, session: dict[str, Any], background: dict[str, A
     warnings = []
     learning = background.get("backgroundLearning")
     samples = learning.get("samples") if isinstance(learning, dict) else None
-    if not background.get("background"):
-        warnings.append("本轮未使用已学习的本底模型")
-    elif not isinstance(samples, list) or not samples:
+    if background.get("background") and (not isinstance(samples, list) or not samples):
         warnings.append("本轮本底原始样本缺失；已保留冻结模型，未混入其他学习结果")
     files = [("session.jsonl", journal_path)]
     if excel_path is not None and excel_path.is_file():

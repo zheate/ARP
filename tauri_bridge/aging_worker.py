@@ -21,7 +21,7 @@ ACTIONS = frozenset({
     "app.configure", "device.refresh", "device.rename",
     "powerSupply.connect", "powerSupply.disconnect", "powerSupply.setVoltage",
     "powerSupply.setOutput", "powerSupply.read", "powerMeter.start", "powerMeter.stop",
-    "powerMeter.background.learn", "powerMeter.background.cancel", "powerMeter.setRelativeZero", "powerMeter.profile.create", "powerMeter.profile.save",
+    "powerMeter.setRelativeZero", "powerMeter.profile.create", "powerMeter.profile.save",
     "powerMeter.profile.restore", "powerMeter.profile.select", "powerMeter.profile.delete",
     "automatic.start", "automatic.nextDevice", "automatic.retryExport",
 })

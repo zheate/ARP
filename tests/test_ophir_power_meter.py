@@ -90,7 +90,7 @@ class OphirPowerMeterReadTests(unittest.TestCase):
                 if update_settings:
                     # Automatic point changes or configuration saves must not
                     # replace the Ophir criterion with a generic limit.
-                    reader.update_stability_settings(5.0, 0.2, 0.2)
+                    reader.restart_confirmation()
                 values = iter([322.0, 323.0] * 6 + [323.01])
                 readings, errors = [], []
 
@@ -119,8 +119,7 @@ class OphirPowerMeterReadTests(unittest.TestCase):
                 self.assertTrue(all(not reading.stable for reading in readings[:10]))
                 self.assertFalse(readings[10].stable)
                 self.assertFalse(readings[11].stable)
-                self.assertGreater(readings[11].stability_percent, 0.2)
-                self.assertEqual(readings[11].stable_span_w, 1.0)
+                self.assertEqual(readings[11].stable_duration_s, 0.)
                 self.assertFalse(readings[12].stable)
                 self.assertLess(readings[12].stable_duration_s, 5.0)
 

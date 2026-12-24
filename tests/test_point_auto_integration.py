@@ -437,7 +437,7 @@ class PointAutoIntegrationWorkflowTests(unittest.TestCase):
             clock[0] = round(clock[0] + seconds, 6)
             station._on_power_reading(PowerMeterReading(
                 clock[0], current[0] * 2, clock[0] >= power_stable_at[0], 0, 5, current[0] * 2,
-                stability_generation=power_generation[0],
+                stability_generation=power_generation[0], transaction_started_monotonic_s=clock[0],
             ))
             completed.clear()
             permit.set()

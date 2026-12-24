@@ -111,6 +111,7 @@ class PcPlugV2:
         limit = self.full_scale / 10 if use_fine else self.full_scale
         if not math.isfinite(watts) or abs(watts) > limit:
             raise RuntimeError("LaserPoint V2 功率超出当前量程")
+        self.step_w = scale / (10 if use_fine else 1)
         self.token = f"laserpoint:{int(use_fine)}:{limit:.17g}:1"
         return watts
 

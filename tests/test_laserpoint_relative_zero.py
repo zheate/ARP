@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from combined_test.devices import PowerMeterReaderThread
-from combined_test.automation import AutomaticTestState
+from combined_test.automation import AutomaticTestState, AutomaticTestSettings
 from combined_test.models import PowerMeterSettings
 from tauri_bridge.headless_backend import HeadlessBackend
 from tauri_bridge.settings import JsonSettings
@@ -248,7 +248,7 @@ class LaserPointRelativeZeroTests(unittest.TestCase):
     def test_automatic_session_freezes_baseline(self):
         self.toggle(True)
         frozen = self.state()
-        self.station._begin_recording_session(self.station.automatic.settings)
+        self.station._begin_recording_session(AutomaticTestSettings())
         self.assertEqual(self.station.record_store.current_session.settings["powerMeterRelativeZero"], frozen)
         self.toggle(False)
         self.assertEqual(self.station.record_store.current_session.settings["powerMeterRelativeZero"], frozen)

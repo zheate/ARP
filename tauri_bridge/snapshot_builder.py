@@ -14,7 +14,7 @@ from combined_test.devices import AUTO_INTEGRATION_LOW_FRACTION, AUTO_INTEGRATIO
 from combined_test.runtime_logging import runtime_log_path
 from combined_test.spectrum import SPECTRUM_CENTER_LOCK_HALF_RANGE_NM
 
-from .station_automatic import automatic_power_stability_span_limit_w, automatic_power_stability_window_s, automatic_voltage_read_delay_s
+from .station_automatic import automatic_power_stability_window_s, automatic_voltage_read_delay_s
 from .station_support import (
     BUILTIN_TEST_SCRIPTS,
     SERIAL_SUPPLY_KINDS,
@@ -172,19 +172,6 @@ class SnapshotBuilder:
                 if stability_reading and stability_reading.stable else 0.0
             ),
             "holdRequiredS": hold_required_s,
-            "spanW": finite(stability_reading.stable_span_w) if stability_reading else None,
-            "spanLimitW": automatic_power_stability_span_limit_w(
-                active_st.automatic.current_a,
-                str(active_st.configuration.get("powerMeterDriverKind", "")),
-            ),
-            "percent": finite(stability_reading.stability_percent) if stability_reading else None,
-            "limitPercent": float(active_st.configuration["stabilityLimitPercent"]),
-            "absoluteFloorW": 0.0,
-            "effectiveLimitW": finite(stability_reading.stability_limit_w) if stability_reading else None,
-            "twoSigmaW": finite(stability_reading.stability_two_sigma_w) if stability_reading else None,
-            "driftW": finite(stability_reading.stability_drift_w) if stability_reading else None,
-            "driftLimitW": finite(stability_reading.stability_drift_limit_w) if stability_reading else None,
-            "driftExceeded": bool(stability_reading and stability_reading.stability_drift_exceeded),
             "quality": stability_quality,
             "hasReading": stability_reading is not None,
             "wavelengthRequired": bool(active_st.automatic.settings and active_st.automatic.settings.use_spectrometer),
@@ -404,17 +391,11 @@ class SnapshotBuilder:
                     "powerW": power_value,
                     "stable": bool(active_st.latest_power and active_st.latest_power.stable),
                     "stableElapsedS": active_st.power_stable_elapsed_s if power_freshness["quality"] == "live" else None,
-                    "stabilityPercent": finite(
-                        getattr(active_st.latest_power, "stability_percent", None)
-                        if active_st.latest_power
-                        else None
-                    ),
-                    "stabilityLimitPercent": float(
-                        active_st.configuration["stabilityLimitPercent"]
-                    ),
+                    "confirmationS": (math.floor(active_st.latest_power.stable_duration_s*10+1e-9)/10
+                                      if active_st.latest_power and power_freshness["quality"] == "live" else 0.),
+                    "confirmationRequiredS": stability_window_s,
                     **power_freshness,
                     "resources": [item.label() for item in power_meter_options],
-                    "powerBackground": active_st.power_stability.snapshot(),
                     "relativeZero": active_st.power_meter_zero.snapshot(),
                     "rawPowerW": finite(getattr(active_st.latest_power, "raw_power_w", None)) if active_st.latest_power else None,
                     "coefficientLibrary": backend.power_meter_profiles.library(),

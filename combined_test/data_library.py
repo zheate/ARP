@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .data_browser import _empty_summary, _timestamp, _number, inspect_data_record, list_data_records
+from .data_browser import filter_power_metadata, _empty_summary, _timestamp, _number, inspect_data_record, list_data_records
 
 FIELDS = {
     "current_a": "currentA", "voltage_v": "voltageV", "power_w": "powerW",
@@ -192,6 +192,7 @@ class DataLibrary:
         if row is None:
             raise ValueError("数据库中未找到此测试记录，请刷新")
         detail = json.loads(row[0])
+        filter_power_metadata(detail)
         # Spectra and raw attempts are retained in the database, not sent with scalar charts.
         return {key: value for key, value in detail.items() if key not in ({"attempts", "session"} if include_spectra else {"spectra", "attempts", "session"})}
 

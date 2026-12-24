@@ -5,7 +5,18 @@
 .app-titlebar:has(.aging-toolbar) .app-titlebar__pending { position: absolute; bottom: .25rem; }
 .app-shell .app-titlebar:has(.aging-toolbar) { flex: 0 0 clamp(3.65rem, 8vh, 4.75rem); min-height: 0; }
 .app-nav-item[aria-current=page]:has(.lucide-timer) { color: var(--app-accent); }
-.aging-toolbar, .aging-card header, .aging-card footer, .aging-connections, .aging-field, .aging-plan,
+.aging-toolbar, .aging-grid, .aging-dialog {
+  font-family: "Noto Sans SC Variable", sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+/* Match the power-coupling readout on each platform, including its DIN fallbacks. */
+.aging-count,
+.aging-grid :is(.aging-number, .aging-sn, .aging-identity > span, .aging-plan, .aging-time, .aging-plot),
+.aging-dialog :is(input, dd, .aging-sn, .aging-number, .aging-preview-grid, .aging-layout-info, .aging-detail-row span, .instrument-readout strong) {
+  font-family: var(--font-interface);
+  font-variant-numeric: tabular-nums;
+}
+.aging-toolbar, .aging-card header, .aging-card footer, .aging-connections, .aging-field,
 .aging-detail-row, .aging-state, .aging-device, .aging-time, .aging-safe, .aging-layout-info, .aging-indicator {
   display: flex;
   align-items: center;
@@ -49,21 +60,21 @@ button.aging-emergency:hover { color: white; background: var(--app-danger); }
   border-radius: .875rem;
   font-variant-numeric: tabular-nums;
 }
-.aging-card:has(.aging-field:focus-within) { border-color: var(--app-focus-outline); }
+
 .aging-card > header {
   flex: none;
-  min-height: clamp(2.75rem, 15cqh, 5rem);
+  --heading: clamp(1.125rem, min(6cqw, 5.6cqh), 1.875rem);
+  min-height: clamp(4.75rem, 14cqh, 6rem);
+  padding-block: clamp(.5rem, 1.6cqh, 1rem);
   gap: clamp(.5rem, 2.2cqw, 1.25rem);
   border-bottom: 1px solid var(--app-border);
-  font-size: clamp(.8125rem, 3cqw, 1.0625rem);
   white-space: nowrap;
 }
-.aging-card h2 { font-size: clamp(1.25rem, min(6.5cqw, 7cqh), 2rem); font-weight: 600; }
-.aging-number { color: var(--app-accent); font-variant-numeric: tabular-nums; }
-.aging-card header button { margin-left: auto; color: var(--app-text-secondary); gap: .5rem; font-size: inherit; min-height: 2rem; }
-.aging-card header button:hover { color: var(--app-text); }
-.aging-sn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--app-text-secondary); }
-.aging-card header .aging-sn { flex: 1 1 0; }
+.aging-heading { display: flex; align-items: center; gap: inherit; }
+.aging-card h2 { font-size: var(--heading); font-weight: 600; }
+.aging-number { color: var(--app-accent); }
+.aging-card header .aging-state { font-size: calc(var(--heading) * .82); font-weight: 600; line-height: 1.35; }
+.aging-sn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .aging-state {
   flex: none;
   width: max-content;
@@ -75,18 +86,26 @@ button.aging-emergency:hover { color: white; background: var(--app-danger); }
   padding: .1875rem .5rem;
 }
 .aging-state svg, .aging-device svg, .aging-time svg { width: 1.1em; height: 1.1em; flex: none; }
-.aging-state:is([data-status="idle"], [data-status="live"])::before {
+.aging-state:not(:has(svg))::before {
   content: "";
   width: .5rem;
   height: .5rem;
-  background: var(--app-text-tertiary);
+  background: currentColor;
   border-radius: 50%;
 }
+.aging-state[data-status="ready"] {
+  color: color-mix(in srgb, #2584ed 70%, var(--app-text));
+  background: color-mix(in srgb, #2584ed 13%, transparent);
+}
 .aging-state[data-status="live"]::before { background: var(--app-success); }
-.aging-state:is([data-status="live"], [data-status="good"]), .aging-indicator[data-tone="live"] {
+.aging-state[data-status="live"], .aging-indicator[data-tone="live"] {
   color: color-mix(in srgb, var(--app-success) 72%, var(--app-text));
 }
-.aging-state:is([data-status="live"], [data-status="good"]) { background: var(--app-success-soft); }
+.aging-state[data-status="live"] { background: var(--app-success-soft); }
+.aging-state[data-status="good"] {
+  color: color-mix(in srgb, #0fa4a4 68%, var(--app-text));
+  background: color-mix(in srgb, #0fa4a4 12%, transparent);
+}
 .aging-state[data-status="warning"] { color: color-mix(in srgb, var(--app-warning) 60%, var(--app-text)); background: var(--app-warning-soft); }
 .aging-state[data-status="bad"], .aging-error { color: color-mix(in srgb, var(--app-danger) 80%, var(--app-text)); background: var(--app-danger-soft); }
 .aging-indicator[data-tone="error"] { color: var(--app-danger); }
@@ -94,15 +113,16 @@ button.aging-emergency:hover { color: white; background: var(--app-danger); }
 .aging-indicator[data-tone="warning"] .status-dot { background: var(--app-warning); }
 .aging-connections {
   flex: none;
-  gap: clamp(.75rem, 3cqw, 1.75rem);
-  font-size: clamp(.8125rem, min(3.5cqw, 4cqh), 1.0625rem);
+  flex-wrap: wrap;
+  gap: .75rem 1.75rem;
+  font-size: .9375rem;
   white-space: nowrap;
 }
 .aging-device, .aging-indicator { gap: .4em; }
 .aging-indicator { color: var(--app-text-secondary); }
 .aging-card footer { gap: .5rem; }
 .aging-card footer button {
-  height: clamp(2rem, 10cqh, 2.75rem);
+  height: 2rem;
   font-size: inherit;
   padding-inline: clamp(.625rem, 2.2cqw, 1.25rem);
   gap: .4em;
@@ -113,7 +133,6 @@ button.aging-emergency:hover { color: white; background: var(--app-danger); }
 .aging-card > .aging-error { min-height: 0; max-height: none; margin-block: 1rem; }
 
 @container station (width < 24rem) {
-  .aging-card header button { padding-inline: .25rem; }
   .aging-state { padding-inline: .25rem; }
   .aging-card footer button { padding-inline: .5rem; }
 }

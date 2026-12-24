@@ -221,17 +221,14 @@ class FieldBestTests(unittest.TestCase):
             self.assertFalse(rows["powerMeterWavelengthNm"])
             self.assertFalse(rows["功率计探头 SN"])
 
-    def test_switch_drops_previous_gain_and_noise_without_creating_a_fake_serial(self):
+    def test_switch_drops_previous_gain_without_creating_a_fake_serial(self):
         st = self._station()
         fieldbest = self.backend.power_meter_options[0]
         original = PowerMeterOption(RESOURCE, "LaserPoint", "test", "laserpoint", "123456")
         self.backend.discovery._bind_power_meter_option(st, original)
         st.configuration["softwareGain"] = 1.15
-        st.power_stability.model = SimpleNamespace(identity="123456", recurrent_jump_w=0.01)
         self.backend.discovery._bind_power_meter_option(st, fieldbest)
         self.assertEqual(st.configuration["softwareGain"], 1.0)
-        self.assertEqual(st.power_stability.noise_jump_w(), 0.0)
-        self.assertIsNone(st.power_stability.session_metadata()["background"])
         self.assertNotIn("fieldbest:", self.backend.device_profiles["powerMeters"])
 
     def test_automatic_start_reads_watts_without_claiming_a_wavelength(self):

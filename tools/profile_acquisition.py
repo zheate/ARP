@@ -29,7 +29,7 @@ from combined_test.automation import (
     AutomaticTestSettings, MIN_POWER_SUPPLY_COMMAND_INTERVAL_S,
     ORDINARY_AUTO_POST_STABLE_DELAY_S, FINAL_AUTO_POST_STABLE_DELAY_S,
 )
-from combined_test.core import PowerStabilityDetector
+from combined_test.power_plateau import LIMIT_PERCENT, PowerStabilityDetector
 from combined_test.models import PowerMeterSettings, SpectrometerSettings
 from combined_test.excel_export import ExcelTestRecord
 from combined_test.native_realtime import native_realtime_status
@@ -252,7 +252,7 @@ def wall_profile(directory, size, rounds, realtime_seconds):
     power_reader = devices.PowerMeterReaderThread(PowerMeterSettings(
         "SIMULATED", config["powerMeterWavelengthNm"], config["softwareGain"],
         config["powerMeterIntervalMs"], config["stableWindowS"],
-        config["stabilityLimitPercent"]))
+        LIMIT_PERCENT))
     spectrum_reader = devices.SpectrometerReaderThread(SpectrometerSettings(
         config["integrationTimeUs"], config["spectrometerIntervalMs"],
         average_frames=config["spectrumAverageFrames"],

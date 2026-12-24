@@ -66,7 +66,6 @@ export interface DeviceSnapshot {
   missingAlias?: string
   relativeZero?: { mode: "software"; enabled: boolean; offsetW: number; serialNumber: string; wavelengthNm: number }
   rawPowerW?: number | null
-  powerBackground?: PowerBackgroundSnapshot
   state: DeviceConnectionState
   label: string
   detail: string
@@ -89,8 +88,8 @@ export interface DeviceSnapshot {
   stable?: boolean
   /** Consecutive stable sample time, reported by the backend in whole seconds. */
   stableElapsedS?: number | null
-  stabilityPercent?: number | null
-  stabilityLimitPercent?: number | null
+  confirmationS?: number
+  confirmationRequiredS?: number
   peakWavelengthNm?: number | null
   centroidNm?: number | null
   fwhmNm?: number | null
@@ -202,8 +201,6 @@ export interface AppConfiguration {
   fwhmMaximumNm: number
   pibMinimumPercent: number
   stableWindowS: number
-  stabilityLimitPercent: number
-  powerStabilityAbsoluteFloorW?: number
   initialCurrentA: number
   targetCurrentA: number
   currentStepA: number
@@ -324,7 +321,6 @@ export interface BackendSnapshot {
       adjustmentCount: number
     } | null
     stability?: {
-      background?: PowerBackgroundSnapshot
       powerStable: boolean
       /** Continuous qualifying sample coverage, computed by the backend. */
       elapsedS: number
@@ -332,16 +328,6 @@ export interface BackendSnapshot {
       /** Continuous hold after stability acceptance; unavailable on older backends. */
       holdElapsedS?: number
       holdRequiredS?: number
-      spanW: number | null
-      spanLimitW: number | null
-      percent: number | null
-      limitPercent: number
-      absoluteFloorW?: number
-      effectiveLimitW?: number | null
-      twoSigmaW?: number | null
-      driftW?: number | null
-      driftLimitW?: number | null
-      driftExceeded?: boolean
       quality: MeasurementQuality
       hasReading: boolean
       wavelengthRequired: boolean
@@ -438,30 +424,6 @@ export interface DiagnosticExportResult {
   path: string
   sessionId: string
   warnings: string[]
-}
-
-export interface PowerBackgroundSnapshot {
-  responseParametersConfirmed?: boolean
-  controlBlocker?: string | null
-  tolerancePreset?: "standard" | "custom"
-  tolerance?: { absolute_drift_w: number; relative_drift_percent: number; reference_s: number; extra_noise_percent: number }
-  mode: "legacy" | "shadow" | "dual"
-  algorithm: string
-  state: string
-  job: "learn" | "verify" | "saving" | null
-  parametersConfirmed: boolean
-  detectedSettings?: { fullScaleW: number | null; filter: "unavailable"; softwareGain: number; intervalMs: number }
-  model: { model_id: string; center_w: number; recurrent_jump_w?: number; quantization_w: number; quantization_source?: "manual" | "observed-grid-v1"; noise_sigma_w: number; shift_guard_w: number; slope_guard_w_s: number; created_at: string } | null
-  decision: {
-    code?: string
-    stable: boolean
-    reason: string
-    tolerance_w: number | null
-    noise_limit_w: number | null
-    guarded_shift_w: number | null
-    guarded_drift_w: number | null
-    metrics: { mean_w: number; median_w: number; span_w: number; residual_sigma_w: number; block_shift_w: number; slope_w_s: number; covered_s: number; sample_count: number } | null
-  }
 }
 
 export type BackendSnapshotPatch = Omit<BackendSnapshot, "measurements" | "pd"> & {

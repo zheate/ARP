@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { formatPowerChange } from "./power-tooltip.ts"
 import { agingMetrics, agingRampFields, agingTrend, agingVoltage, durationClock, type AgingSnapshot } from "./aging-lanes.ts"
-import { agingInputTime, agingSummary, agingUnits, settleUnits, type AgingSchedule } from "./aging.ts"
+import { agingInputTime, agingSummary, settleUnits, type AgingSchedule } from "./aging.ts"
 
 test("aging ramps respect the start current, device range, precision and shutdown timing", () => {
   const config = { powerSupplyKind: "ch341", initialCurrentA: 1, targetCurrentA: 1, currentStepA: 0.01,
@@ -74,9 +74,9 @@ test("the aging plot and power change use timed records without a zero-minute re
   s.trend = [[0, 12], [60, 11.31857]]
   const chart = agingTrend(threeMinutes, s.trend)
   for (const width of [218, 1450]) {
-    assert.deepEqual(chart.xTicks(width).map(chart.xValueFormatter), ["1 min"])
+    assert.deepEqual(chart.xTicks(width).map(chart.xValueFormatter), ["1"])
   }
-  assert.deepEqual(chart.data, [{ elapsedMs: 60_000, powerW: 11.31857 }])
+  assert.deepEqual(chart.data, [{ record: 1, elapsedMs: 60_000, powerW: 11.31857 }])
   assert.equal(agingMetrics(s).changePercent, 0)
   assert.equal(agingSummary(s.configuration).count, 3)
   assert.deepEqual(agingTrend(threeMinutes, s.trend.slice(0, 1)).data, [])
@@ -84,58 +84,37 @@ test("the aging plot and power change use timed records without a zero-minute re
   s.trend.push([120, 11.31], [180, 11.28])
   const finished = agingTrend(threeMinutes, s.trend)
   assert.deepEqual(finished.data.map(p => p.elapsedMs), [60_000, 120_000, 180_000])
-  assert.deepEqual(finished.xTicks(800).map(finished.xValueFormatter), ["1 min", "2 min", "3 min"])
+  assert.deepEqual(finished.xTicks(800).map(finished.xValueFormatter), ["1", "2", "3"])
   assert.ok(finished.xDomain[1] > chart.xDomain[1])
   assert.deepEqual(s.trend[0], [0, 12])
 })
 
-test("the minute axis leaves fractional samples and their exact hover times intact", () => {
+test("the axis grows only with recorded samples and preserves fractional intervals", () => {
   const schedule = { ...threeMinutes, durationMs: 500 * 60000, intervalMs: 6000 }
-  const samples: AgingSnapshot["trend"] = Array.from({ length: 65 }, (_, i) => [(i + 1) * 6, 29.42])
+  const samples: AgingSnapshot["trend"] = Array.from({ length: 318 }, (_, i) => [(i + 1) * 6, 29.42])
+  for (const n of [2, 10, 100, 318]) {
+    const plot = agingTrend(schedule, samples.slice(0, n))
+    assert.deepEqual(plot.xDomain, [1, n])
+    assert.equal(plot.data[n - 1].elapsedMs, n * 6000)
+    for (const width of [180, 700]) {
+      const ticks = plot.xTicks(width)
+      assert.equal(ticks[0], 1)
+      assert.equal(ticks[ticks.length - 1], n)
+      assert.ok(ticks.every((t, i) => Number.isInteger(t) && (!i || t > ticks[i - 1])))
+    }
+  }
+  assert.deepEqual(agingTrend(schedule, []).xTicks(800), [])
   const plot = agingTrend(schedule, samples)
-  assert.deepEqual(plot.xTicks(700).map(plot.xValueFormatter), ["1 min", "2 min", "3 min", "4 min", "5 min", "6 min"])
-  assert.equal(plot.data.length, 65)
-  assert.equal(plot.xValueFormatter(plot.data[64].elapsedMs), "6.5 min")
-  assert.deepEqual(agingTrend(schedule, samples.slice(0, 9)).xTicks(700), [])
-  assert.deepEqual(agingTrend(schedule, samples.slice(0, 10)).xTicks(700), [60000])
-  assert.ok(plot.xTicks(220).every(t => t % 60000 === 0))
-  const reduced = agingTrend(schedule, samples.filter((_, i) => i % 2 === 0))
-  assert.deepEqual(reduced.xTicks(700), plot.xTicks(700))
+  assert.ok(plot.xTicks(840).length > plot.xTicks(180).length)
 })
 
-test("a fractional end stays on the curve without a fractional tick", () => {
+test("a partial last interval gets its own ordinal, a single point stays centered", () => {
   const short = agingTrend({ ...threeMinutes, durationMs: 150_000 }, [[0, 1], [60, 2], [120, 3], [150, 4]])
-  assert.deepEqual(short.xTicks(800).map(short.xValueFormatter), ["1 min", "2 min"])
+  assert.deepEqual(short.xTicks(800), [1, 2, 3])
   assert.deepEqual(short.data.map(p => p.elapsedMs), [60_000, 120_000, 150_000])
   const only = agingTrend({ ...threeMinutes, durationMs: 30_000 }, [[0, 1], [30, 1]])
-  assert.deepEqual(only.xTicks(240), [])
-  assert.equal((only.xDomain[0] + only.xDomain[1]) / 2, 30_000)
-  assert.equal(only.data.length, 1)
-})
-
-test("aging axes change units only after the last recorded time passes each threshold", () => {
-  const schedule = { ...threeMinutes, durationMs: 5 * agingUnits.d.ms }
-  for (const [minutes, label] of [[59, "59 min"], [60, "60 min"], [61, "1 h"], [1440, "24 h"],
-    [1441, "1 d"], [4320, "3 d"]] as const) {
-    const chart = agingTrend(schedule, [[60, 10], [minutes * 60, 11]])
-    const labels = chart.xTicks(800).map(chart.xValueFormatter)
-    assert.equal(labels[labels.length - 1], label)
-    assert.equal(chart.data[1].elapsedMs, minutes * 60_000)
-  }
-})
-
-test("long aging runs label a bounded subset of whole hours within the recorded range", () => {
-  const durationMs = 5000 * 3_600_000
-  const intervalMs = 300_000
-  const schedule = { ...threeMinutes, durationMs, intervalMs, durationUnit: "h" as const }
-  assert.deepEqual(agingTrend(schedule, []).xTicks(800), [])
-  const records: AgingSnapshot["trend"] = Array.from({ length: 101 }, (_, i) => [(i + 1) * 300, 20])
-  const chart = agingTrend(schedule, records)
-  const ticks = chart.xTicks(840)
-  assert.ok(ticks.length < 20 && ticks.length > chart.xTicks(230).length)
-  assert.equal(ticks[0], agingUnits.h.ms)
-  assert.equal(ticks[ticks.length - 1], 8 * agingUnits.h.ms)
-  assert.ok(ticks.every(t => t > 0 && t % intervalMs === 0))
+  assert.deepEqual(only.xTicks(240), [1])
+  assert.equal((only.xDomain[0] + only.xDomain[1]) / 2, 1)
 })
 
 test("a 6000-interval chart keeps every supplied reading at its recorded time", () => {
@@ -147,7 +126,7 @@ test("a 6000-interval chart keeps every supplied reading at its recorded time", 
   assert.ok(chart.xTicks(1600).length <= 7)
   const sparse = agingTrend(schedule, [records[0], records[11], records[6000]])
   assert.deepEqual(sparse.data.map(p => p.elapsedMs), [660_000, 360_000_000])
-  assert.deepEqual(sparse.xTicks(800).map(sparse.xValueFormatter), ["1 d", "2 d", "3 d", "4 d"])
+  assert.deepEqual(sparse.data.map(p => p.record), [11, 6000])
 })
 
 test("power change follows recorded power, independent of initial, live and shutdown readings", () => {
@@ -161,7 +140,7 @@ test("power change follows recorded power, independent of initial, live and shut
   const m = agingMetrics(s)
   assert.equal(m.changePercent, (46.3988 - 46.0922) / 46.0922 * 100)
   assert.equal(durationClock(m.remaining, true), "2小时48分钟")
-  assert.equal(durationClock(18000000), "6个月28天8小时")
+  assert.equal(durationClock(18000000), "208天8小时")
   s.devices.powerMeter.quality = "stale"
   assert.equal(agingMetrics(s).power, null)
   assert.equal(agingMetrics(s).changePercent, m.changePercent)
@@ -200,20 +179,22 @@ test("aging clocks show whole minutes without losing the progress fraction", () 
   const m = agingMetrics(s)
   assert.equal(m.elapsed, 262.45)
   assert.equal(durationClock(m.elapsed), "4分钟")
-  assert.equal(durationClock(m.remaining, true), "1分钟")
+  assert.equal(durationClock(m.remaining, true), "38秒")
   assert.equal(durationClock(60, true), "1分钟")
   assert.equal(durationClock(0, true), "0分钟")
 })
 
-test("aging durations introduce days and months only at their respective thresholds", () => {
+test("aging durations show long runs as days and short runs in seconds", () => {
   const day = 86_400
   assert.equal(durationClock(day - 1), "23小时59分钟")
   assert.equal(durationClock(day - 1, true), "23小时59分钟")
   assert.equal(durationClock(3599, true), "1小时")
+  assert.equal(durationClock(45), "45秒")
+  assert.equal(durationClock(1000 * 3600), "41天16小时")
   assert.equal(durationClock(day), "1天")
   assert.equal(durationClock(30 * day - 1), "29天23小时59分钟")
-  assert.equal(durationClock(30 * day), "1个月")
-  assert.equal(durationClock(32 * day + 3 * 3600 + 240), "1个月2天3小时4分钟")
+  assert.equal(durationClock(30 * day), "30天")
+  assert.equal(durationClock(32 * day + 3 * 3600 + 240), "32天3小时4分钟")
 })
 
 function voltageStation() {

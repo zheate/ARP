@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import type { AgingLane, AgingSnapshot } from "./aging-lanes.ts"
-import { agingLayout } from "./aging-layout.ts"
+import { agingLayout, agingPollDelay } from "./aging-layout.ts"
 
 function lane(number: number): AgingLane {
   const snapshot = {
@@ -85,4 +85,31 @@ test("pending commands, lost workers, uncertain output and device faults cannot 
   assert.deepEqual(shown(), [1])
   other.fault = "工位启动失败"
   assert.deepEqual(shown(), [1, 2])
+})
+
+test("only four confirmed idle stations without live acquisition poll slowly", () => {
+  const idle = [1, 2, 3].map(lane)
+  const station = lane(4)
+  const delay = () => agingPollDelay([...idle, station])
+  assert.equal(agingPollDelay(idle), 400)
+  assert.equal(delay(), 2000)
+  const snap = station.snapshot!
+  for (const patch of [
+    { pending: true }, { fault: "offline" }, { snapshot: null },
+  ]) assert.equal(agingPollDelay([...idle, { ...station, ...patch }]), 400)
+  for (const state of ["waiting_voltage", "ramping_down", "paused", "completed"]) {
+    Object.assign(snap.automaticTest, { state })
+    assert.equal(delay(), 400)
+  }
+  snap.automaticTest.state = "idle"
+  snap.devices.powerMeter.running = true
+  assert.equal(delay(), 400)
+  snap.devices.powerMeter.running = false
+  snap.devices.powerSupply.detecting = true
+  assert.equal(delay(), 400)
+  snap.devices.powerSupply.detecting = false
+  snap.safety.shutdown.requested = true
+  assert.equal(delay(), 400)
+  snap.safety.shutdown.confirmed = true
+  assert.equal(delay(), 2000)
 })

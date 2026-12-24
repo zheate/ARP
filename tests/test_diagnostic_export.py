@@ -4,6 +4,7 @@ import hashlib
 import json
 import tempfile
 import threading
+from types import SimpleNamespace
 import unittest
 from dataclasses import replace
 from datetime import datetime
@@ -27,18 +28,17 @@ class DiagnosticExportTests(unittest.TestCase):
         self.backend = HeadlessBackend(JsonSettings(self.root / "settings.json"))
         self.station = self.backend.runtime
         self.station.configuration["powerMeterSerialNumber"] = "EXPORT-PROBE"
-        self.manager = self.station.power_stability
         self.samples = [(i * 0.1, (i % 2) * 0.15) for i in range(1801)]
-        self.manager._finish_learning(self.manager.job_epoch, self.samples, self.manager.identity(), self.manager.policy(),
-                                      self.station.configuration["softwareGain"])
-        self.frozen = self.manager.model
-        self.assertIsNotNone(self.frozen)
+        # Preserve the real archive format without invoking any retired learning code.
+        model = {"identity": "EXPORT-PROBE", "model_id": "archived-id"}
+        self.frozen = SimpleNamespace(**model)
+        archived = {"background": model, "backgroundLearning": {"model": model, "samples": self.samples}}
         store = self.station.record_store
         self.workbook = store.begin_session(self.root / "Excel", "样品-A", datetime.now(), mode="automatic",
-                                            settings={**self.station.configuration, "powerStability": self.manager.session_metadata()})
+                                            settings={**self.station.configuration, "powerStability": archived})
         record = ExcelTestRecord(1, 12, 32.5, 0.1, 976, 976, 0.4, 0.99, [975, 976], [1, 3])
         store.queue(record)
-        store.record_stability_diagnostic(1, self.manager.snapshot())
+        store.record_stability_diagnostic(1, {"mode": "legacy"})
         store.complete_session(SessionStatus.COMPLETED, "完成", shutdown_confirmed=True)
         save_test_records(self.workbook, (record,), session=store.current_session,
                           attempts=store.list_attempts(store.current_session.session_id))
@@ -88,13 +88,21 @@ class DiagnosticExportTests(unittest.TestCase):
 
     def test_relearning_after_the_run_never_replaces_the_frozen_learning_trace(self):
         old_id = self.frozen.model_id
-        self.manager._finish_learning(self.manager.job_epoch, [(t, p * 2) for t, p in self.samples],
-                                      self.manager.identity(), self.manager.policy(), self.station.configuration["softwareGain"])
-        self.assertNotEqual(self.manager.model.model_id, old_id)
+        self.backend.settings.set("runtime/powerBackgrounds", {
+            self.frozen.identity: {"model": {"model_id": "newer-id"}, "samples": [[0, 2]]}})
         with ZipFile(self.export()["path"]) as archive:
             bg = json.loads(archive.read("background.json"))
             self.assertEqual(bg["backgroundLearning"]["model"]["model_id"], old_id)
             self.assertEqual(bg["backgroundLearning"]["samples"], [list(item) for item in self.samples])
+
+    def test_online_sessions_need_no_dark_reference(self):
+        from combined_test.power_plateau import ALGORITHM
+        settings = {"powerStability": {"algorithm": ALGORITHM}}
+        self.station.record_store.current_session = replace(self.session, settings=settings)
+        result = self.export()
+        self.assertEqual(result["warnings"], [])
+        with ZipFile(result["path"]) as archive:
+            self.assertEqual(json.loads(archive.read("background.json")), settings["powerStability"])
 
     def test_full_baseline_is_retained_without_truncating_excel_model_metadata(self):
         metadata = self.session.settings["powerStability"]
@@ -111,6 +119,8 @@ class DiagnosticExportTests(unittest.TestCase):
         self.assertEqual(len(metadata["backgroundLearning"]["samples"]), 1801)
 
     def test_old_session_trace_lookup_requires_exact_model_id(self):
+        self.backend.settings.set("runtime/powerBackgrounds", {
+            self.frozen.identity: self.session.settings["powerStability"]["backgroundLearning"]})
         settings = dict(self.session.settings)
         settings["powerStability"] = {**settings["powerStability"], "backgroundLearning": None}
         self.station.record_store.current_session = replace(self.session, settings=settings)

@@ -244,8 +244,8 @@ class ExcelExportTests(unittest.TestCase):
             sheet = workbook["测量尝试"]
             self.assertEqual(sheet.sheet_state, "hidden")
             self.assertEqual(
-                [sheet.cell(2, column).value for column in (1, 2, 3, 7, 16, 17, 19, 20)],
-                [5, 3.0, 2, "是", 0.18, 0.2, 3_800, "spectra/point.csv"],
+                [sheet.cell(2, column).value for column in (1, 2, 3, 7, 15, 16, 17)],
+                [5, 3.0, 2, "是", 3.0, 3_800, "spectra/point.csv"],
             )
             workbook.close()
 

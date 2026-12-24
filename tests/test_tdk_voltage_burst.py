@@ -1,5 +1,6 @@
 """Event-driven TDK voltage feedback, using simulated controllers only."""
 
+from dataclasses import replace
 import tempfile
 import threading
 import time
@@ -37,6 +38,9 @@ class TdkVoltageBurstTests(unittest.TestCase):
 
     def apply(self, current, automatic=False):
         if automatic:
+            # A ramp-only intermediate current deliberately has no voltage burst.
+            self.station.automatic.currents = (current,)
+            self.station.automatic.current_index = 0
             self.station.automatic.state = AutomaticTestState.SETTING_CURRENT
             self.station._set_automatic_current(current)
         else:
@@ -133,6 +137,8 @@ class TdkVoltageBurstTests(unittest.TestCase):
             with patch("tauri_bridge.station_runtime.time.sleep") as delay, \
                  patch.object(self.controller, "read_output_voltage", return_value=14.0) as final:
                 callback()
+                self.assertFalse(self.station.record_store.snapshot())
+                self.station._on_power_reading(replace(reading, elapsed_s=5.1, transaction_started_monotonic_s=time.monotonic()))
                 final.assert_called_once_with()
                 delay.assert_not_called()
             worker.join(2)

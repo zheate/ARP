@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
-import { ArrowRight, ArrowUpRight, ChartLine, CheckCircle2, ClipboardCheck, Clock3, FolderOpen, Gauge, Info, LockKeyhole, OctagonAlert, Plug, Settings2, ShieldCheck, SlidersHorizontal, Square, X } from "lucide-react"
+import { ArrowUpRight, ChartLine, CheckCircle2, ClipboardCheck, ScanBarcode, Play, FolderOpen, Gauge, Info, LockKeyhole, OctagonAlert, Plug, Settings2, ShieldCheck, SlidersHorizontal, Square, X } from "lucide-react"
 import { open } from "@tauri-apps/plugin-dialog"
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener"
 import { Button } from "@/components/ui/button"
@@ -17,12 +17,14 @@ import type { RunCommand } from "@/lib/command-contract"
 import type { CurveLineStyle } from "@/lib/appearance"
 import { agingInputTime, agingSummary, agingUnits, serialAgingRampHint } from "@/lib/aging"
 import { agingMetrics, agingRampFields, agingTrend, agingVoltage, durationClock, type AgingLane, type AgingSnapshot } from "@/lib/aging-lanes"
-import { agingLayout, readAgingSelection, saveAgingSelection, type StationState } from "@/lib/aging-layout"
+import { agingLayout, agingPollDelay, readAgingSelection, saveAgingSelection, type StationState } from "@/lib/aging-layout"
 import { serialPowerSupply } from "@/lib/power-supply"
 import { formatPowerChange } from "@/lib/power-tooltip"
-import { StationMeter, StationPower, StationResources } from "./station-devices"
-import { StationEntry, StationFields, StationRampFields, StationSettleField } from "./station-entry"
+import { StationMeter, StationPower } from "./station-devices"
+import { StationFields, StationRampFields, StationSettleField } from "./station-entry"
 import { openResultFile } from "@/lib/result-file"
+import "@fontsource-variable/noto-sans-sc"
+import "@fontsource/ibm-plex-sans/latin-500.css"
 import "./page.css"
 import "./station-entry.css"
 import "./station-monitor.css"
@@ -82,13 +84,14 @@ const Trend = memo(function Trend({ snap, lineStyle }: { snap: AgingSnapshot; li
   return <div className="aging-trend">
     <span className="aging-trend-title">功率趋势 (W)</span>
     <div className="aging-plot">
-      <CanvasLineChart {...chart} xKey="elapsedMs" preserveAllPoints tightInsets
-        ariaLabel="光功率随老化时间变化，单位瓦"
-        lines={[{ ...agingPowerLines[0], color, pointStyle: "solid", pointSize: 8, pointInterval: chart.data[0]?.elapsedMs,
+      <CanvasLineChart {...chart} xKey="record" preserveAllPoints tightInsets
+        ariaLabel="光功率随记录点序号变化，单位瓦"
+        lines={[{ ...agingPowerLines[0], color, axisColor: "var(--app-text-secondary)", pointStyle: "solid", pointSize: 4, pointInterval: 1,
           interpolation: "linear", dash: curveLineDash(lineStyle) }]}
         yDomain={powerYAxisDomain(chart.data.map(point => point.powerW), { padZero: true })} />
       {!count && <span className="aging-waiting">{completed ? "本次老化未到首个记录时间" : "等待首个定时记录点"}</span>}
     </div>
+    <span className="aging-axis">记录点序号</span>
   </div>
 }, (previous, next) => {
   const a = previous.snap.configuration.agingSchedule, b = next.snap.configuration.agingSchedule
@@ -102,7 +105,8 @@ const Trend = memo(function Trend({ snap, lineStyle }: { snap: AgingSnapshot; li
 function Metric({ title, value, unit, format = fixed }: {
   title: string; value?: number | null; unit: string; format?: (value: number) => string
 }) {
-  return <div><span>{title}</span><strong>{value == null ? "—" : format(value)} <small>{unit}</small></strong></div>
+  const reading = value == null ? "—" : format(value)
+  return <div><span>{title}</span><strong data-long={reading.length > 6}>{reading}<small>{unit}</small></strong></div>
 }
 
 function StationName({ number }: { number: number }) {
@@ -117,11 +121,37 @@ function StationBadge({ state }: { state: StationState }) {
 
 type Draft = Partial<AppConfiguration>
 
-function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, demo, lineStyle, panel, show, onResult, stopAll, beginStart }: {
+function stationInputs(snap: AgingSnapshot, config: AppConfiguration) {
+  const plan = agingSummary(config)
+  const voltage = agingVoltage(snap, config)
+  const maximum = currentInputMaximum(config, snap)
+  const rampFields = agingRampFields(config, maximum)
+  const inputError = voltage?.error || (!Number.isFinite(config.targetCurrentA) || config.targetCurrentA <= 0
+    ? "请输入有效的老化电流" : maximum != null && config.targetCurrentA > maximum
+    ? `老化电流不能超过 ${maximum} A` : rampFields.find(field => field.error)?.error || plan.error)
+  return { plan, voltage, rampFields, inputError }
+}
+
+function displayState(state: StationState, snap: AgingSnapshot | null, draft?: Draft): StationState {
+  if (!snap) return state
+  if (state.tone === "live" && snap.automaticTest.state === "ramping_down") return { ...state, tone: "warning" }
+  if (state.tone === "live" && (snap.feedbackAgeS ?? 0) > 10) return { ...state, text: "回读超时", tone: "bad" }
+  if (state.tone === "live" && (snap.settling || snap.automaticTest.state === "setting_current"
+    || snap.automaticTest.currentDwellElapsedS == null)) return { ...state, tone: "warning" }
+  if (snap.automaticTest.state !== "idle" || state.tone !== "idle" || (draft && Object.keys(draft).length)) return state
+  const { configuration: config, devices: { powerSupply: psu, powerMeter: meter } } = snap
+  if (!config.sn.trim() || !config.outputDir.trim() || !psu.connected || psu.detecting || meter.detecting
+    || !meter.running || !meter.ready || meter.quality !== "live" || !Number.isFinite(meter.powerW)) return state
+  const { voltage, inputError } = stationInputs(snap, config)
+  return inputError || (voltage && !voltage.ready) ? state : { ...state, text: "就绪", tone: "ready" }
+}
+
+function Station({ lane, snap, state, shown, draft, setDraft, active, demo, lineStyle, panel, show, onResult, refresh, stopAll, beginStart }: {
   lane: AgingLane; snap: AgingSnapshot; active: boolean; demo: boolean; lineStyle: CurveLineStyle
   beginStart: Props["beginStart"]
-  state: StationState; shown: boolean; expanded: boolean; draft: Draft; setDraft: (change: (prev: Draft) => Draft) => void
+  state: StationState; shown: boolean; draft: Draft; setDraft: (change: (prev: Draft) => Draft) => void
   panel: Panel | null; show: (p: Panel | null) => void; onResult: (result: AgingSnapshot) => void
+  refresh: () => void
   stopAll: Props["stopAll"]
 }) {
   const { configuration, devices, automaticTest: auto, safety: { shutdown } } = snap
@@ -136,23 +166,21 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
   const staleFeedback = !completed && !idle && ((snap.feedbackAgeS ?? 0) > 10 || !!snap.communicationFault)
   const config = { ...configuration, ...draft }
   const update: UpdateConfig = (key, value) => setDraft(prev => ({ ...prev, [key]: value }))
-  const plan = agingSummary(config)
+  const { plan, voltage, rampFields, inputError } = stationInputs(snap, config)
   const { schedule } = plan
   const supply = serialPowerSupply(config.powerSupplyKind)
   const azAddress = config.powerSupplyKind === "az" ? " · 地址 " + config.azAddress.toString(16).toUpperCase() : ""
-  const voltage = agingVoltage(snap, config)
   const voltageReady = !voltage || voltage.ready
   const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState("")
+  const busy = !!pendingAction
   const inFlight = useRef(false)
   const disabled = !active || demo || busy || lane.pending || !!lane.fault
   const name = label(lane.number)
   const needsStop = Boolean(psu.outputEnabled || voltage?.locked || (shutdown.requested && !shutdown.confirmed) || lane.fault)
   const fields = { name, config, update, plan, disabled: !idle || busy || lane.pending || needsStop || locked }
-  const rampFields = agingRampFields(config, currentInputMaximum(config, snap))
-  const inputError = voltage?.error || (!Number.isFinite(config.targetCurrentA) || config.targetCurrentA <= 0
-    ? "请输入有效的老化电流" : rampFields.find(field => field.error)?.error || plan.error)
   const issue = lane.fault || error || (locked ? "上次输出状态未知，请核查实体电源" : "") || snap.communicationFault || auto.exportError || (fault ? auto.terminalReason || shutdown.reason : "")
+    || (staleFeedback ? "电源回读超时，请核查输出状态" : "")
     || (idle && meter.state === "error" ? meter.detail : "")
     || (idle && panel !== "settings" ? inputError : "")
 
@@ -168,7 +196,7 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
     if (inFlight.current) throw new Error("工位指令执行中")
     if ((sync || action === "app.configure") && inputError) throw new Error(inputError)
     inFlight.current = true
-    setBusy(true)
+    setPendingAction(action)
     setError("")
     let finishStart: ReturnType<Props["beginStart"]> | undefined
     let started = false
@@ -189,7 +217,8 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
     } finally {
       finishStart?.(started)
       inFlight.current = false
-      setBusy(false)
+      setPendingAction("")
+      refresh()
     }
   }
   const run: RunCommand = async (...[action, args, sync]) => operate(action, args, sync).catch(() => undefined)
@@ -198,17 +227,17 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
   }
   const restart = async () => {
     if (busy || demo || !lane.restartable) return
-    setBusy(true)
+    setPendingAction("aging.open")
     try {
       await sendBackendRequest("aging.open", { restart: lane.number, runtimeId: snap.backend.runtimeId })
       setDraft(() => ({}))
       show(null)
     } catch (e) { setError(message(e)) }
-    finally { setBusy(false) }
+    finally { setPendingAction(""); refresh() }
   }
   const stop = () => {
     setError("")
-    void request("stop").then(() => show(null)).catch(e => setError(message(e)))
+    void request("stop").then(() => show(null)).catch(e => setError(message(e))).finally(refresh)
   }
   const close = () => show(null)
   const changeDirectory = async () => {
@@ -246,15 +275,15 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
   const warning = issue && <div className="aging-error" role="alert" title={issue}>{issue}</div>
   const stopButton = <Button className="aging-stop" size="sm" variant="outline" onClick={stop}><Square fill="currentColor" />结束并下电</Button>
   const emergency = <Button variant="outline" size="sm" className="aging-emergency" onClick={() => void stopAll()}><OctagonAlert />全部急停</Button>
-  const deviceProps = { config, snap, update, run, disabled: !active || demo || !!lane.fault, unavailable: !!lane.fault, needsStop }
+  const deviceProps = { config, snap, update, run, pendingAction, disabled: !active || demo || !!lane.fault, unavailable: !!lane.fault, needsStop }
   const detecting = psu.detecting || meter.detecting
   const saveDisabled = !active || demo || !idle || !!lane.fault || !!inputError
   const saveLocked = saveDisabled || busy || lane.pending || detecting
-  const canEnable = !inputError && !!psu.connected && voltageReady && meter.running && meter.ready && meter.quality === "live"
+  const canEnable = !inputError && !!psu.connected && voltageReady && meterLive && !powerAlert && !meterError
     && !locked && !!config.sn.trim() && !!config.outputDir.trim() && !fault && !lane.fault
   const canStart = canEnable && (!supply || psu.outputEnabled === true)
   const checkHint = !config.sn.trim() ? "请先输入产品 SN" : !config.outputDir.trim() ? "请选择记录目录"
-    : !psu.connected ? "请先连接电源" : !meter.running || !meter.ready || meter.quality !== "live" ? "请启动功率计，等待有效读数"
+    : !psu.connected ? "请先连接电源" : !meterLive ? "请启动功率计，等待有效读数"
     : !voltageReady ? config.powerSupplyKind === "az" && voltage?.value === 0 ? "格平启动电压必须大于 0 V" : "请下发本工位的输出电压"
     : supply && !psu.outputEnabled ? "请核对电源面板与样品接线，再开启输出"
     : "请核对样品与老化电流，确认后将按计划升流"
@@ -262,23 +291,40 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
     const saved = await run("app.configure", {})
     if (!saved) return false as const
   }
+  const ready = state.tone === "ready"
+  const resumeCheck = idle && canEnable && (needsStop || (!!recovery?.records.length && !Object.keys(draft).length))
+  const duration = agingInputTime(schedule.durationMs, schedule.durationUnit) + " " + agingUnits[schedule.durationUnit].label
+  const interval = agingInputTime(schedule.intervalMs, schedule.intervalUnit) + " " + agingUnits[schedule.intervalUnit].label
+  const entryHint = needsStop ? powerStatus : detecting ? "正在识别设备" : state.tone === "bad" ? (meterError ? meterStatus : powerStatus)
+    : Object.keys(draft).length ? "设置尚未保存，请在设备设置中确认"
+    : config.sn.trim() ? checkHint : "请先配置设备及老化参数"
   const setup = panel === "powerSupply" || panel === "powerMeter"
   return <article className="aging-card" aria-label={name} hidden={!shown} data-idle={idle}>
     <header>
-      <h2><StationName number={lane.number} /></h2><StationBadge state={state} />
-      {idle
-        ? <Button size="sm" variant="ghost" disabled={locked} onClick={() => show("settings")}><Settings2 />设备设置</Button>
-        : <><span className="aging-sn" title={config.sn}>{config.sn}</span>{deviceStatus}</>}
+      <div className="aging-heading"><h2><StationName number={lane.number} /></h2><StationBadge state={state} /></div>
+      {!idle && <div className="aging-identity">
+        <div><ScanBarcode />产品 SN <span className="aging-sn" title={config.sn}>{config.sn}</span></div>
+        <span>{config.targetCurrentA} A · {duration} · 每 {interval}记录</span>
+      </div>}
     </header>
-    {idle ? <StationEntry {...fields} voltage={voltage} warning={warning}
-      devices={expanded
-        ? <StationResources config={config} snap={snap} powerStatus={powerIndicator} meterStatus={meterIndicator} />
-        : deviceStatus}>
-      {lane.restartable && <Button size="sm" disabled={busy || demo} onClick={restart}>重启工位</Button>}
-      {hasRecovery && !lane.fault && <Button size="sm" variant="outline" onClick={() => show("recovery")}>记录恢复</Button>}
-      {needsStop && !locked && !lane.restartable && stopButton}
-      {!locked && !lane.fault && !fault && <Button size="sm" onClick={() => show("check")}>启动检查<ArrowRight /></Button>}
-    </StationEntry> : <>
+    {idle ? <div className="aging-entry">
+      {warning}
+      {(ready || resumeCheck) ? <>
+        <div className="aging-product-name"><ScanBarcode /><span className="aging-sn" title={config.sn}>{config.sn}</span></div>
+        <div className="aging-plan">
+          <p>老化电流 {config.targetCurrentA} A · 老化时长 {duration}</p>
+          <p>每 {interval}记录一次，预计 {plan.count} 个点</p>
+        </div>
+      </> : !warning && <p>{entryHint}</p>}
+      <div className="aging-entry-actions">
+        {!locked && !lane.fault && <Button className="aging-open-settings" variant="outline" onClick={() => show("settings")}><Settings2 />设备设置</Button>}
+        {lane.restartable && <Button size="sm" disabled={busy || demo} onClick={restart}>重启工位</Button>}
+        {hasRecovery && !lane.fault && <Button size="sm" variant="outline" onClick={() => show("recovery")}>记录恢复</Button>}
+        {needsStop && !locked && !lane.restartable && stopButton}
+        {(ready || resumeCheck) && <Button size="sm" disabled={busy || lane.pending || detecting}
+          onClick={() => show("check")}><Play fill="currentColor" />{resumeCheck ? "继续检查" : "开始老化"}</Button>}
+      </div>
+    </div> : <>
       <div className="aging-monitor">
         <div className="aging-metrics">
           <Metric title={completed ? "末次功率" : "实时功率"} value={lane.fault ? null : power} unit="W" />
@@ -298,16 +344,19 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
           {!shutdown.confirmed ? stopButton : auto.canRetryExport ? <Button size="sm" onClick={() => act("automatic.retryExport")}>重试保存</Button>
             : <Button size="sm" variant="outline" disabled={disabled || !auto.canNextDevice} onClick={() => act("automatic.nextDevice")}>更换产品</Button>}
         </> : <>
-          <div className="aging-track">
-            <div className="aging-time"><Clock3 /><span>已运行 {durationClock(elapsed)}</span><span>剩余 <strong>{durationClock(remaining, true)}</strong></span></div>
+          <div className="aging-time">
+            <span>已运行 {durationClock(elapsed)}</span>
+            <span>剩余 {durationClock(remaining, true)}</span>
+            <span>已记录 {snap.collected ?? auto.savedPointCount ?? 0} / {plan.count} 点</span>
           </div>
-          <Button size="sm" variant="ghost" onClick={() => show("detail")}>详情<ArrowUpRight /></Button>{stopButton}
+          <Button size="sm" variant="outline" onClick={() => show("detail")}>查看详情</Button>
+          <Button className="aging-stop" size="sm" variant="outline" onClick={stop}>结束老化</Button>
         </>}
       </footer>
     </>}
     {setup && <DeviceSettingsDialog kind={panel} mode={panel === "powerSupply" ? "manual" : "auto"} active={!deviceProps.disabled}
       config={config} update={update} snapshot={snap} pending={busy || lane.pending} run={run} open onClose={() => show("settings")}
-      station={{ name, emergency, warning, controls: panel === "powerSupply" && <StationPower {...deviceProps} powerSetup /> }}
+      station={{ name, emergency, warning }}
       onSave={saveSettings} />}
     {panel === "recovery" && recovery && <Overlay title={name + " · 记录恢复"} panel={panel} close={close} footer={<>
       {emergency}
@@ -377,6 +426,7 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
         <div><dt>记录间隔</dt><dd>{agingInputTime(schedule.intervalMs, schedule.intervalUnit)} {agingUnits[schedule.intervalUnit].label}</dd></div>
       </dl>}
       {panel === "detail" ? <>
+        {deviceStatus}
         <div className="aging-detail-row"><strong>{psu.label}{azAddress}</strong><span>{supply ? config[supply.resourceKey] : config.ch341SelectedLocationPath}</span></div>
         <div className="aging-detail-row"><strong>功率计</strong><span>{config.powerMeterResource} {config.powerMeterSerialNumber}</span></div>
         <p>{auto.detail}</p>
@@ -384,7 +434,7 @@ function Station({ lane, snap, state, shown, expanded, draft, setDraft, active, 
         {!completed && <div className="aging-detail-row"><strong>电源回读</strong><span>{snap.feedbackAgeS == null ? "等待回读" : Math.floor(snap.feedbackAgeS) + " 秒前"}</span></div>}
         <p>{auto.exportPath || auto.samplePath || config.outputDir}</p>
       </> : <>
-        <div className="aging-devices" {...busyInteraction(() => inFlight.current || disabled || !!detecting)}>
+        <div className="aging-devices" {...busyInteraction(() => inFlight.current || busy || lane.pending || !!detecting || !!lane.fault || (!active && !demo))}>
           <StationPower {...deviceProps} check={panel === "check"} configure={panel === "settings" ? () => show("powerSupply") : undefined} />
           <StationMeter {...deviceProps} configure={panel === "settings" ? () => show("powerMeter") : undefined} />
           <div className="aging-directory">
@@ -465,12 +515,15 @@ function LayoutSettings({ layout, drafts, selected, close, apply, openStation, s
   </Overlay>
 }
 
-export function AgingPage({ host, active, visible, demo, stopAll, lineStyle, beginStart }: Props) {
+export function AgingPage({ host, active, visible, demo, stopAll: stopAllStations, lineStyle, beginStart }: Props) {
   const [lanes, setLanes] = useState<AgingLane[]>([])
   const [selected, setSelected] = useState(readAgingSelection)
   const [drafts, setDrafts] = useState<Record<number, Draft>>({})
   const [error, setError] = useState("")
   const [panel, setPanel] = useState<{ lane: number; panel: Panel } | null>(null)
+  const refreshRef = useRef<(() => void) | null>(null)
+  const refresh = () => refreshRef.current?.()
+  const stopAll = () => stopAllStations().finally(refresh)
   const revision = useRef(0)
   useEffect(() => {
     if (!visible) { setPanel(null); return }
@@ -481,31 +534,45 @@ export function AgingPage({ host, active, visible, demo, stopAll, lineStyle, beg
     let cancelled = false
     let timer: number
     let opened = false
+    let reading = false
+    let refreshPending = false
+    refreshRef.current = () => {
+      window.clearTimeout(timer)
+      if (reading) refreshPending = true
+      else void update()
+    }
     async function update() {
+      reading = true
+      let delay = 400
       const before = revision.current
       const requestedAt = performance.now()
       try {
         const result = await sendBackendRequest(!opened && active ? "aging.open" : "aging.overview", {})
-        if (cancelled) return
+        if (cancelled || refreshPending || before !== revision.current) return
         // Never promote a delayed pre-freeze overview to live instrument feedback.
         if (performance.now() - requestedAt > 2000) {
           setError("状态更新延迟，正在重新读取")
-          timer = window.setTimeout(update, 0)
+          delay = 0
           return
         }
-        if (before === revision.current) setLanes(result.lanes)
+        delay = agingPollDelay(result.lanes)
+        setLanes(result.lanes)
         opened = result.lanes.length === 4
         setError("")
       } catch (e) {
-        if (!cancelled) setError(message(e))
+        if (!cancelled && !refreshPending && before === revision.current) setError(message(e))
+      } finally {
+        reading = false
+        if (!cancelled) timer = window.setTimeout(update, refreshPending ? 0 : delay)
+        refreshPending = false
       }
-      if (!cancelled) timer = window.setTimeout(update, 400)
     }
     void update()
-    return () => { cancelled = true; window.clearTimeout(timer) }
+    return () => { cancelled = true; refreshRef.current = null; window.clearTimeout(timer) }
   }, [active, demo, visible])
   const close = () => setPanel(null)
   const layout = agingLayout(error ? lanes.map(lane => ({ ...lane, fault: error })) : lanes, selected)
+    .map(item => ({ ...item, state: displayState(item.state, item.lane.snapshot, drafts[item.lane.number]) }))
   const count = layout.filter(item => item.shown).length
   return <>
     {visible && host && createPortal(<>
@@ -521,10 +588,11 @@ export function AgingPage({ host, active, visible, demo, stopAll, lineStyle, beg
       {error && !lanes.length && <div className="aging-error" role="alert">{error} · 实时状态不可用，请核查设备</div>}
       {!error && !lanes.length && <p>{active ? "正在准备老化工位…" : "等待后端连接"}</p>}
       {layout.map(({ lane, state, shown }) => lane.snapshot
-        ? <Station key={lane.number} snap={lane.snapshot} lane={lane} state={state} shown={shown} expanded={shown && count <= 2}
+        ? <Station key={lane.number} snap={lane.snapshot} lane={lane} state={state} shown={shown}
           draft={drafts[lane.number] ?? {}} setDraft={change => setDrafts(old => ({ ...old, [lane.number]: change(old[lane.number] ?? {}) }))}
           active={active} demo={demo} lineStyle={lineStyle} stopAll={stopAll} beginStart={beginStart}
           panel={visible && panel?.lane === lane.number ? panel.panel : null} show={next => setPanel(next ? { lane: lane.number, panel: next } : null)}
+          refresh={refresh}
           onResult={result => { revision.current++; setLanes(old => old.map(l => l.number === lane.number && l.snapshot?.backend.runtimeId === result.backend.runtimeId ? { ...l, snapshot: result } : l)) }} />
         : <article key={lane.number} className="aging-card" aria-label={label(lane.number)} hidden={!shown}>
           <header><h2><StationName number={lane.number} /></h2><StationBadge state={state} /></header>

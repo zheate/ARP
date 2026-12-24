@@ -131,6 +131,7 @@ class ManualControlFlowTests(unittest.TestCase):
         callback = self.arm_capture()
         with patch("tauri_bridge.station_runtime.time.sleep"):
             callback()
+            self.station._on_power_reading(replace(self.reading(), elapsed_s=5.1, transaction_started_monotonic_s=time.monotonic()))
         records = self.station.record_store.snapshot()
         reader = self.station.power_meter_reader
         with patch("tauri_bridge.station_automatic.time.sleep"):
@@ -338,6 +339,8 @@ class ManualControlFlowTests(unittest.TestCase):
              patch.object(self.controller, "read_output_voltage", side_effect=voltage), \
              patch.object(self.station, "_validate_automatic_spectrum", side_effect=validate):
             callback()
+            self.assertFalse(self.station.record_store.snapshot())
+            self.station._on_power_reading(replace(self.reading(), elapsed_s=5.1, transaction_started_monotonic_s=time.monotonic()))
         delay.assert_not_called()
         self.assertEqual(stages, ["reading_voltage", "validating"])
         self.assertEqual(self.station.manual_capture["state"], "recorded")
@@ -401,6 +404,7 @@ class ManualControlFlowTests(unittest.TestCase):
         with patch("tauri_bridge.station_runtime.time.sleep"), \
              patch.object(self.station, "_validate_automatic_spectrum", side_effect=error):
             callback()
+            self.station._on_power_reading(replace(self.reading(), elapsed_s=5.1, transaction_started_monotonic_s=time.monotonic()))
         self.assertEqual(self.station.manual_capture["state"], "failed")
         self.assertIn("光谱饱和", self.station.manual_capture["detail"])
         self.assertEqual(self.station.record_store.snapshot(), ())

@@ -1,143 +1,132 @@
-/* The same measurements and full trace are used at every station count. */
-.aging-card header .aging-connections { margin-left: auto; }
-.aging-card > footer {
-  position: relative;
-  flex: none;
-  min-height: clamp(3.25rem, 11cqh, 6rem);
-  font-size: clamp(.8125rem, 2.55cqw, 1.0625rem);
-  white-space: nowrap;
+.aging-identity {
+  min-width: 0;
+  margin-left: auto;
+  text-align: right;
+  font-size: clamp(.8125rem, 2.45cqw, 1rem);
+}
+.aging-identity > div {
+  display: flex;
+  gap: .5em;
+  justify-content: flex-end;
+  align-items: center;
+  font-size: 1.15em;
+  font-weight: 500;
+}
+.aging-identity svg { width: 1.1em; height: 1.1em; flex: none; }
+.aging-identity > span {
+  display: block;
+  color: var(--app-text-secondary);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .aging-monitor {
   flex: 1;
   min-height: 0;
   display: grid;
   grid-template: auto minmax(0, 1fr) / minmax(0, 1fr);
-  padding-block: clamp(1rem, 4.5cqh, 3rem);
-  gap: clamp(1rem, 5cqh, 3rem);
+  gap: clamp(.5rem, 2cqh, 1.375rem);
 }
 .aging-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
+  padding-block: clamp(.5rem, 2.4cqh, 1.5rem);
+  border-bottom: 1px solid var(--app-border);
   color: var(--app-text-secondary);
-  font-size: clamp(.875rem, 3cqw, 1.25rem);
+  font-size: clamp(.8125rem, 2.7cqw, 1.125rem);
 }
-.aging-metrics > div { display: grid; gap: .375rem; align-items: baseline; }
-.aging-metrics > div + div { padding-left: 2.5cqw; border-left: 1px solid var(--app-border); }
+.aging-metrics > div {
+  min-width: 0;
+  container-type: inline-size;
+  display: grid;
+  gap: .25rem;
+  align-items: baseline;
+  grid-template-columns: minmax(0, 1fr);
+}
+.aging-metrics > div + div { padding-left: 2cqw; border-left: 1px solid var(--app-border); }
 .aging-metrics strong {
   align-self: end;
   color: var(--app-text);
-  font: 600 clamp(1.25rem, min(5.5cqw, 7.5cqh), var(--workbench-metric-size)) / 1.15 var(--font-din);
+  font: 650 min(20cqi, 2.5rem)/1.2 var(--font-interface);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.035em;
   white-space: nowrap;
 }
-.aging-metrics > div:first-child strong { color: var(--app-accent); font-size: clamp(1.5rem, min(6cqw, 8.5cqh), var(--workbench-metric-size) * 1.3); }
-.aging-metrics small { font-size: .58em; font-weight: 400; color: var(--app-text-secondary); }
-.aging-grid[data-count="1"] {
-  & .aging-metrics strong { font-size: min(4.5cqw, 8cqh, var(--workbench-metric-size) * 1.85); }
-  & .aging-metrics > div:first-child strong { font-size: min(5cqw, 9cqh, var(--workbench-metric-size) * 2.1); }
-}
-.aging-monitor .aging-error, .aging-trend.empty { min-height: 0; min-width: 0; align-self: center; max-height: 100%; overflow-wrap: anywhere; overflow: auto; }
-.aging-trend {
-  display: grid;
-  grid-template: auto minmax(0,1fr) / minmax(0,1fr);
+.aging-metrics strong[data-long="true"] { font-size: min(16cqi, 2rem); }
+.aging-metrics > div:first-child strong { color: var(--app-accent); }
+.aging-metrics small { margin-left: .4em; font: 500 .68em "IBM Plex Sans", sans-serif; color: var(--app-text-secondary); }
+.aging-monitor .aging-error, .aging-trend.empty {
   min-height: 0;
   min-width: 0;
-  gap: .75em;
-  font-size: clamp(.8125rem, 2.5cqw, 1.0625rem);
+  align-self: center;
+  max-height: 100%;
+  overflow-wrap: anywhere;
+  overflow: auto;
+}
+.aging-trend {
+  display: grid;
+  grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  gap: .375rem;
+  font-size: clamp(.8125rem, 2.5cqw, 1rem);
   color: var(--app-text-secondary);
-  font-variant-numeric: tabular-nums;
   line-height: 1.3;
 }
-.aging-trend-title { font-size: 1.1em; font-weight: 500; }
+.aging-trend-title { font-size: 1.1em; font-weight: 500; color: var(--app-text); }
+.aging-axis { text-align: center; padding-left: 40px; }
 .aging-trend.empty { display: flex; justify-content: center; }
-.aging-plot { position: relative; min-height: 0; min-width: 0; }
+.aging-plot { position: relative; min-height: 0; min-width: 0; --chart-font-size: 13px; }
 .aging-waiting { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; }
-.aging-track, .aging-safe { margin-right: auto; }
-.aging-time { gap: clamp(.5rem, 1.75cqw, 1.5rem); color: var(--app-text-secondary); }
-.aging-time strong { color: var(--app-text); font-weight: 600; }
+.aging-card > footer {
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding-block: clamp(.625rem, 3cqh, 2rem);
+  font-size: clamp(.8125rem, 2.35cqw, 1rem);
+}
+.aging-time, .aging-safe { margin-right: auto; }
+.aging-time {
+  flex-wrap: wrap;
+  gap: .125rem clamp(.625rem, 2cqw, 2rem);
+}
 .aging-safe { gap: .5rem; }
 .aging-safe svg { width: 1.125rem; color: var(--app-success); }
-.aging-grid:not([data-count="4"]) .aging-card > footer {
-  padding-top: 1.5cqh;
-  & .aging-stop { color: var(--app-surface); background: var(--app-text-secondary); border-color: transparent; }
-  & .aging-stop:hover { background: var(--app-text); }
-  & .aging-time > span + span { padding-left: 1em; border-left: 1px solid var(--app-border-strong); }
+.aging-card button.aging-stop { color: var(--app-danger); border-color: currentColor; }
+.aging-card button.aging-stop:hover { background: var(--app-danger-soft); }
+
+@container station (width < 52rem) {
+  .aging-time { width: 100%; justify-content: space-between; }
+  .aging-card > footer button { flex: 1; }
+}
+.aging-grid[data-count="3"] .aging-metrics {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  row-gap: 1rem;
+}
+.aging-grid[data-count="3"] .aging-metrics > div:nth-child(3) { border-left: 0; padding-left: 0; }
+@container station (width < 31rem) and (height > 28rem) {
+  .aging-card > header { flex-direction: column; align-items: stretch; min-height: 0; padding: 0; border: none; row-gap: 0; }
+  .aging-heading { min-height: clamp(3.25rem, 9cqh, 4.5rem); border-bottom: 1px solid var(--app-border); }
+  .aging-identity { width: 100%; padding-block: .625rem; text-align: left; border-bottom: 1px solid var(--app-border); }
+  .aging-identity > div { justify-content: flex-start; }
+  .aging-card > footer { padding-block: 1rem; }
+  .aging-metrics strong { font-size: min(19cqi, 2rem); }
 }
 
-.aging-grid:is([data-count="2"],[data-count="3"]) .aging-card[data-idle="false"] > header {
-  flex-wrap: wrap;
-  row-gap: 0;
-  padding-top: 1.25cqh;
-  min-height: clamp(6rem, 18cqh, 9rem);
-  & .aging-connections {
-    width: 100%;
-    border-top: 1px solid var(--app-border);
-    padding-block: 1.5cqh;
-    margin-top: 1.25cqh;
-    justify-content: space-between;
-  }
+@container station (width < 24rem) and (height > 28rem) {
+  .aging-time { display: grid; grid-template-columns: 1fr; }
 }
-.aging-grid[data-count="3"] {
-  & .aging-card > header { font-size: clamp(.8125rem, 3.85cqw, 1.0625rem); }
-  & .aging-trend, & .aging-metrics { font-size: clamp(.8125rem, 3.9cqw, 1.0625rem); }
-  & .aging-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
-  & .aging-metrics > div { padding-block: 1.5cqh; }
-  & .aging-metrics > div:nth-child(3) { border-left: 0; padding-left: 0; }
-  & .aging-metrics > div:nth-child(n+3) { border-top: 1px solid var(--app-border); }
-  & .aging-metrics strong { font-size: min(8.5cqw, 5.25cqh); }
-  & .aging-metrics > div:first-child strong { font-size: min(9cqw, 5.75cqh); }
-  & .aging-monitor { padding-top: 1.5cqh; gap: 2.5cqh; }
-  & .aging-card > footer { flex-wrap: wrap; align-content: center; min-height: 16cqh; gap: 1.5cqh .5rem; font-size: clamp(.8125rem, 3.8cqw, 1.0625rem); }
-  & .aging-track { width: 100%; }
-  & .aging-time { justify-content: space-between; }
-  & .aging-time span:last-child { margin-left: auto; }
-  & .aging-card > footer button:last-child { margin-left: auto; }
-}
-
-/* Four stations share two short rows. Put all secondary readings alongside the plot. */
-.aging-grid[data-count="4"] {
-  & .aging-card header .aging-device > svg, & .aging-time svg, & .aging-trend-title { display: none; }
-  & .aging-card header .aging-state[data-status="live"] { background: none; padding-inline: 0; }
-  & .aging-card header .aging-connections { font-size: .9em; }
-  & .aging-card header .aging-device { gap: .3em; }
-  & .aging-card header .aging-indicator[data-tone="live"] { color: var(--app-text-secondary); }
-  & .aging-monitor {
-    grid-template: minmax(0, 1fr) / minmax(8.5rem, 26%) minmax(0, 1fr);
-    gap: 5cqw;
-    padding-block: clamp(.75rem, 6cqh, 2.25rem);
-  }
-  & .aging-metrics {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    font-size: clamp(.8125rem, min(2.75cqw, 4.75cqh), 1.1875rem);
-  }
-  & .aging-metrics > div { gap: .25em; }
-  & .aging-metrics > div + div { display: flex; align-items: baseline; justify-content: space-between; padding: 0; border: 0; }
-  & .aging-metrics strong { font-size: 1.25em; }
-  & .aging-metrics > div:first-child strong { font-size: clamp(1.625rem, min(6.5cqw, 10cqh), 3.25rem); }
-  & .aging-metrics > div + div small { font-size: .75em; }
-  & .aging-trend { grid-template-rows: minmax(0,1fr); }
-  & .aging-card > footer { min-height: clamp(3.5rem, 20cqh, 5.875rem); padding-bottom: 2cqh; }
-  & .aging-time { gap: 4cqw; }
-}
-@container station (width < 44rem) {
-  .aging-grid[data-count] .aging-card > footer .aging-time { display: grid; gap: .125rem; justify-content: start; }
-  .aging-grid .aging-time svg { display: none; }
-  .aging-grid[data-count] .aging-card > footer .aging-time > span + span { padding: 0; border: 0; margin: 0; }
-}
-@container station (width < 34rem) {
-  .aging-grid[data-count="4"] {
-    & .aging-card[data-idle="false"] > header { flex-wrap: wrap; gap: .25rem .75rem; padding-block: .4375rem; }
-    & .aging-card header .aging-connections { width: 100%; justify-content: space-between; font-size: .8125rem; }
-    & .aging-monitor { gap: 2.5cqw; padding-block: .75rem; }
-    & .aging-time { gap: .75rem; }
-  }
-  .aging-card > footer { gap: .25rem; }
-  .aging-card > footer button { padding-inline: .5rem; }
-  .aging-time svg { display: none; }
-}
-@container station (width < 26rem) {
-  .aging-card .aging-connections { gap: .5rem; font-size: .8125rem; }
-  .aging-card header .aging-device > svg { display: none; }
-  .aging-card > footer { flex-wrap: wrap; }
+/* Compact rows in the 2 × 2 view retain all readings and both actions. */
+@container station (height <= 28rem) {
+  .aging-card > header { min-height: 3.25rem; padding-block: .375rem; }
+  .aging-identity { font-size: .8125rem; }
+  .aging-identity > div { font-size: 1em; }
+  .aging-monitor { gap: .375rem; }
+  .aging-metrics { font-size: .8125rem; padding-block: .375rem; }
+  .aging-metrics > div { gap: 0; }
+  .aging-metrics strong { font-size: min(19cqi, 1.5rem); }
+  .aging-plot { --chart-font-size: 12px; }
+  .aging-trend { grid-template-rows: minmax(0,1fr); }
+  .aging-trend-title, .aging-axis { display: none; }
+  .aging-card > footer { gap: .375rem; padding-block: .5rem; font-size: .8125rem; }
+  .aging-card > footer button { padding-inline: .625rem; }
 }

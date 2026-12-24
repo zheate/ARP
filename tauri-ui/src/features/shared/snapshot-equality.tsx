@@ -104,7 +104,6 @@ export function sameDeviceSnapshot(left: DeviceSnapshot | undefined, right: Devi
     && sameStringArray(left.resources, right.resources)
     && samePowerMeterResourceProfiles(left.resourceProfiles, right.resourceProfiles)
     && JSON.stringify(left.coefficientLibrary ?? null) === JSON.stringify(right.coefficientLibrary ?? null)
-    && JSON.stringify(left.powerBackground ?? null) === JSON.stringify(right.powerBackground ?? null)
     && JSON.stringify(left.relativeZero ?? null) === JSON.stringify(right.relativeZero ?? null)
     && left.rawPowerW === right.rawPowerW
     && sameCh341State(left.ch341, right.ch341)
@@ -117,6 +116,8 @@ export function sameDeviceSnapshot(left: DeviceSnapshot | undefined, right: Devi
     && left.temperatureC === right.temperatureC
     && left.powerW === right.powerW
     && left.stable === right.stable
+    && left.confirmationS === right.confirmationS
+    && left.confirmationRequiredS === right.confirmationRequiredS
     && left.stableElapsedS === right.stableElapsedS
     && left.sampledAt === right.sampledAt
     && left.ageMs === right.ageMs
@@ -164,10 +165,6 @@ export function sameAutomaticStability(
     && left.holdElapsedS === right.holdElapsedS
     && left.holdRequiredS === right.holdRequiredS
     && left.powerStable === right.powerStable
-    && left.spanW === right.spanW
-    && left.spanLimitW === right.spanLimitW
-    && left.percent === right.percent
-    && left.limitPercent === right.limitPercent
     && left.quality === right.quality
     && left.hasReading === right.hasReading
     && left.wavelengthRequired === right.wavelengthRequired

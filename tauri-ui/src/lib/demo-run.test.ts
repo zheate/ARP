@@ -21,7 +21,7 @@ test("runnable preview starts at zero with no residual results or automatic cont
 })
 
 test("hold uses real elapsed seconds and records each point exactly once after its hold", () => {
-  const firstHold = 2.6
+  const firstHold = 11.3
   for (const seconds of [0, 1, 3, DEMO_DWELL_S - 0.01]) {
     const snapshot = demoRunSnapshot(DEMO_RUN_SNAPSHOT, firstHold + seconds)
     assert.equal(snapshot.automaticTest.state, "waiting_voltage")
@@ -50,18 +50,18 @@ test("hold uses real elapsed seconds and records each point exactly once after i
 })
 
 test("preview qualifying time advances before acceptance and resets at the next point", () => {
-  const sampling = demoRunSnapshot(DEMO_RUN_SNAPSHOT, 1.9).automaticTest.stability!
+  const sampling = demoRunSnapshot(DEMO_RUN_SNAPSHOT, 3.9).automaticTest.stability!
   assert.equal(sampling.elapsedS, 0.6)
   assert.equal(sampling.powerStable, false)
   assert.equal(sampling.holdElapsedS, 0)
-  const nextPoint = demoRunSnapshot(DEMO_RUN_SNAPSHOT, 10).automaticTest.stability!
+  const nextPoint = demoRunSnapshot(DEMO_RUN_SNAPSHOT, 18.7).automaticTest.stability!
   assert.equal(nextPoint.elapsedS, 0)
   assert.equal(nextPoint.hasReading, false)
   assert.equal(nextPoint.holdElapsedS, 0)
 })
 
 test("preview final point stays unrecorded until its full ten-second confirmation", () => {
-  const finalHoldStart = 22.4
+  const finalHoldStart = 48.5
   for (const seconds of [0, 5, 9.9]) {
     const snapshot = demoRunSnapshot(DEMO_RUN_SNAPSHOT, finalHoldStart + seconds)
     assert.equal(snapshot.automaticTest.currentIndex, 2)

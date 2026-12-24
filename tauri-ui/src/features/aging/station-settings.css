@@ -9,6 +9,13 @@
 .dark .dialog-overlay:is([data-aging-panel="settings"], [data-aging-panel="power"]) {
   background: color-mix(in srgb, var(--app-bg) 76%, transparent);
 }
+[data-aging-panel="meter"] > .device-settings-dialog[data-kind="powerMeter"] {
+  --device-width: 37rem;
+  & .meter-settings { grid-template-columns: minmax(0, 1fr); }
+  & .meter-settings:has(.power-meter-profile[data-editing="true"]) .station-meter-zero { display: none; }
+  & .station-meter-zero { display: grid; gap: var(--device-gap); }
+}
+
 [data-aging-panel="settings"] > .device-settings-dialog {
   width: min(76rem, max(58rem, 75vw), calc(100vw - 2rem));
   container-name: station-settings;
@@ -113,7 +120,7 @@
     background: transparent;
   }
   & :is(.aging-directory, .aging-voltage-row) > button:enabled:hover,
-  & .instrument-settings:hover { background: var(--app-accent-soft); }
+  & .instrument-settings:is(:hover, :focus-visible) { background: var(--app-accent-soft); }
   & .device-settings-dialog__footer {
     padding: 1.125em 1.625em;
     border-color: var(--station-rule);
@@ -153,22 +160,33 @@
   padding-inline: 2.125em .5em;
   border-left: 1px solid var(--station-rule);
 }
-:is(.station-instrument, .station-power-control) .aging-device-title { gap: .75em; }
-:is(.station-instrument, .station-power-control) .aging-device-title h3 { font-size: 1.625em; line-height: 1.4; font-weight: 650; }
-:is(.station-instrument, .station-power-control) .aging-device-title > svg { width: 2em; height: 2em; }
-:is(.station-instrument, .station-power-control) .aging-device-status {
+.station-instrument .aging-device-title { gap: .75em; }
+.station-instrument .aging-device-title h3 { font-size: 1.625em; line-height: 1.4; font-weight: 650; }
+.station-instrument .aging-device-title > svg { width: 2em; height: 2em; }
+.station-instrument .aging-device-status {
   font-size: 1.0625em;
   line-height: 1.3;
   margin: 0;
   gap: .5em;
   white-space: nowrap;
 }
-:is(.station-instrument, .station-power-control) .aging-device-status:not([data-alert="true"]) { color: var(--app-text-secondary); }
-:is(.station-instrument, .station-power-control) .status-dot { width: .75em; height: .75em; }
-.station-instrument .instrument-settings[data-slot="button"] {
+.station-instrument .aging-device-status:not([data-alert="true"]) { color: var(--app-text-secondary); }
+.station-instrument .status-dot { width: .75em; height: .75em; }
+.station-instrument .instrument-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  min-width: 0;
+  border-radius: var(--radius-md);
+  cursor: pointer;
   color: var(--primary);
-  padding-inline: .375em;
-  margin-left: auto;
+}
+.instrument-settings:focus-visible { outline: 2px solid var(--primary); }
+.instrument-settings:is(:hover, :focus-visible) .instrument-art { color: var(--primary); }
+.instrument-settings > .lucide {
+  width: 1.5em;
+  height: 1.5em;
+  padding: .125em;
 }
 .instrument-identity {
   display: grid;
@@ -188,7 +206,7 @@
   line-height: 1.4;
 }
 
-:is(.station-instrument, .station-power-control) .aging-voltage-row, .instrument-readout {
+.station-instrument .aging-voltage-row, .instrument-readout {
   display: grid;
   align-content: start;
   grid-template-rows: auto 3.75em auto;
@@ -197,18 +215,18 @@
   padding-block: .875em 1.5em;
   border: 0;
 }
-:is(.station-instrument, .station-power-control) .aging-voltage-row {
+.station-instrument .aging-voltage-row {
   grid-template-columns: minmax(0,1fr) auto auto;
 }
-:is(.station-instrument, .station-power-control) .aging-voltage-row label { display: contents; }
-:is(.station-instrument, .station-power-control) .aging-voltage-row label > span:first-child,
+.station-instrument .aging-voltage-row label { display: contents; }
+.station-instrument .aging-voltage-row label > span:first-child,
 .instrument-readout > span:first-child {
   grid-column: 1 / -1;
   font-weight: 600;
   font-size: 1.125em;
   line-height: 1.35;
 }
-:is(.station-instrument, .station-power-control) .aging-voltage-row input[data-slot="input"] {
+.station-instrument .aging-voltage-row input[data-slot="input"] {
   width: 100%;
   min-width: 0;
   height: 100%;
@@ -220,10 +238,10 @@
   border-color: var(--station-rule);
   font-variant-numeric: tabular-nums;
 }
-:is(.station-instrument, .station-power-control) .aging-voltage-row input:focus { border-color: var(--primary); }
-:is(.station-instrument, .station-power-control) .aging-voltage-row input[aria-invalid="true"] { border-color: var(--app-danger); }
-:is(.station-instrument, .station-power-control) .aging-voltage-row input::-webkit-inner-spin-button { opacity: 1; font-size: .65em; }
-:is(.station-instrument, .station-power-control) .aging-voltage-hint {
+.station-instrument .aging-voltage-row input:focus { border-color: var(--primary); }
+.station-instrument .aging-voltage-row input[aria-invalid="true"] { border-color: var(--app-danger); }
+.station-instrument .aging-voltage-row input::-webkit-inner-spin-button { opacity: 1; font-size: .65em; }
+.station-instrument .aging-voltage-hint {
   display: flex;
   align-items: center;
   gap: .5em;
@@ -233,8 +251,8 @@
   min-height: 1.35em;
   line-height: 1.35;
 }
-:is(.station-instrument, .station-power-control) .aging-voltage-hint:not([data-error="true"]) { color: var(--app-text-secondary); }
-:is(.station-instrument, .station-power-control) .aging-voltage-hint svg {
+.station-instrument .aging-voltage-hint:not([data-error="true"]) { color: var(--app-text-secondary); }
+.station-instrument .aging-voltage-hint svg {
   width: 1.25em;
   height: 1.25em;
   color: var(--app-surface);
@@ -250,7 +268,16 @@
   border-color: var(--station-rule);
   background: var(--app-surface-muted);
 }
-.station-instrument > button[data-slot="button"]:enabled:hover { background: var(--app-hover-soft); }
+[data-aging-panel="settings"] .station-instrument > button[data-action]:is(:enabled, [aria-busy="true"]) {
+  --action-color: var(--app-success);
+  &[data-action="stop"] { --action-color: var(--app-danger); }
+  &[aria-busy="true"] { --action-color: var(--app-warning); cursor: progress; }
+  color: color-mix(in srgb, var(--action-color) 75%, var(--app-text));
+  border-color: color-mix(in srgb, var(--action-color) 65%, var(--app-surface));
+  background: color-mix(in srgb, var(--action-color) 10%, var(--app-surface));
+  &:hover { background: color-mix(in srgb, var(--action-color) 18%, var(--app-surface)); }
+  &:active { background: color-mix(in srgb, var(--action-color) 26%, var(--app-surface)); }
+}
 
 @media (max-height: 820px) {
   [data-aging-panel="settings"] .aging-dialog {
@@ -278,13 +305,13 @@
 }
 @media (max-height: 680px) {
   .instrument-art { max-height: 5.5em; }
-  :is(.station-instrument, .station-power-control) .aging-voltage-row, .instrument-readout { padding-block: .625em 1em; gap: .5em 1em; }
+  .station-instrument .aging-voltage-row, .instrument-readout { padding-block: .625em 1em; gap: .5em 1em; }
 }
 @container station-settings (max-width: 54rem) {
   .station-instrument { padding-inline: 0 1.25em; }
   .station-instrument + .station-instrument { padding-inline: 1.25em 0; }
-  :is(.station-instrument, .station-power-control) .aging-device-title { gap: .5em; }
-  :is(.station-instrument, .station-power-control) .aging-voltage-row { column-gap: .625em; }
+  .station-instrument .aging-device-title { gap: .5em; }
+  .station-instrument .aging-voltage-row { column-gap: .625em; }
   .station-instrument .instrument-identity p { font-size: 1em; }
 }
 @container station-settings (max-width: 46rem) {
@@ -306,7 +333,7 @@
     & .aging-directory button { margin-left: auto; }
     & .device-settings-dialog__footer { flex-wrap: wrap; }
   }
-  :is(.station-instrument, .station-power-control) .aging-voltage-row { gap: .5em; }
-  :is(.station-instrument, .station-power-control) .aging-voltage-row input[data-slot="input"] { font-size: 1.625em; }
+  .station-instrument .aging-voltage-row { gap: .5em; }
+  .station-instrument .aging-voltage-row input[data-slot="input"] { font-size: 1.625em; }
   .instrument-identity { grid-template-columns: minmax(0,1fr) 6em; }
 }

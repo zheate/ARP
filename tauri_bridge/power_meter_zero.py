@@ -36,8 +36,6 @@ class PowerMeterRelativeZero:
         st = self.station
         if st.record_store.unsaved_records():
             raise ValueError("请先保存已有测试点，再切换相对调零")
-        if st.power_stability.job:
-            raise ValueError("请先结束功率计噪声学习，再切换相对调零")
         key = self._key()
         if not enabled:
             self._offsets.pop(key, None)

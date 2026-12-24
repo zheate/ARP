@@ -59,3 +59,14 @@ export function agingLayout(lanes: AgingLane[], selected: number[]) {
 }
 
 export type StationState = ReturnType<typeof stationState>
+
+// Include hidden stations. An idle test can still have live instrument feedback.
+export function agingPollDelay(lanes: AgingLane[]) {
+  const allIdle = lanes.length === 4 && lanes.every(lane => {
+    const snap = lane.snapshot
+    if (!snap || snap.automaticTest.state !== "idle" || stationState(lane).locked) return false
+    const { powerSupply, powerMeter } = snap.devices
+    return !powerSupply.detecting && !powerMeter.detecting && !powerMeter.running
+  })
+  return allIdle ? 2000 : 400
+}
