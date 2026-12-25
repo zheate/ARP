@@ -1,5 +1,6 @@
 import { busyInteraction } from "@/components/busy-interaction"
 import { NativeSelect } from "@/components/native-select"
+import { ThermalAnalysis } from "@/components/thermal-analysis"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   ArrowLeftRight,
@@ -351,6 +352,7 @@ export const DataBrowserPage = memo(function DataBrowserPage({
   const historyMode = historySn !== null && historySn === currentRecord?.sn && !comparing
   const [tab, setTab] = useState<"curves" | "points" | "info">("curves")
   const [curveView, setCurveView] = useState<CurveView>("metrics")
+  const [thermalEnabled, setThermalEnabled] = useState(false)
   const [singleMetric, setSingleMetric] = useState<DataMetricKey>("powerW")
   const [compareMetric, setCompareMetric] = useState<DataMetricKey>("powerW")
   const [spectrumDetails, setSpectrumDetails] = useState<DataDetail[]>([])
@@ -1700,10 +1702,20 @@ export const DataBrowserPage = memo(function DataBrowserPage({
                         </NativeSelect>
                       </label>
                     )}
+                    {!comparing && tab === "curves" && detail && (
+                      <label>
+                        <input type="checkbox" checked={thermalEnabled}
+                          onChange={event => setThermalEnabled(event.target.checked)} />
+                        热阻与结温
+                      </label>
+                    )}
                   </div>
                 )}
                 {tab === "curves" && (
                   <>
+                    {!comparing && detail && (
+                      <ThermalAnalysis key={detail.record.id + ":" + detail.record.version} detail={detail} enabled={thermalEnabled} />
+                    )}
                     {curveView === "metrics" ? (
                       <div className="db-chart-section">
                         <div className="db-chart-title">

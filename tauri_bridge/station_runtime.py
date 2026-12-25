@@ -925,22 +925,9 @@ class StationRuntime(StationAutomaticMixin):
                 return
             measured_current_a: float | None = None
             if self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS:
-                self.safe_ramp_down()
+                self.safe_ramp_down(auto_disconnect=False)
                 measured_current_a = self.latest_power_supply_output_current_a
-            with self._supply_io_lock:
-                ControllerPowerSupply(self.power_supply_controller).disconnect()
-            self.power_supply_controller = None
-            self.connected_ch341_port = None
-            self.active_current_a = 0.0
-            self.power_supply_identity_error = ""
-            self.latest_power_supply_input_voltage_v = None
-            self.latest_power_supply_output_voltage_v = None
-            self.latest_power_supply_output_current_a = None
-            self.latest_power_supply_temperature_c = None
-            self._last_power_supply_command_at = None
-            self._manual_voltage_timer_generation += 1
-            self.pending_manual_stable_current_a = None
-            self.pending_manual_stability_generation = None
+            self._release_power_supply()
             if self.automatic.state == AutomaticTestState.COMPLETED:
                 self._record_shutdown_result(
                     confirmed=True,
@@ -949,6 +936,25 @@ class StationRuntime(StationAutomaticMixin):
                     reason="电源控制器已安全断开",
                 )
             self.notify("info", "电源断开", "电源控制器已安全断开")
+
+    def _release_power_supply(self) -> None:
+        """Release only after shutdown; caller owns the ramp and station locks."""
+        with self._supply_io_lock:
+            ControllerPowerSupply(self.power_supply_controller).disconnect()
+        self.power_supply_controller = None
+        self.connected_ch341_port = None
+        self.active_current_a = 0.0
+        self.power_supply_identity_error = ""
+        self.latest_power_supply_input_voltage_v = None
+        self.latest_power_supply_output_voltage_v = None
+        self.latest_power_supply_output_current_a = None
+        self.latest_power_supply_temperature_c = None
+        self._last_power_supply_command_at = None
+        self._manual_voltage_timer_generation += 1
+        self.pending_manual_stable_current_a = None
+        self.pending_manual_stability_generation = None
+        if self.backend.aging_worker:
+            self.backend.aging_voltage_sent = None
 
     def set_manual_current(self, params: dict[str, Any]) -> None:
         """Wait for one safe command slot; shutdown invalidates this request."""

@@ -38,7 +38,7 @@ class Instrument:
     def write_raw(self, frame):
         assert not self.closed
         self.sent.append(frame)
-        self.times.append(time.monotonic())
+        self.times.append(time.perf_counter())
         assert frame == rtu_frame(frame[:-2]) and 1 <= frame[0] <= 15
         if frame[0] not in self.units:
             raise TimeoutError("VI_ERROR_TMO")

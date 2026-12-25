@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from combined_test.automation import AutomaticTestState
 from combined_test.models import PowerMeterReading, SpectrumFrame, SpectrumSaturationResult
 from combined_test.record_store import AttemptValidity
+from combined_test.spectrum_math import SpectrumStats
 from tauri_bridge.headless_backend import HeadlessBackend
 from tauri_bridge.service import SAFETY_TASK_METHODS
 from tauri_bridge.settings import JsonSettings
@@ -235,11 +236,16 @@ class ManualControlFlowTests(unittest.TestCase):
                 result = self.backend.dispatch("manual.capturePanelPoint", {"currentA": current, "voltageV": voltage})
                 self.assertEqual(result["manualTest"]["capture"]["state"], "recorded")
                 self.assertEqual(result["manualTest"]["pendingCount"], count)
+                point = result["measurements"]["thermal"]["points"][-1]
+                self.assertEqual(point["currentA"], current)
+                self.assertEqual(point["voltageV"], voltage)
+                self.assertIsNone(point["centroidNm"])
             reader.reset_stability_window.assert_not_called()
             saved = self.backend.dispatch("manual.saveExcel", {})
             self.assertEqual(saved["manualTest"]["pendingCount"], 0)
             self.assertEqual(saved["manualTest"]["exportStatus"], "completed")
             self.assertEqual(saved["measurements"]["stable"], [])
+            self.assertNotIn("thermal", saved["measurements"])
             path = saved["outputPath"]
         self.assertEqual(self.station.active_current_a, 0)
         self.assertEqual(self.station.configuration["setCurrentA"], 0)
@@ -282,9 +288,11 @@ class ManualControlFlowTests(unittest.TestCase):
         self.assertEqual(rejected["manualTest"]["capture"]["state"], "failed")
         self.assertEqual(self.station.record_store.snapshot(), ())
 
-        self.station.latest_spectrum = frame
-        result = self.backend.dispatch("manual.capturePanelPoint", params)
+        self.station.latest_spectrum = replace(frame, stats=SpectrumStats(976, 50, 975.9, 1.0))
+        result = self.backend.dispatch("manual.capturePanelPoint", {**params, "voltageV": 4.2})
         self.assertEqual(result["manualTest"]["capture"]["state"], "recorded")
+        point, = result["measurements"]["thermal"]["points"]
+        self.assertEqual((point["centroidNm"], point["voltageV"]), (975.9, 4.2))
         record, = self.station.record_store.snapshot()
         self.assertEqual(record.wavelength, frame.wavelength)
         self.assertEqual(record.intensity, frame.intensity)

@@ -1,5 +1,5 @@
 import type { AppConfiguration, BackendSnapshot } from "./backend"
-import { serialAgingRamp, type AgingSchedule } from "./aging.ts"
+import { agingInputTime, agingUnits, serialAgingRamp, type AgingSchedule } from "./aging.ts"
 import { powerChangePercent } from "./power-tooltip.ts"
 import { AZ_MAX_VOLTAGE_V, COTEK_MAX_VOLTAGE_V, XFR_MAX_VOLTAGE_V, serialPowerSupply } from "./power-supply.ts"
 
@@ -84,29 +84,43 @@ export function agingTrend(schedule: AgingSchedule, trend: AgingSnapshot["trend"
   // Plot only timed records. Zero-minute and live readings stay off the curve.
   const data = trend.map(([seconds, powerW]) => ({ elapsedMs: Math.round(seconds * 1000), powerW }))
     .filter(({ elapsedMs }) => elapsedMs > 0 && (elapsedMs === durationMs || (elapsedMs < durationMs && elapsedMs % intervalMs === 0)))
-    // The worker can thin long traces. Each scheduled time still identifies
-    // the original record, including the shorter final interval.
-    .map(point => ({ ...point, record: Math.ceil(point.elapsedMs / intervalMs) }))
-  const first = data[0]?.record ?? 1
-  const last = data[data.length - 1]?.record ?? first
-  const xDomain: [number, number] = first === last ? [first - 0.5, last + 0.5] : [first, last]
+  const first = data[0]?.elapsedMs ?? 0
+  const last = data[data.length - 1]?.elapsedMs ?? 0
+  const span = last - first
+  // Center a single reading. Expand the plot only when another record arrives.
+  const padding = span ? span * 0.04 : first || 1
+  const xDomain: [number, number] = [first - padding, last + padding]
+  const unit = last > agingUnits.d.ms ? "d" : last > agingUnits.h.ms ? "h" : "min"
+  const scale = agingUnits[unit].ms
+  const xValueFormatter = (ms: number) => agingInputTime(ms, unit) + " " + unit
+  // Filter axis labels only. Keep fractional samples at their exact x positions.
   const xTicks = (width: number) => {
     if (!data.length) return []
-    if (first === last) return [first]
-    const spacing = Math.max(48, (String(last).length + 1) * 10)
-    const divisions = Math.max(1, Math.min(6, Math.floor(width / spacing)))
-    const ticks = [first]
-    if (divisions > 1) {
-      const target = Math.max(1, (last - first) / divisions)
-      const scale = 10 ** Math.floor(Math.log10(target))
-      const step = (target <= scale ? 1 : target <= 2 * scale ? 2 : target <= 5 * scale ? 5 : 10) * scale
-      const gap = (last - first) * spacing / width
-      for (let n = Math.ceil((first + gap) / step) * step; n <= last - gap; n += step) ticks.push(n)
+    // A reduced trace can omit every whole tick. Use the observed time range
+    // for intervals shorter than the axis unit, keeping the data untouched.
+    const subUnit = intervalMs < scale
+    const recorded = data.map(p => p.elapsedMs).filter(ms => ms % scale === 0)
+    if (!subUnit && recorded.length < 2) {
+      return !recorded.length && unit !== "min" ? [last] : recorded
     }
-    ticks.push(last)
+    const left = subUnit ? Math.ceil(first / scale) * scale : recorded[0]
+    const right = subUnit ? Math.floor(last / scale) * scale : recorded[recorded.length - 1]
+    if (left >= right) return left === right ? [left] : []
+    const labelWidth = Math.max(64, xValueFormatter(right).length * 11)
+    const spacing = Math.max((right - left) / 6, (span + 2 * padding) * labelWidth / Math.max(width, 1))
+    const ticks = [left]
+    if (subUnit) {
+      const step = Math.ceil(spacing / scale) * scale
+      for (let ms = left + step; ms <= right - spacing; ms += step) ticks.push(ms)
+    } else {
+      for (const ms of recorded) {
+        if (ms - ticks[ticks.length - 1] >= spacing && right - ms >= spacing) ticks.push(ms)
+      }
+    }
+    ticks.push(right)
     return ticks
   }
-  return { data, xDomain, xTicks, xValueFormatter: (record: number) => String(record) }
+  return { data, xDomain, xTicks, xValueFormatter }
 }
 
 export function agingMetrics(s: AgingSnapshot) {
@@ -126,7 +140,6 @@ export function agingMetrics(s: AgingSnapshot) {
 }
 
 export function durationClock(seconds: number, remaining = false) {
-  if (seconds > 0 && seconds < 60) return (remaining ? Math.ceil(seconds) : Math.floor(seconds)) + "秒"
   const days = Math.floor(seconds / 86400)
   const withinDay = (seconds % 86400) / 60
   // Keep partial days below the next day boundary even for a countdown.

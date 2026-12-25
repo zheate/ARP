@@ -289,7 +289,7 @@ function Invoke-NiRuntimeSetup {
     if ('visa' -in $Components) { $packages += 'ni-visa-runtime' }
     if ('daq' -in $Components) { $packages += 'ni-daqmx-runtime-core' }
     $result = Invoke-SetupProcess -Name 'NI instrument runtimes' -FilePath $nipkg `
-        -ArgumentLine (Format-ArgumentList (@('install', $configOption, '--accept-eulas', '--yes', '--prevent-reboot') + $packages)) `
+        -ArgumentLine (Format-ArgumentList (@('install', $configOption, '--accept-eulas', '--yes') + $packages)) `
         -SuccessCodes @(0, 3010, -125071, -126300) -TimeoutMinutes 90
     if ($result -eq 'resume') { return 'resume' }
     if ($result -eq 'reboot' -or $requiresReboot) { return 'reboot' }

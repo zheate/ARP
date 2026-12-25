@@ -5,6 +5,8 @@ import {
   commonMeasuredCurrents,
   compareMetadata,
   cursorDifference,
+  estimateThermal,
+  thermalReference,
   firstLatestChange,
   fitMetricRange,
   historyMetricRows,
@@ -28,6 +30,37 @@ const point = (currentA: number, powerW: number | null, rowId = currentA): DataP
   pibPercent: null,
   smsrDb: null,
 })
+test("thermal estimate uses centroid vs dissipated power, independent of base temperature", () => {
+  const samples = [1, 2, 3].map(i => ({
+    ...point(i, i), voltageV: 4, centroidNm: 450 + 0.45 * i,
+  }))
+  for (const k of [0.06, 0.33, 0.12]) {
+    const result = estimateThermal([...samples, point(4, 1)], k, 25)
+    assert.ok(result.fit)
+    assert.equal(result.fit.pointCount, 3)
+    assert.equal(result.highest.heatW, 9)
+    assert.ok(Math.abs(result.resistance - 0.15 / k) < 1e-10)
+    assert.ok(Math.abs(result.highest.junctionC! - (25 + 1.35 / k)) < 1e-10)
+  }
+  const noBase = estimateThermal(samples, 0.06, null)
+  assert.ok(noBase.fit)
+  assert.equal(noBase.highest.junctionC, null)
+  assert.equal(thermalReference("TEC 25"), "25")
+  assert.equal(thermalReference("-5.5 °C"), "-5.5")
+  assert.equal(thermalReference("水冷25°C"), "")
+  assert.equal(thermalReference("20-30"), "")
+})
+
+test("reject unusable thermal inputs without substituting peak wavelength or zero", () => {
+  const a = { ...point(1, 1), voltageV: 4, centroidNm: 450 }
+  const b = { ...a, currentA: 2, centroidNm: 451 }
+  for (const k of [0, -1, NaN, Infinity]) assert.ok(estimateThermal([a,b], k, 25).reason)
+  for (const change of [{ centroidNm: null }, { centroidNm: 449 }, { voltageV: null },
+    { powerW: 5 }, { powerW: 8 }, { powerW: null }, { currentA: NaN }]) {
+    assert.ok(estimateThermal([a, { ...b, ...change }], 0.06, 25).reason)
+  }
+})
+
 function record(id: string, timeMs = 1000, sn = "ABC001"): DataRecord {
   return {
     id,

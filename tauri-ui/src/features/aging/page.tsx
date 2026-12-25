@@ -11,6 +11,7 @@ import { agingPowerLines, curveLineDash, powerYAxisDomain } from "@/features/cha
 import { currentInputMaximum, DeviceSettingsDialog } from "@/features/devices/settings"
 import { StatusDot } from "@/features/shared/controls"
 import { sameRows } from "@/features/shared/snapshot-equality"
+import { useAppearance } from "@/hooks/use-appearance"
 import { configurationPayload, type UpdateConfig } from "@/features/configuration/model"
 import { sendBackendRequest, type AppConfiguration } from "@/lib/backend"
 import type { RunCommand } from "@/lib/command-contract"
@@ -73,6 +74,9 @@ function Overlay({ title, close, children, footer, panel }: {
 }
 
 const Trend = memo(function Trend({ snap, lineStyle }: { snap: AgingSnapshot; lineStyle: CurveLineStyle }) {
+  const { appearance } = useAppearance()
+  // Lift faint grids on small station plots while keeping the slider's 80% maximum.
+  const gridOpacity = Math.sqrt(0.8 * appearance.gridOpacity)
   const { automaticTest, trend, configuration: { agingSchedule } } = snap
   const completed = automaticTest.state === "completed"
   if (!agingSchedule || !trend.length) {
@@ -84,14 +88,14 @@ const Trend = memo(function Trend({ snap, lineStyle }: { snap: AgingSnapshot; li
   return <div className="aging-trend">
     <span className="aging-trend-title">功率趋势 (W)</span>
     <div className="aging-plot">
-      <CanvasLineChart {...chart} xKey="record" preserveAllPoints tightInsets
-        ariaLabel="光功率随记录点序号变化，单位瓦"
-        lines={[{ ...agingPowerLines[0], color, axisColor: "var(--app-text-secondary)", pointStyle: "solid", pointSize: 4, pointInterval: 1,
+      <CanvasLineChart {...chart} xKey="elapsedMs" preserveAllPoints tightInsets
+        appearance={{ gridOpacity }}
+        ariaLabel="光功率随老化时间变化，单位瓦"
+        lines={[{ ...agingPowerLines[0], color, pointStyle: "solid", pointSize: 8, pointInterval: chart.data[0]?.elapsedMs,
           interpolation: "linear", dash: curveLineDash(lineStyle) }]}
         yDomain={powerYAxisDomain(chart.data.map(point => point.powerW), { padZero: true })} />
       {!count && <span className="aging-waiting">{completed ? "本次老化未到首个记录时间" : "等待首个定时记录点"}</span>}
     </div>
-    <span className="aging-axis">记录点序号</span>
   </div>
 }, (previous, next) => {
   const a = previous.snap.configuration.agingSchedule, b = next.snap.configuration.agingSchedule

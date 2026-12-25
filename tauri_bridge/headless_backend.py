@@ -49,6 +49,7 @@ class HeadlessBackend:
 
     def __init__(self, settings: JsonSettings | None = None, *, aging_worker: bool = False) -> None:
         self.az_bus = AzBusPool()
+        self.aging_worker = aging_worker
         self.aging = None if aging_worker else AgingManager(self)
         self.reserved_resources: tuple[str, ...] = ()
         self.runtime_id = str(uuid.uuid4())

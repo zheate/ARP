@@ -689,7 +689,7 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
               {physicsMetrics.slope >= 0 ? "+" : ""}{physicsMetrics.slope.toFixed(3)} <small className="sw-caption text-muted-foreground font-normal">nm/A</small>
             </strong>
             <span className="sw-caption text-muted-foreground mt-0.5 block">
-              线性度 R² = {physicsMetrics.r2.toFixed(3)} · 反映结温热阻
+              波长与电流拟合 R² = {physicsMetrics.r2.toFixed(3)}
             </span>
           </div>
 

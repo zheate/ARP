@@ -120,8 +120,8 @@ try {
         Assert-Equal $script:Calls.Count 4
         Assert-True ($script:Calls[0] -match 'nipkg.enable-NI-connectivity false')
         Assert-True ($script:Calls[2] -match '^update .*arp-offline-runtime$')
-        Assert-True ($script:Calls[3] -match '--prevent-reboot ni-visa-runtime$')
-        Assert-True ($script:Calls[3] -notmatch 'ni-daqmx|allow-downgrade|allow-uninstall')
+        Assert-True ($script:Calls[3] -match '--accept-eulas --yes ni-visa-runtime$')
+        Assert-True ($script:Calls[3] -notmatch 'ni-daqmx|allow-downgrade|allow-uninstall|prevent-reboot')
         foreach ($call in $script:Calls) { Assert-True ($call -match '--config=') }
     }
     Test-Case 'application installs only after every prerequisite succeeds' {

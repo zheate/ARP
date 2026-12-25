@@ -331,7 +331,7 @@ export interface LinearFit {
 export type FitResult = { fit: LinearFit; reason?: never } | { fit: null; reason: string }
 
 /** Centred ordinary least squares, using native numbers, never rendered or rounded samples. */
-export function linearRegression(samples: readonly { x: number | null; y: number | null }[]): FitResult {
+export function linearRegression(samples: readonly { x: number | null; y: number | null }[], axis = "电流"): FitResult {
   const points = samples.filter((p): p is { x: number; y: number } => finiteNumber(p.x) && finiteNumber(p.y))
   if (points.length < 2) return { fit: null, reason: "有效实测点少于 2 个" }
   // Subtract an origin before averaging to retain precision for large offsets.
@@ -344,7 +344,7 @@ export function linearRegression(samples: readonly { x: number | null; y: number
     xx += dx * dx; xy += dx * dy; yy += dy * dy
     xMin = Math.min(xMin, p.x); xMax = Math.max(xMax, p.x)
   }
-  if (xx === 0) return { fit: null, reason: "有效测试点的电流全部相同" }
+  if (xx === 0) return { fit: null, reason: `有效测试点的${axis}全部相同` }
   const slope = xy / xx
   const intercept = origin.y + meanY - slope * (origin.x + meanX)
   const residual = points.reduce((sum, p) => {
@@ -357,6 +357,36 @@ export function linearRegression(samples: readonly { x: number | null; y: number
     return { fit: null, reason: "数值范围过大，无法可靠计算" }
   }
   return { fit: { slope, intercept, rSquared, pointCount: points.length, xMin, xMax } }
+}
+
+// Only prefill a single explicit TEC setting or numeric test temperature, never a range or coolant label.
+export function thermalReference(text: string): string {
+  return text.trim().match(/^(?:TEC\s*)?([+-]?\d+(?:\.\d+)?)\s*(?:℃|°C)?$/i)?.[1] ?? ""
+}
+
+export type ThermalPoint = Pick<DataPoint, "rowId" | "currentA" | "voltageV" | "powerW" | "centroidNm">
+
+export function estimateThermal(points: readonly ThermalPoint[], coefficient: number, baseC: number | null) {
+  if (!finiteNumber(coefficient) || coefficient <= 0) return { reason: "波长温漂系数必须大于 0" } as const
+  const samples = points.flatMap(({ rowId, currentA, voltageV, powerW, centroidNm }) => {
+    if (!finiteNumber(currentA) || currentA <= 0 || !finiteNumber(voltageV) || voltageV <= 0 ||
+        !finiteNumber(powerW) || powerW <= 0 || !finiteNumber(centroidNm) || centroidNm <= 0) return []
+    const heatW = currentA * voltageV - powerW
+    return finiteNumber(heatW) && heatW > 0 ? [{ rowId, currentA, x: heatW, y: centroidNm }] : []
+  })
+  if (samples.length < 2) return { reason: "至少需要 2 个有效点，请检查电流、电压、光功率和质心波长" } as const
+  if (samples.every(p => p.currentA === samples[0].currentA)) return { reason: "至少需要两个不同电流点" } as const
+  const result = linearRegression(samples, "发热功率")
+  if (!result.fit) return { reason: result.reason } as const
+  const resistance = result.fit.slope / coefficient
+  if (resistance <= 0) return { reason: "质心波长拟合斜率非正，无法估算热阻" } as const
+  if (!finiteNumber(resistance * result.fit.xMax)) return { reason: "计算结果超出数值范围" } as const
+  const rows = samples.map(({ rowId, currentA, x }) => {
+    const riseC = x * resistance
+    const temperature = finiteNumber(baseC) && baseC >= -273.15 ? baseC + riseC : null
+    return { rowId, currentA, heatW: x, riseC, junctionC: finiteNumber(temperature) ? temperature : null }
+  })
+  return { fit: result.fit, resistance, rows, highest: rows.reduce((a, b) => b.currentA > a.currentA ? b : a) } as const
 }
 
 export function fitMetricRange(points: readonly DataPoint[], metric: DataMetricKey, a: number | null, b: number | null): FitResult {

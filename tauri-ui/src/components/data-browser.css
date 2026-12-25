@@ -454,6 +454,25 @@
 .db-chart-toolbar {
   min-height: 36px;
 }
+.db-thermal {
+  min-width: 0;
+  border-block: 1px solid var(--border);
+  padding-block: 8px;
+}
+.db-thermal .native-select,
+.db-thermal input {
+  width: 6rem;
+}
+.db-thermal label {
+  flex-wrap: wrap;
+}
+.db-thermal summary {
+  cursor: pointer;
+  font-size: 13px;
+}
+.db-thermal .db-table-scroll {
+  max-height: 240px;
+}
 .db-chart-toolbar label,
 .db-comparison-heading label {
   font-size: 13px;

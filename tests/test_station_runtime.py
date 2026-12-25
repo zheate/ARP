@@ -903,6 +903,26 @@ class StationRuntimeTests(unittest.TestCase):
             progress = self.backend.snapshot()["automaticTest"]["stability"]
         return clock[0], progress, voltage_times
 
+    def test_thermal_snapshot_tracks_selected_commits_in_capture_order(self) -> None:
+        station = self.backend.runtime
+        store = station.record_store
+        store.begin_session(Path(self.temp_dir.name), "THERMAL", datetime.now(),
+                            test_station="bench", mode="automatic", settings={"testTemperatureC": "TEC 25"})
+        station.stable_power_points.update({1.0: 1.0, 2.0: 2.0, 3.0: 3.0})
+        record = ExcelTestRecord(1.0, 4.0, 1.0, 0.25, 451.0, 450.1, 1.0, 0.9, [], [])
+        store.queue(record)
+        store.queue(replace(record, current_a=2.0, power_w=2.0, centroid_nm=450.5))
+        store.queue(replace(record, centroid_nm=450.2))
+        snapshot = self.backend.snapshot()
+        thermal = snapshot["measurements"]["thermal"]
+        self.assertEqual(thermal["temperature"], "TEC 25")
+        self.assertEqual([(p["currentA"], p["centroidNm"]) for p in thermal["points"]],
+                         [(2.0, 450.5), (1.0, 450.2)])
+        delta = self.backend.snapshot({"since": snapshot["seriesRevisions"]})
+        self.assertNotIn("thermal", delta.get("measurements", {}))
+        station.stable_power_points.clear()
+        self.assertNotIn("thermal", self.backend.snapshot()["measurements"])
+
     def test_zero_voltage_preserves_power_and_omits_invalid_efficiency(self) -> None:
         self._simulate_stable_hold(full_point=True, index=1, voltage_v=0.0)
         point = self.backend.snapshot()["measurements"]["stable"][-1]

@@ -374,6 +374,7 @@ export interface BackendSnapshot {
   measurements?: {
     power: Array<{ elapsedS: number; powerW: number }>
     stable: Array<{ currentA: number; powerW: number | null; efficiencyPercent: number | null }>
+    thermal?: { sessionId: string; temperature: string; points: import("./data-browser").ThermalPoint[] }
     agingPower: Array<{ elapsedMinutes: number; powerW: number }>
     spectrum: SpectrumColumns
     spectrumPeaks: Array<{ label: string; peakWavelengthNm: number; peakIntensity: number }>
@@ -483,6 +484,8 @@ export function mergeBackendSnapshot(previous: BackendSnapshot | null, patch: Ba
     power: mergeSnapshotSeries(previousMeasurements?.power, patchMeasurements?.power, seriesPatches?.power, (point) => point.elapsedS, previous?.seriesRevisions?.power, patch.seriesRevisions?.power)
       ?? [],
     stable: (acceptsSeries("stable") ? patchMeasurements?.stable : undefined) ?? previousMeasurements?.stable ?? [],
+    thermal: acceptsSeries("stable") && patchMeasurements?.stable !== undefined
+      ? patchMeasurements.thermal : previousMeasurements?.thermal,
     agingPower: (acceptsSeries("aging") ? patchMeasurements?.agingPower : undefined) ?? previousMeasurements?.agingPower ?? [],
     spectrum: mergeSpectrumColumns(previousMeasurements?.spectrum, acceptsSeries("spectrum") ? patchMeasurements?.spectrum : undefined),
     spectrumPeaks: (acceptsSeries("spectrum") ? patchMeasurements?.spectrumPeaks : undefined) ?? previousMeasurements?.spectrumPeaks ?? [],

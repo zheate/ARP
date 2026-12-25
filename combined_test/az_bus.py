@@ -104,8 +104,9 @@ class AzSession:
             if self.address is None and any(c.address == address for c in bus.clients):
                 raise RuntimeError(f"地址 {address:X} 已占用")
             if bus.last_address is not None and bus.last_address != address:
-                delay = bus.finished + AZ_SWITCH_INTERVAL_S - time.monotonic()
-                if delay > 0:
+                # Some Windows Python builds use a 15.625 ms tick for monotonic().
+                deadline = bus.finished + AZ_SWITCH_INTERVAL_S
+                while (delay := deadline - time.perf_counter()) > 0:
                     time.sleep(delay)
             port = bus.transport
             port.address = address
@@ -116,7 +117,7 @@ class AzSession:
                 yield self._exchange
             finally:
                 bus.last_address = address
-                bus.finished = time.monotonic()
+                bus.finished = time.perf_counter()
 
     def _exchange(self, function, register, count, data=b""):
         if self.address is None and function != 3:

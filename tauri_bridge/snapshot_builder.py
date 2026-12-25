@@ -273,6 +273,26 @@ class SnapshotBuilder:
             measurements["power"] = preview
         if include_series("stable", include_live):
             measurements["stable"] = active_st.build_stable_snapshot()
+            # Provisional stable power can precede voltage and spectrum. Only
+            # publish selected commits, in capture order (including retests).
+            store = active_st.record_store
+            session = store.current_session
+            if session and measurements["stable"]:
+                measurements["thermal"] = {
+                    "sessionId": session.session_id,
+                    "temperature": str(session.settings.get("testTemperatureC") or ""),
+                    "points": [
+                        {
+                            "rowId": point.sequence_index,
+                            "currentA": point.current_a,
+                            "voltageV": finite(point.voltage_v),
+                            "powerW": finite(point.power_w),
+                            "centroidNm": finite(point.centroid_nm),
+                        }
+                        for point in store.list_attempts(session.session_id, selected_only=True)
+                        if point.current_a in active_st.stable_power_points
+                    ],
+                }
         if include_series("aging", include_live):
             measurements["agingPower"] = active_st.build_aging_power_snapshot()
         if include_series("spectrum", include_live):

@@ -37,6 +37,11 @@ def simulated_worker(pipe, root, number, defaults):
         def connect_device(self, index):
             return True, "OK"
 
+        def disconnect_device(self):
+            if self.output_enabled or self.current_a != 0 or (root / f"close-fail{number}").exists():
+                return False
+            return super().disconnect_device()
+
     class Meter:
         def __init__(self, resource):
             self.resource = resource
@@ -171,6 +176,28 @@ class AgingLaneTests(unittest.TestCase):
         finished = self.state(1)
         self.assertEqual([p[0] for p in finished["trend"]], [1, 2, 3])
         self.assertTrue(finished["safety"]["shutdown"]["confirmed"])
+        self.assertTrue(finished["safety"]["shutdown"]["outputOffConfirmed"])
+        self.assertEqual(finished["safety"]["shutdown"]["measuredCurrentA"], 0)
+        self.assertFalse(finished["devices"]["powerSupply"]["connected"])
+        self.assertIsNone(finished["voltageSent"])
+        self.wait(lambda: self.state(1)["automaticTest"]["exportStatus"] == "completed")
+        self.command(1, "automatic.nextDevice")
+        self.assertTrue(self.command(1, "powerSupply.connect")["devices"]["powerSupply"]["connected"])
+        with self.assertRaisesRegex(RuntimeError, "电压"):
+            self.command(1, "powerSupply.setOutput", enabled=True)
+
+    def test_disconnect_failure_preserves_off_confirmation_and_connection_for_retry(self):
+        self.setup_channel(1)
+        marker = self.root / "close-fail1"
+        marker.touch()
+        self.b.dispatch("aging.stop", {"lane": 1})
+        snap = self.state(1)
+        self.assertTrue(snap["safety"]["shutdown"]["confirmed"])
+        self.assertIn("断开电源连接失败", snap["safety"]["shutdown"]["reason"])
+        self.assertTrue(snap["devices"]["powerSupply"]["connected"])
+        self.assertFalse(snap["devices"]["powerSupply"]["outputEnabled"])
+        marker.unlink()
+        self.assertFalse(self.command(1, "powerSupply.disconnect")["devices"]["powerSupply"]["connected"])
 
     def test_meter_setup_preview_uses_only_this_lanes_live_samples(self):
         self.assertEqual(self.b.configuration["powerMeterIntervalMs"], 50)
@@ -222,12 +249,12 @@ class AgingLaneTests(unittest.TestCase):
             self.assertEqual([port.units[i][31] for i in [1, 2]], [11000, 12000])
             self.b.dispatch("aging.stop", {"lane": 1})
             self.assertEqual([port.units[i][33] for i in [1, 2]], [0, 1])
-            self.command(1, "powerSupply.disconnect")
+            self.assertFalse(self.state(1)["devices"]["powerSupply"]["connected"])
             self.assertFalse(port.closed)
             self.command(2, "powerSupply.read", value="outputVoltage")
             self.assertEqual(port.sent[-1][:4], bytes([2, 3, 0, 0x30]))
             self.b.dispatch("aging.stop", {"lane": 2})
-            self.command(2, "powerSupply.disconnect")
+            self.assertFalse(self.state(2)["devices"]["powerSupply"]["connected"])
             self.assertTrue(port.closed)
             self.assertEqual(port.units[2][33], 0)
             self.assertEqual(manager.open_resource.call_count, 2)  # Initial scan, then one shared connection.
@@ -250,6 +277,8 @@ class AgingLaneTests(unittest.TestCase):
             self.assertEqual(first["automaticTest"]["terminalOutcome"], "aborted_shutdown_confirmed")
             self.assertTrue(first["safety"]["shutdown"]["confirmed"])
             self.assertFalse(first["devices"]["powerSupply"]["outputEnabled"])
+            self.assertFalse(first["devices"]["powerSupply"]["connected"])
+            self.assertTrue(second["devices"]["powerSupply"]["connected"])
             self.assertEqual(first["trend"], [[5, 11.123456789]])
             self.assertEqual(second["automaticTest"]["terminalOutcome"], "shutdown_unconfirmed")
             self.assertFalse(second["safety"]["shutdown"]["confirmed"])
@@ -337,6 +366,7 @@ class AgingLaneTests(unittest.TestCase):
             self.assertIn("模拟电源通信中断", snap["automaticTest"]["terminalReason"])
             self.assertFalse(snap["safety"]["shutdown"]["confirmed"])
             self.assertEqual(snap["automaticTest"]["terminalOutcome"], "shutdown_unconfirmed")
+            self.assertTrue(snap["devices"]["powerSupply"]["connected"])
         finally:
             (self.root / "off1").unlink()
             self.b.dispatch("app.stopAll", {})
@@ -355,6 +385,7 @@ class AgingLaneTests(unittest.TestCase):
         for n in range(1, 5):
             s = self.state(n)
             self.assertTrue(s["safety"]["shutdown"]["confirmed"])
+            self.assertFalse(s["devices"]["powerSupply"]["connected"])
             self.assertEqual(s["configuration"]["sn"], f"SN{n}")
             self.assertTrue(Path(s["automaticTest"]["exportPath"]).is_file())
             self.assertEqual(s["trend"][0], [4.5, 10.123456789 + n])

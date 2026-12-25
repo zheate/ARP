@@ -1,3 +1,4 @@
+import { LiveThermal } from "@/components/thermal-analysis"
 import { agingTime, agingUnits, type AgingSchedule } from "@/lib/aging"
 import { CanvasLineChart, type CanvasChartAnnotation, type CanvasChartAnnotationLegendItem, type CanvasChartLine, type CanvasColumnarData, type ChartTooltipFormat } from "@/components/canvas-line-chart"
 import { Button } from "@/components/ui/button"
@@ -149,7 +150,7 @@ export function ChartLegend({ lines, stacked = false, toggleableKeys, hiddenKeys
   )
 }
 
-export const ChartPanel = memo(function ChartPanel({ keepAxesOnEmpty, title, subtitle, data = EMPTY_CHART_ROWS, columns, xKey, lines, empty = "暂无实时数据", heightClassName, annotations, annotationLegend, stretch = false, compactHeader = false, hideHeader = false, insetLegend = false, toggleableLegendKeys, sidebar, headerTrailing, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, preserveAllPoints = false, displayScale, xLabel, xTickSuffix, xValueFormatter, yLabel, tooltipFormat }: {
+export const ChartPanel = memo(function ChartPanel({ keepAxesOnEmpty, title, subtitle, data = EMPTY_CHART_ROWS, columns, xKey, lines, empty = "暂无实时数据", heightClassName, annotations, annotationLegend, stretch = false, compactHeader = false, hideHeader = false, insetLegend = false, toggleableLegendKeys, sidebar, headerTrailing, toolbar, xDomain, xTicks, yDomain, yMinimumLimit, rightYDomain, preserveAllPoints = false, displayScale, xLabel, xTickSuffix, xValueFormatter, yLabel, tooltipFormat }: {
   tooltipFormat?: ChartTooltipFormat
   title: string
   subtitle?: string
@@ -168,6 +169,7 @@ export const ChartPanel = memo(function ChartPanel({ keepAxesOnEmpty, title, sub
   insetLegend?: boolean
   toggleableLegendKeys?: ReadonlySet<string>
   sidebar?: ReactNode
+  toolbar?: ReactNode
   headerTrailing?: ReactNode
   xDomain?: [number, number]
   xTicks?: number[]
@@ -194,6 +196,7 @@ export const ChartPanel = memo(function ChartPanel({ keepAxesOnEmpty, title, sub
   const showPlot = dataLength > 0 || keepAxesOnEmpty
   const plot = (
     <>
+      {toolbar}
       {!hideHeader && (
         <CardHeader className="flex min-h-8 shrink-0 flex-row items-center px-3 py-1.5">
           <strong className="chart-panel-heading">{title}</strong>
@@ -276,6 +279,7 @@ export const ChartPanel = memo(function ChartPanel({ keepAxesOnEmpty, title, sub
     && previous.insetLegend === next.insetLegend
     && previous.toggleableLegendKeys === next.toggleableLegendKeys
     && previous.sidebar === next.sidebar
+    && previous.toolbar === next.toolbar
     && previous.headerTrailing === next.headerTrailing
     && previous.preserveAllPoints === next.preserveAllPoints
     && previous.displayScale === next.displayScale
@@ -415,7 +419,7 @@ const powerEfficiencyTooltip: ChartTooltipFormat = {
 
 const POWER_EFFICIENCY_LEGEND_KEYS = new Set(powerEfficiencyLines.map((line) => line.key))
 
-export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ keepAxesOnEmpty, snapshot, smoothing = true, stretch = false, heightClassName }: { snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; keepAxesOnEmpty?: boolean; heightClassName?: string }) {
+export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ keepAxesOnEmpty, temperature, snapshot, smoothing = true, stretch = false, heightClassName }: { temperature: string; snapshot: BackendSnapshot | null; smoothing?: boolean; stretch?: boolean; keepAxesOnEmpty?: boolean; heightClassName?: string }) {
   const stableData = (snapshot?.measurements?.stable ?? []) as Array<Record<string, number | null>>
   const referencePoints = snapshot?.automaticTest.reference?.points ?? []
   const chartData = useMemo<Array<Record<string, number | null>>>(() => {
@@ -466,6 +470,7 @@ export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ keepAxe
     <ChartPanel
       compactHeader
       data={chartData}
+      toolbar={<LiveThermal data={snapshot?.measurements?.thermal} temperature={temperature} />}
       keepAxesOnEmpty={keepAxesOnEmpty}
       empty="完成稳定测试点后显示功率 / 效率"
       hideHeader
@@ -487,6 +492,8 @@ export const PowerEfficiencyChart = memo(function PowerEfficiencyChart({ keepAxe
   && previous.smoothing === next.smoothing
   && previous.heightClassName === next.heightClassName
   && previous.keepAxesOnEmpty === next.keepAxesOnEmpty
+  && previous.temperature === next.temperature
+  && previous.snapshot?.measurements?.thermal === next.snapshot?.measurements?.thermal
   && sameRows(previous.snapshot?.measurements?.stable, next.snapshot?.measurements?.stable, ["currentA", "powerW", "efficiencyPercent"])
   && previous.snapshot?.automaticTest.reference?.sourcePath === next.snapshot?.automaticTest.reference?.sourcePath
   && sameRows(previous.snapshot?.automaticTest.reference?.points, next.snapshot?.automaticTest.reference?.points, ["currentA", "powerW"]))

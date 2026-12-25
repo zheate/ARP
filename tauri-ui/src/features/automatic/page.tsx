@@ -380,7 +380,7 @@ export const AutomaticPage = memo(function AutomaticPage({
             } />
             {isAgingScript(config.selectedScriptId)
               ? <AgingPowerChart schedule={plan?.schedule} count={plan?.count} snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />
-              : <PowerEfficiencyChart snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />}
+              : <PowerEfficiencyChart temperature={testTemperatureOverride ?? config.testTemperatureC} snapshot={snapshot} smoothing={config.powerSmoothing ?? true} stretch />}
           </div>
           {useSpectrometer && <SpectrumRealtimeChart snapshot={snapshot} smoothing={config.spectrumSmoothing ?? true} stretch integration={auto?.integration ? <AutomaticIntegrationStatus integration={auto.integration} /> : undefined} metrics={
             <RealtimeMetricCards

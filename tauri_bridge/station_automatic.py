@@ -1829,8 +1829,14 @@ class StationAutomaticMixin:
             self._restore_manual_power_stability()
             self.automatic_finished_at = time.monotonic()
 
-    def safe_ramp_down(self) -> None:
+    def safe_ramp_down(self, *, auto_disconnect: bool = True) -> None:
         with self.command_safety.stopping(), self._safe_ramp_lock:
+            release = auto_disconnect and self.backend.aging_worker
+            # A stop and the automatic worker can finish the same run. Preserve
+            # the actual OFF readback when the first caller already disconnected.
+            if (release and self.power_supply_controller is None and self.shutdown_confirmed
+                    and self.shutdown_output_off_confirmed):
+                return
             # The emergency thread and the automatic worker both reach this
             # lock. Reuse only a verified OFF from this trip, never a failed one.
             protection = self.power_drop_protection.tripped and not self.manual_controls_allowed()
@@ -1865,6 +1871,16 @@ class StationAutomaticMixin:
                 output_off_confirmed=output_off_confirmed,
                 reason="电源输出已确认关闭" if output_off_confirmed else "电流已确认归零",
             )
+            if release and output_off_confirmed and measured_current_a is not None:
+                with self._lock:
+                    try:
+                        self._release_power_supply()
+                    except Exception as exc:
+                        # An OFF acknowledgement and a transport close are separate results.
+                        self.shutdown_reason = f"已确认下电，断开电源连接失败：{exc}"
+                        self.notify("error", "断开电源失败", self.shutdown_reason)
+                    else:
+                        self.shutdown_reason = "已确认下电并断开电源连接"
 
     def _finish_serial_shutdown(self, supply: PowerSupply, *, clear_setpoint: bool) -> tuple[float, bool]:
         # Never infer OFF from a cached flag or from a zero-current reading.
