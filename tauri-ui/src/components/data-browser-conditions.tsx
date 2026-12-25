@@ -25,7 +25,7 @@ export function TestConditionDiff({
             {details.map((d, index) => (
               <th key={d.record.id} data-record-id={d.record.id}>
                 {labels.get(d.record.id)}
-                {index === diff.baselineIndex && <small>基准</small>}
+                {index === diff.baselineIndex && " · 基准"}
               </th>
             ))}
           </tr>
@@ -35,13 +35,13 @@ export function TestConditionDiff({
             <tr key={row.key}>
               <td>
                 {row.label}
-                {row.identity && <small>记录标识</small>}
+                {row.identity && "（标识）"}
               </td>
               {row.cells.map((cell) => (
                 <td key={cell.recordId} data-diff={cell.state}>
+                  {cell.state === "different" && <span aria-label="与基准不同">≠ </span>}
                   {cell.value ?? "未记录"}
-                  {cell.state === "different" && <small>与基准不同</small>}
-                  {cell.state === "no-baseline" && <small>基准未记录，无法比较</small>}
+                  {cell.state === "no-baseline" && "（无基准）"}
                 </td>
               ))}
             </tr>
@@ -54,13 +54,11 @@ export function TestConditionDiff({
     <section className="db-condition-diff" aria-label="测试条件差异">
       <div className="db-chart-title">
         <strong>测试条件差异</strong>
-        <span>按已记录字段比较</span>
       </div>
       <p role="status">
-        {diff.differentCount
-          ? `发现 ${diff.differentCount} 项测试条件不同`
-          : "已记录测试条件未发现差异"}
-        {` · ${diff.missingCount} 项字段存在未记录 · ${diff.identityCount} 项记录标识不同`}
+        {diff.differentCount ? `${diff.differentCount} 项不同` : "未发现差异"}
+        {diff.missingCount > 0 && ` · ${diff.missingCount} 项缺失`}
+        {diff.identityCount > 0 && ` · ${diff.identityCount} 项标识不同`}
       </p>
       {changed.length > 0 && table(changed)}
       {incomplete.length > 0 && (
@@ -75,10 +73,6 @@ export function TestConditionDiff({
           {table(same)}
         </details>
       )}
-      <p className="db-help">
-        未记录不等于不同。会话 ID
-        和记录版本用于追溯，不代表物理测试条件；记录版本不是软件版本。这里只比较实际保存的配置，不推断差异原因。
-      </p>
     </section>
   )
 }

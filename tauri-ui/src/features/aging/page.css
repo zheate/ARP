@@ -1,9 +1,6 @@
 .app-titlebar:has(.aging-toolbar) .app-titlebar__brand {
   flex-basis: calc(var(--workbench-sidebar-width) - 1.5rem);
-  grid-template-rows: auto;
 }
-.app-titlebar:has(.aging-toolbar) .app-titlebar__pending { position: absolute; bottom: .25rem; }
-.app-shell .app-titlebar:has(.aging-toolbar) { flex: 0 0 clamp(3.65rem, 8vh, 4.75rem); min-height: 0; }
 .app-nav-item[aria-current=page]:has(.lucide-timer) { color: var(--app-accent); }
 .aging-toolbar, .aging-grid, .aging-dialog {
   font-family: "Noto Sans SC Variable", sans-serif;
@@ -215,4 +212,11 @@ dl.aging-summary > div:first-child { padding-left: 0; }
   .aging-voltage-hint { margin-left: 0; }
   .aging-dialog .device-settings-dialog__footer { flex-wrap: wrap; }
   .aging-dialog .device-settings-dialog__actions { flex-wrap: wrap; }
+}
+
+@media (min-width: 961px) and (max-height: 780px) {
+  .aging-grid[data-count="4"]:not([hidden]) {
+    --grid-gap: .5rem;
+    grid-auto-rows: minmax(15.5rem, 1fr);
+  }
 }

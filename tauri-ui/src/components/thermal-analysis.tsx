@@ -50,7 +50,7 @@ function ThermalFields({ settings, live = false }: { settings: ReturnType<typeof
             value={coefficient} onChange={event => changeCoefficient(event.target.value)} />}
           nm/℃
         </div>
-        <label>{live && !edited && base ? "底板（预填）" : "底板温度"}
+        <label>{!edited && base ? (live ? "底板（预填）" : "底板温度（预填）") : "底板温度"}
           <input type="number" step="any" aria-label="底板温度" value={base} placeholder="请输入"
             onChange={event => setBase(event.target.value)} /> ℃
         </label>
@@ -101,26 +101,23 @@ export function LiveThermal({ data, temperature }: { data: LiveData; temperature
 
 export function ThermalAnalysis({ detail, enabled }: { detail: DataDetail; enabled: boolean }) {
   const settings = useThermalSettings(detail.record.temperature)
-  const { coefficient, base, edited, saveError } = settings
+  const { coefficient, base, saveError } = settings
   if (!enabled) return null
   const result = estimateThermal(detail.points, Number(coefficient), base === "" ? null : Number(base))
   return (
     <section className="db-thermal" aria-label="热阻与结温估算">
       <ThermalFields settings={settings} />
-      {!edited && base && <p className="db-help">暂用记录温度「{detail.record.temperature}」作为底板温度，请按实测值修正</p>}
       {saveError && <p role="alert">无法保存系数，当前计算仍有效</p>}
       {"reason" in result ? <p role="status">{result.reason}</p> : (
         <>
           <div className="db-chart-toolbar" aria-live="polite">
             <span>估算热阻 <strong>{result.resistance.toFixed(3)} ℃/W</strong></span>
             <span>{result.highest.currentA} A 估算结温 <strong>{result.highest.junctionC?.toFixed(2) ?? "—"} ℃</strong></span>
-            <span className="db-help">全记录拟合 {result.rows.length}/{detail.points.length} 点 · R² {result.fit.rSquared?.toFixed(5) ?? "—"}</span>
+            <span>拟合 {result.rows.length}/{detail.points.length} 点 · R² {result.fit.rSquared?.toFixed(5) ?? "—"}</span>
           </div>
           {result.highest.junctionC === null && <p role="status">请输入有效底板温度以估算结温</p>}
           <details>
             <summary>逐点温升与结温（估算）</summary>
-            <p className="db-help">热阻 = 质心波长对发热功率（电流 × 电压 − 光功率）的拟合斜率 ÷ 波长温漂系数</p>
-            <p className="db-help">结温 = 底板温度 + 热阻 × 发热功率。假设底板温度恒定，各点达到热稳态，波长变化均来自温升。</p>
             <div className="db-table-scroll">
               <table className="db-data-table">
                 <thead><tr><th>电流 (A)</th><th>发热功率 (W)</th><th>温升 (℃)</th><th>结温 (℃)</th></tr></thead>

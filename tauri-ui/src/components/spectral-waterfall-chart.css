@@ -19,9 +19,6 @@
 .sw-plot {
   height: 400px;
 }
-.sw-hud-value {
-  font-size: 22px;
-}
 .sw-tooltip {
   font-size: var(--db-font-caption, 14px);
   line-height: 1.6;

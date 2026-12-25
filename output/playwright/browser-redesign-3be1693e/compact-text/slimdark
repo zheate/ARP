@@ -1,0 +1,22 @@
+[
+  '||0,0,0,0||||173,190,1267,710',
+  '189,56,1239,40||173,190,1267,710||||173,190,1267,710',
+  '189,56,1239,40|289,65,124,23|173,190,1267,710|189,206,610,331|209,326,569,136|209,463,569,74|173,190,1267,710'
+]
+home OK
+filters OK
+report OK
+metrics OK
+thermal OK
+single OK
+multi OK
+evolution OK
+ridge OK
+points OK
+info OK
+history OK
+timeline OK
+compare OK
+rows OK
+condition OK
+PASS 1440

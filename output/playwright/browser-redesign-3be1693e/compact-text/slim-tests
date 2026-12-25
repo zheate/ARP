@@ -1,0 +1,48 @@
+✔ thermal estimate uses centroid vs dissipated power, independent of base temperature (0.977125ms)
+✔ reject unusable thermal inputs without substituting peak wavelength or zero (0.128958ms)
+✔ linear regression uses ordinary least squares and exact measured extent (0.388792ms)
+✔ regression ignores missing and non-finite samples including x=NaN (0.059542ms)
+✔ regression rejects empty, single, equal-x and numeric overflow (0.067667ms)
+✔ non-perfect fit reports standard R squared, constant response has undefined R squared (0.06925ms)
+✔ regression retains precision for small changes around large offsets (0.052375ms)
+✔ range fit includes all finite native points in inclusive A B bounds without rounding or extending (0.0935ms)
+✔ cursor deltas are directional, missing-safe and never divide by zero (0.081417ms)
+✔ adjacent slopes sort a copy, skip non-finite values and zero-width pairs (0.165292ms)
+✔ common currents: identical, partial intersection, disjoint, empty (0.38975ms)
+✔ common currents reuse six decimals and preserve duplicate ambiguity in values (0.258292ms)
+✔ exact SN history excludes similar names and blank identities, and never mutates input (0.091958ms)
+✔ history orders missing times last, ties by session ID then record ID (0.094625ms)
+✔ first latest uses true temporal endpoints, keeps modified time provenance and never substitutes missing values (0.12725ms)
+✔ maximum power stays paired with its native current and maximum current includes missing-power points (0.040417ms)
+✔ metadata identical, one differing field, one missing field are separate (0.618042ms)
+✔ metadata baseline changes cell reference without reordering 3 to 5 records or mutation (0.888667ms)
+✔ metadata uses actual JSON config and Excel aliases; false, zero, malformed JSON are preserved (0.291209ms)
+✔ metadata reports both known differences and missing cells in a multi-record field (0.106458ms)
+✔ numeric metadata formatting is normalized only for known numerical fields, while IDs stay exact (0.154208ms)
+✔ software versions consume existing journal session fields and legacy metadata without using cache versions (0.100209ms)
+✔ comparison aligns shared measured currents and computes signed difference (1.057916ms)
+✔ duplicate normalized currents are explicit and invalid values are not paired (0.668417ms)
+✔ large duplicate-current groups preserve ambiguity and do not mutate input (1.88075ms)
+✔ spectrum rows retain native grids, stable equal-wavelength order and finite-value filtering (17.6185ms)
+✔ chart retains both original curves including duplicate currents (0.180625ms)
+✔ late requests and invalidated page owners cannot publish results (0.064292ms)
+✔ dates use local natural days with an exclusive end (0.930083ms)
+✔ missing values remain missing and negative zero is display-only (0.060541ms)
+✔ a record without a status or timestamp never renders undefined placeholders (0.190916ms)
+✔ extractSummaryMetrics finds maximum power point, peak efficiency, and primary wavelength (0.118875ms)
+✔ extractComparisonSummary calculates delta Pmax, percentage, and shared point count (0.082625ms)
+✔ five curves preserve each selected parameter even when power is missing (0.206959ms)
+✔ parameter deltas never interpolate, invent missing values or match duplicate currents (0.1055ms)
+✔ wavelength and efficiency axes resolve measured differences without changing power zero reference (0.12875ms)
+✔ report lookup skips partial matches and returns the newest exact SN across pages (0.0945ms)
+✔ a new scan invalidates a previous match even during later page reads (0.059292ms)
+✔ report overlays retain each native wavelength, repeated samples and full intensity precision (8.741833ms)
+✔ gaps, repeated currents and calculated fits stay distinct from the measured series (0.397209ms)
+ℹ tests 40
+ℹ suites 0
+ℹ pass 40
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 105.613958

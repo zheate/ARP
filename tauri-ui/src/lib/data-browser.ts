@@ -132,6 +132,23 @@ export function powerChartRows(details: DataDetail[]) {
 }
 
 /** Each async owner has its own guard; invalidation also covers unmount/hidden pages. */
+/** Both sources list substring matches newest first. Open only the first whole SN. */
+export async function latestReportForSn<T extends Pick<DataRecord, "sn">>(
+  query: string,
+  first: { records: readonly T[]; pageCount: number },
+  readPage: (page: number) => Promise<readonly T[]>,
+  isCurrent: () => boolean,
+): Promise<T | undefined> {
+  const wanted = query.trim().toLowerCase()
+  if (!wanted) return
+  for (let page = 1; page <= first.pageCount && isCurrent(); page++) {
+    const records = page === 1 ? first.records : await readPage(page)
+    if (!isCurrent()) return
+    const match = records.find(record => record.sn.trim().toLowerCase() === wanted)
+    if (match) return match
+  }
+}
+
 export function requestGuard() {
   let sequence = 0
   return { next: () => ++sequence, current: (ticket: number) => ticket === sequence, invalidate: () => { sequence++ } }

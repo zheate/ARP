@@ -1,0 +1,190 @@
+[
+  '||0,0,0,0||||173,190,1267,710',
+  '189,56,1239,40||173,190,1267,710||||173,190,1267,710',
+  '189,56,1239,40|289,65,124,23|173,190,1267,710|189,206,610,331|209,326,569,136|209,463,569,74|173,190,1267,710'
+]
+1180 [
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ],
+  [ 'app-nav-item', 368, 416, 0 ],
+  [ 'app-nav-item', 422, 470, 0 ],
+  [ 'app-nav-item', 476, 525, 0 ],
+  [ 'app-nav-item', 531, 579, 0 ],
+  [ 'db-panel-heading', 207, 263, 0 ],
+  [ 'db-detail-scroll', 263, 703, 0 ],
+  [ 'db-inspector', 344, 651, 0 ],
+  [ 'db-point-navigator', 657, 698, 0 ]
+]
+[
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ],
+  [ 'app-nav-item', 368, 416, 0 ],
+  [ 'app-nav-item', 422, 470, 0 ],
+  [ 'app-nav-item', 476, 525, 0 ],
+  [ 'app-nav-item', 531, 579, 0 ],
+  [ 'aging-grid', 190, 720, 0 ],
+  [ 'aging-plot', 316, 377, 0 ],
+  [ undefined, 377, 450, 0 ],
+  [ 'aging-plot', 316, 377, 0 ],
+  [ undefined, 377, 450, 0 ],
+  [ 'aging-plot', 577, 663, 0 ],
+  [ undefined, 663, 711, 0 ]
+]
+auto [
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ]
+]
+1280 [
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ],
+  [ 'app-nav-item', 368, 416, 0 ],
+  [ 'app-nav-item', 422, 470, 0 ],
+  [ 'app-nav-item', 476, 525, 0 ],
+  [ 'app-nav-item', 531, 579, 0 ],
+  [ 'db-panel-heading', 207, 263, 0 ],
+  [ 'db-detail-scroll', 263, 783, 0 ],
+  [ 'db-inspector', 344, 668, 0 ],
+  [ 'db-point-navigator', 674, 715, 0 ]
+]
+[
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ],
+  [ 'app-nav-item', 368, 416, 0 ],
+  [ 'app-nav-item', 422, 470, 0 ],
+  [ 'app-nav-item', 476, 525, 0 ],
+  [ 'app-nav-item', 531, 579, 0 ],
+  [ 'aging-grid', 190, 800, 0 ],
+  [ 'aging-plot', 324, 413, 0 ],
+  [ undefined, 413, 487, 0 ],
+  [ 'aging-plot', 324, 413, 0 ],
+  [ undefined, 413, 487, 0 ],
+  [ 'aging-plot', 622, 737, 0 ],
+  [ undefined, 737, 785, 0 ]
+]
+auto [
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ]
+]
+1440 [
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ],
+  [ 'app-nav-item', 368, 416, 0 ],
+  [ 'app-nav-item', 422, 470, 0 ],
+  [ 'app-nav-item', 476, 525, 0 ],
+  [ 'app-nav-item', 531, 579, 0 ],
+  [ 'db-panel-heading', 207, 263, 0 ],
+  [ 'db-detail-scroll', 263, 883, 0 ],
+  [ 'db-inspector', 360, 718, 0 ],
+  [ 'db-point-navigator', 726, 767, 0 ]
+]
+[
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ],
+  [ 'app-nav-item', 368, 416, 0 ],
+  [ 'app-nav-item', 422, 470, 0 ],
+  [ 'app-nav-item', 476, 525, 0 ],
+  [ 'app-nav-item', 531, 579, 0 ],
+  [ 'aging-grid', 190, 900, 0 ],
+  [ 'aging-plot', 326, 463, 0 ],
+  [ undefined, 463, 536, 0 ],
+  [ 'aging-plot', 326, 463, 0 ],
+  [ undefined, 463, 536, 0 ],
+  [ 'aging-plot', 673, 835, 0 ],
+  [ undefined, 835, 883, 0 ]
+]
+auto [
+  [ 'app-titlebar', 0, 153, 0 ],
+  [ 'app-nav-item', 206, 254, 0 ],
+  [ 'app-nav-item', 260, 308, 0 ],
+  [ 'app-nav-item', 314, 362, 0 ]
+]
+1536 [
+  [ 'app-titlebar', 0, 83, 0 ],
+  [ 'app-nav-item', 136, 184, 0 ],
+  [ 'app-nav-item', 190, 238, 0 ],
+  [ 'app-nav-item', 244, 292, 0 ],
+  [ 'app-nav-item', 298, 346, 0 ],
+  [ 'app-nav-item', 352, 400, 0 ],
+  [ 'app-nav-item', 406, 455, 0 ],
+  [ 'app-nav-item', 461, 509, 0 ],
+  [ 'db-panel-heading', 137, 193, 0 ],
+  [ 'db-detail-scroll', 193, 847, 0 ],
+  [ 'db-inspector', 290, 645, 0 ],
+  [ 'db-point-navigator', 653, 694, 0 ]
+]
+[
+  [ 'app-titlebar', 0, 83, 0 ],
+  [ 'app-nav-item', 136, 184, 0 ],
+  [ 'app-nav-item', 190, 238, 0 ],
+  [ 'app-nav-item', 244, 292, 0 ],
+  [ 'app-nav-item', 298, 346, 0 ],
+  [ 'app-nav-item', 352, 400, 0 ],
+  [ 'app-nav-item', 406, 455, 0 ],
+  [ 'app-nav-item', 461, 509, 0 ],
+  [ 'aging-grid', 120, 864, 0 ],
+  [ 'aging-plot', 257, 409, 0 ],
+  [ undefined, 409, 483, 0 ],
+  [ 'aging-plot', 257, 409, 0 ],
+  [ undefined, 409, 483, 0 ],
+  [ 'aging-plot', 621, 798, 0 ],
+  [ undefined, 798, 846, 0 ]
+]
+auto [
+  [ 'app-titlebar', 0, 83, 0 ],
+  [ 'app-nav-item', 136, 184, 0 ],
+  [ 'app-nav-item', 190, 238, 0 ],
+  [ 'app-nav-item', 244, 292, 0 ]
+]
+1920 [
+  [ 'app-titlebar', 0, 83, 0 ],
+  [ 'app-nav-item', 136, 184, 0 ],
+  [ 'app-nav-item', 190, 238, 0 ],
+  [ 'app-nav-item', 244, 292, 0 ],
+  [ 'app-nav-item', 298, 346, 0 ],
+  [ 'app-nav-item', 352, 400, 0 ],
+  [ 'app-nav-item', 406, 455, 0 ],
+  [ 'app-nav-item', 461, 509, 0 ],
+  [ 'db-panel-heading', 137, 193, 0 ],
+  [ 'db-detail-scroll', 193, 1063, 0 ],
+  [ 'db-inspector', 290, 709, 0 ],
+  [ 'db-point-navigator', 717, 758, 0 ]
+]
+[
+  [ 'app-titlebar', 0, 83, 0 ],
+  [ 'app-nav-item', 136, 184, 0 ],
+  [ 'app-nav-item', 190, 238, 0 ],
+  [ 'app-nav-item', 244, 292, 0 ],
+  [ 'app-nav-item', 298, 346, 0 ],
+  [ 'app-nav-item', 352, 400, 0 ],
+  [ 'app-nav-item', 406, 455, 0 ],
+  [ 'app-nav-item', 461, 509, 0 ],
+  [ 'aging-grid', 120, 1080, 0 ],
+  [ 'aging-plot', 261, 516, 0 ],
+  [ undefined, 516, 589, 0 ],
+  [ 'aging-plot', 261, 516, 0 ],
+  [ undefined, 516, 589, 0 ],
+  [ 'aging-plot', 731, 1011, 0 ],
+  [ undefined, 1011, 1059, 0 ]
+]
+auto [
+  [ 'app-titlebar', 0, 83, 0 ],
+  [ 'app-nav-item', 136, 184, 0 ],
+  [ 'app-nav-item', 190, 238, 0 ],
+  [ 'app-nav-item', 244, 292, 0 ]
+]

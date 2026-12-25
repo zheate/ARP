@@ -28,8 +28,24 @@
 .app-shell .app-nav-item { padding-block: var(--workbench-nav-padding); }
 .app-shell [data-page="automatic"] { gap: var(--workbench-gap); padding: var(--workbench-gap); }
 .app-shell [data-page="manual"] { gap: var(--workbench-gap); padding: var(--workbench-padding); }
-/* The data browser renders in its own host instead of the [data-page] stack. */
-.db-page-host { padding: var(--workbench-padding); }
+/* Keep navigation at the shared baseline while the report uses a single row of tools. */
+.app-shell:has(.db-toolbar-host) {
+  --db-header: calc(var(--workbench-toolbar-field-height) + 1.25rem + 1px);
+}
+.app-titlebar:has(.db-toolbar-host) {
+  min-height: var(--db-header);
+  flex-basis: var(--db-header);
+}
+.app-shell:has(.db-toolbar-host) .app-shell__sidebar {
+  padding-top: calc(1rem + var(--workbench-toolbar-height) - var(--db-header));
+}
+.app-titlebar:has(.db-toolbar-host) .app-titlebar__brand {
+  flex-basis: calc(var(--workbench-sidebar-width) - 1.5rem);
+}
+.db-toolbar-host { min-width: 0; flex: 1; }
+@media (max-width: 1100px) {
+  .app-shell:has(.db-toolbar-host) { --db-header: var(--workbench-toolbar-height); }
+}
 /* Reserve the same setup-row space on every page so navigation never moves. */
 .app-titlebar { --control-height: 2.5rem; min-height: var(--workbench-toolbar-height); flex-basis: var(--workbench-toolbar-height); gap: 1rem; padding-block: 0.625rem; }
 .app-shell[data-native="false"] .app-titlebar { padding-left: 1.5rem; }

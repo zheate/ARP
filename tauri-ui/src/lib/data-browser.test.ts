@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import {
   comparisonRows,
+  latestReportForSn,
   dateBounds,
   extractComparisonSummary,
   extractSummaryMetrics,
@@ -202,4 +203,25 @@ test("wavelength and efficiency axes resolve measured differences without changi
   assert.ok(domain[1] > 976.4 && domain[1] < 977)
   assert.equal(metricYAxisDomain(details, "powerW"), undefined)
   assert.equal(metricYAxisDomain(details, "efficiencyPercent"), undefined)
+})
+
+test("report lookup skips partial matches and returns the newest exact SN across pages", async () => {
+  const first = { records: [{ sn: "LD-100", id: 4 }, { sn: "X-LD-10", id: 3 }], pageCount: 3 }
+  const actual = await latestReportForSn(" ld-10 ", first, async page => {
+    assert.equal(page, 2)
+    return [{ sn: "LD-10", id: 2 }, { sn: "LD-10", id: 1 }]
+  }, () => true)
+  assert.equal(actual?.id, 2)
+  assert.equal(await latestReportForSn("LD-1", first, async () => [], () => true), undefined)
+})
+
+test("a new scan invalidates a previous match even during later page reads", async () => {
+  const guard = requestGuard()
+  const ticket = guard.next()
+  const result = await latestReportForSn("A", { records: [{ sn: "AA" }], pageCount: 3 }, async page => {
+    assert.equal(page, 2)
+    guard.next()
+    return [{ sn: "A" }]
+  }, () => guard.current(ticket))
+  assert.equal(result, undefined)
 })

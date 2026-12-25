@@ -121,7 +121,6 @@ export function Characterization({
         <button className="db-section-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
           特征分析 {open ? "▾" : "▸"}
         </button>
-        <span>基于原始实测点 · 派生结果标记为计算值</span>
       </div>
       {open && (
         <>
@@ -253,17 +252,12 @@ export function Characterization({
                 </div>
               </dl>
               {result && !fit && (
-                <p role="status" className="db-help">
+                <p role="status">
                   无法拟合：{result.reason}
                 </p>
               )}
               {fit && (
                 <div className="db-fit-result" aria-label="区域拟合结果" role="status">
-                  <p className="db-help">
-                    所选电流区间：{numberText(Math.min(a!.currentA, b!.currentA), 6)}–
-                    {numberText(Math.max(a!.currentA, b!.currentA), 6)}{" "}
-                    A。下方范围为参与拟合的有效实测点范围。
-                  </p>
                   <dl className="db-analysis-readouts">
                     <div>
                       <dt>
@@ -305,24 +299,8 @@ export function Characterization({
                       </div>
                     )}
                   </dl>
-                  <p className="db-help">
-                    线性模型（计算）：y = {numberText(fit.slope, 5)} I{" "}
-                    {fit.intercept < 0 ? "−" : "+"} {numberText(Math.abs(fit.intercept), 5)}；y 单位{" "}
-                    {metric.unit}，I 单位 A。图中虚线为线性拟合。
-                  </p>
-                  {metricKey === "voltageV" && (
-                    <p className="db-help">
-                      基于所选电流区间 V-I 线性拟合；1 V/A = 1
-                      Ω。此值为区域估计，不等同于器件小信号动态电阻。
-                    </p>
-                  )}
                 </div>
               )}
-              <p className="db-help">
-                先点击实测点设置 A，再设置 B，之后移动激活游标。下拉框和上一点 /
-                下一点支持键盘操作，独立于当前测试点。
-                {metricKey === "powerW" ? "局部增长率取相邻有效实测点，跳过等电流点。" : ""}
-              </p>
             </>
           )}
         </>

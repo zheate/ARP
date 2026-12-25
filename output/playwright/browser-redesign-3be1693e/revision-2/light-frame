@@ -1,0 +1,7 @@
+[
+  '||0,0,0,0||||160,190,1020,530',
+  '170,56,998,40||160,190,1020,530||||160,190,1020,530',
+  '170,56,998,40|270,65,124,23|160,190,1020,530|168,198,498,253|188,316,458,61|188,377,458,74|160,190,1020,530'
+]
+1180 720 navigation stable, search stable, peak location OK, overflow checks OK
+1536 864 navigation stable, search stable, peak location OK, overflow checks OK

@@ -216,6 +216,7 @@ const TitlebarActions = memo(function TitlebarActions({ active, canPause, comman
 })
 
 function AppTitlebar({
+  dataControls,
   agingControls,
   automaticControls,
   manualControls,
@@ -226,6 +227,7 @@ function AppTitlebar({
   run,
   coupling,
 }: {
+  dataControls?: ReactNode
   agingControls?: ReactNode
   automaticControls?: ReactNode
   manualControls?: ReactNode
@@ -248,6 +250,7 @@ function AppTitlebar({
       </div>
       {automaticControls}
       {manualControls}
+      {dataControls}
       {agingControls ?? <TitlebarActions active={active} canPause={canPause} commandPending={commandPending} run={run} coupling={coupling} />}
     </header>
   )
@@ -306,6 +309,7 @@ function LicensedApp({
   const [accentTheme, setAccentTheme] = useState<AccentTheme>(getStoredAccentTheme)
   const [curveLineStyle, setCurveLineStyle] = useState<CurveLineStyle>(getStoredCurveLineStyle)
   const [latestPointMarkerStyle, setLatestPointMarkerStyle] = useState<LatestPointMarkerStyle>(getStoredLatestPointMarkerStyle)
+  const [dataHost, setDataHost] = useState<HTMLDivElement | null>(null)
   const [agingHost, setAgingHost] = useState<HTMLDivElement | null>(null)
   const currentView: SnapshotView = page === "aging" ? "data" : page === "settings" ? "automatic" : page
   const { snapshot, error, currentCommandRejected, commandPending, pendingCommand, command } = useBackendSnapshot(currentView)
@@ -688,6 +692,7 @@ function LicensedApp({
           busy: coupling.busy,
           enter: coupling.enter,
         } : undefined}
+        dataControls={page === "data" ? <div className="db-toolbar-host" ref={setDataHost} /> : undefined}
         agingControls={page === "aging" ? <div className="aging-toolbar" ref={setAgingHost} /> : undefined}
         automaticControls={page === "automatic" ? <div className="automatic-titlebar-controls" ref={setAutomaticToolbarHost} /> : undefined}
         manualControls={page === "manual" ? <ManualSampleControls config={config} tecTemperature={snapshot?.tec?.testTemperatureC} update={update} active={operational} controlsAllowed={snapshot?.safety.manualControlsAllowed === true} pending={commandPending} pendingPointCount={snapshot?.manualTest?.pendingCount ?? 0} run={run} /> : undefined}
@@ -776,6 +781,7 @@ function LicensedApp({
             stopAll={() => run("app.stopAll")} lineStyle={curveLineStyle} />
           <div className="db-page-host min-h-0 flex-1" style={{ display: page === "data" ? "flex" : "none", flexDirection: "column" }}>
             {dataBrowserVisited && <DataBrowserPage
+              toolbarHost={dataHost}
               visible={page === "data"}
               defaultDirectory={config.outputDir}
               enabled={operational && !automaticInteractionLocked}

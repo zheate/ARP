@@ -1,12 +1,11 @@
 import { NativeSelect } from "@/components/native-select"
-import { CanvasLineChart } from "@/components/canvas-line-chart"
+import { ReportChart } from "@/components/report-chart"
 import { TestConditionDiff } from "@/components/data-browser-conditions"
 import { Button } from "@/components/ui/button"
 import { sendBackendRequest } from "@/lib/backend"
 import {
 DATA_METRICS,
 MAX_COMPARISONS,
-SERIES_COLORS,
 commonMeasuredCurrents,
 firstLatestChange,
 historyMetricRows,
@@ -149,14 +148,7 @@ export function ProductHistory({
         .map((row) => ({ time: row.record.timeMs, value: row.value })),
     [rows],
   )
-  const times = useMemo(() => [...new Set(chartRows.map((r) => r.time))], [chartRows])
-  const ticks = times.filter(
-    (_, i) => i === 0 || i === times.length - 1 || i === Math.floor(times.length / 2),
-  )
-  const values = chartRows.flatMap((r) => (r.value === null ? [] : [r.value]))
-  const low = values.length ? Math.min(...values) : 0,
-    high = values.length ? Math.max(...values) : 1
-  const padding = Math.max((high - low) * 0.12, definition.unit === "nm" ? 0.02 : 0.2)
+  const hasValues = chartRows.some(row => row.value !== null)
   const datedRecords = records.filter((r) => validTestTime(r.timeMs))
   const endpoints =
     complete && change.first && change.latest && change.first.record.id !== change.latest.record.id
@@ -182,13 +174,10 @@ export function ProductHistory({
           比较所选 {chosen.length} 条
         </Button>
       </div>
-      <p className="db-help">
-        测试数据库 · 精确相同 SN · 时间升序 · {timeText(datedRecords[0]?.timeMs)} 至{" "}
-        {timeText(datedRecords[datedRecords.length - 1]?.timeMs)}。
-        {records.length - datedRecords.length} 条时间未记录，保留在时间线末尾，不参与时间趋势及首次
-        / 最新。
-      </p>
-      {busy && <p role="status">正在按需读取 {records.length} 次测试的实测点…</p>}
+      {datedRecords.length < records.length && (
+        <p role="status">{records.length - datedRecords.length} 条记录缺少时间，已排除出趋势和首末对比</p>
+      )}
+      {busy && <p role="status">正在读取履历…</p>}
       {!!errors.length && (
         <div role="alert" className="db-notice">
           部分履历读取失败，共同电流、趋势和首次 / 最新暂不可计算。
@@ -235,11 +224,6 @@ export function ProductHistory({
           </NativeSelect>
         </label>
       </div>
-      <p className="db-help">
-        共同电流按 6
-        位小数匹配，不插值；重复电流点显示为不可比较。最大功率可能来自不同电流，请同时核对对应电流。FWHM
-        为半高全宽，PIB 为带内功率占比，SMSR 为边模抑制比。
-      </p>
       <div className="db-chart-title">
         <strong>
           {metric === "maxPower"
@@ -250,47 +234,31 @@ export function ProductHistory({
         <span>{definition.unit}</span>
       </div>
       <div className="db-chart db-history-chart">
-        {complete && values.length && (metric === "maxPower" || current !== null) ? (
-          <CanvasLineChart
+        {complete && hasValues && (metric === "maxPower" || current !== null) ? (
+          <ReportChart
             data={chartRows}
             xKey="time"
-            xDomain={
-              times.length > 1
-                ? [times[0], times[times.length - 1]]
-                : [times[0] - 1000, times[0] + 1000]
-            }
-            xTicks={ticks}
-            xValueFormatter={(time) => timeText(time).slice(5, 16)}
-            yDomain={[low - padding, high + padding]}
             lines={[
               {
                 key: "value",
                 label: metric === "maxPower" ? "最大实测功率" : definition.label,
-                color: SERIES_COLORS[0],
+                color: "var(--app-accent)",
                 showPoints: true,
-                pointSize: 6,
-                interpolation: "linear",
               },
             ]}
             ariaLabel="产品履历时间趋势"
             yLabel={`${definition.label} (${definition.unit})`}
-            preserveAllPoints
           />
         ) : (
           <div className="db-empty">{busy ? "读取履历中…" : "没有可绘制的有效时间与指标数据"}</div>
         )}
-        <span className="db-axis-label">测试时间（详见时间线来源）</span>
+        <span className="db-axis-label">测试时间</span>
       </div>
       {complete && (
         <>
           <div className="db-chart-title">
             <strong>首次 / 最新（计算变化）</strong>
-            <span>最早 / 最晚有效时间，不跳过端点缺测</span>
           </div>
-          <p className="db-help">
-            首次 {timeText(change.first?.record.timeMs)} / 最新{" "}
-            {timeText(change.latest?.record.timeMs)}；文件修改时间会在下方逐条注明。
-          </p>
           <div className="db-table-scroll">
             <table className="db-data-table">
               <thead>
@@ -337,14 +305,15 @@ export function ProductHistory({
       )}
       <div className="db-chart-title">
         <strong>测试时间线</strong>
-        <span>时间相同时按会话 ID、记录 ID 稳定排序</span>
       </div>
       <div className="db-table-scroll">
         <table className="db-data-table db-history-table">
           <thead>
             <tr>
               <th>比较 / 测试时间</th>
-              <th>类型 / 测试站 / 温度</th>
+              <th>类型</th>
+              <th>测试站</th>
+              <th>温度</th>
               <th>点数</th>
               <th>最大功率 @ 电流</th>
               <th>最大测试电流</th>
@@ -369,12 +338,8 @@ export function ProductHistory({
                         }
                         onChange={() => onToggle(record)}
                       />
-                      <button onClick={() => onView(record)}>{timeText(record.timeMs)}</button>
+                      <button title={record.sessionId || record.id} onClick={() => onView(record)}>{timeText(record.timeMs)}{record.timeSource === "modified" && "（文件修改时间）"}</button>
                     </label>
-                    <small>
-                      {record.timeSource === "modified" ? "文件修改时间" : "会话时间"} ·{" "}
-                      {record.sessionId || record.id}
-                    </small>
                   </td>
                   <td>
                     {record.testMode === "automatic"
@@ -382,10 +347,9 @@ export function ProductHistory({
                       : record.testMode === "manual"
                         ? "手动测试"
                         : record.testMode || "类型未记录"}
-                    <small>
-                      {record.station || "测试站未记录"} · {record.temperature || "温度未记录"}
-                    </small>
                   </td>
+                  <td>{record.station || "—"}</td>
+                  <td>{record.temperature || "—"}</td>
                   <td>{record.pointCount}</td>
                   <td>
                     {numberText(row?.maxPowerPoint?.powerW)} W @{" "}
@@ -393,8 +357,9 @@ export function ProductHistory({
                   </td>
                   <td>{numberText(row?.maximumCurrentA)} A</td>
                   <td>
-                    {numberText(row?.value)} {definition.unit}
-                    <small>{row?.status ?? (busy ? "读取中" : "读取失败")}</small>
+                    {!row ? (busy ? "读取中" : "读取失败") : row.value === null ? row.status : (
+                      <>{numberText(row.value)} {definition.unit}{row.status === "容差匹配" && "（容差匹配）"}</>
+                    )}
                   </td>
                 </tr>
               )
@@ -403,12 +368,7 @@ export function ProductHistory({
         </table>
       </div>
       {endpoints.length === 2 && (
-        <>
-          <p className="db-help">
-            首次 / 最新测试条件变化，基准为首次。选择 2–5 条记录可在比较模式中逐列核对。
-          </p>
-          <TestConditionDiff details={endpoints} baselineRecordId={endpoints[0].record.id} />
-        </>
+        <TestConditionDiff details={endpoints} baselineRecordId={endpoints[0].record.id} />
       )}
     </section>
   )

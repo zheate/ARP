@@ -1,4 +1,8 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useReportViewport } from "@/hooks/use-report-viewport"
+import { spectrumRange } from "@/lib/report-ranges"
+import { useReportPlot } from "@/components/report-chart"
+import type { LineSeriesOption } from "echarts/charts"
 import { Activity } from "lucide-react"
 import type { SpectrumSeries } from "@/lib/data-browser"
 import "./spectral-waterfall-chart.css"
@@ -9,7 +13,6 @@ interface SpectralWaterfallChartProps {
 }
 
 type WaterfallMode = "heatmap" | "ridge"
-type ZoomMode = "focus" | "full"
 
 const CHART_FONT_FAMILY = "ui-monospace, SFMono-Regular, monospace"
 
@@ -61,11 +64,54 @@ function getInfernoColor(t: number): string {
   return `rgb(${r},${g},${b})`
 }
 
+function SpectrumRidges({ spectra, domain }: {
+  spectra: SpectrumSeries[]
+  domain: { minWl: number; maxWl: number; globalMaxInt: number }
+}) {
+  const { host } = useReportPlot(element => {
+    const count = spectra.length
+    const gain = Math.max(1, count - 1) * 36 / Math.max(1, element.clientHeight - 120)
+    const level = (row: number, raw: number) =>
+      row + gain * Math.max(0, Math.min(1, raw / domain.globalMaxInt))
+    const series: LineSeriesOption[] = spectra.map((scan, row) => {
+      const color = getInfernoColor(.3 + .65 * row / Math.max(1, count - 1))
+      return {
+        type: "line", z: count - row, name: scan.currentA + " A", showSymbol: false,
+        data: scan.wavelengthNm.map((wl, i) => [wl, level(row, scan.intensity[i] ?? 0)]),
+        lineStyle: { color, width: 1.8 },
+        areaStyle: { origin: row, color, opacity: .23 },
+        silent: true, smooth: false, sampling: "none",
+      }
+    })
+    series.push({
+      type: "line", z: count + 1, silent: true,
+      data: spectra.map((scan, row) => [scan.peakWavelengthNm, level(row, scan.maxIntensity)]),
+      lineStyle: { color: "#ffe4ac", type: "dashed", width: 1.3 },
+      symbol: "circle", symbolSize: 5, itemStyle: { color: "#fff" },
+    })
+    return {
+      animation: false,
+      grid: { top: 22, bottom: 36, left: 14, right: 22, outerBoundsMode: "same" },
+      xAxis: {
+        type: "value", min: domain.minWl, max: domain.maxWl, name: "波长 (nm)", nameLocation: "center", nameGap: 30,
+        nameTextStyle: { color: "#c0c8d5" }, axisLabel: { hideOverlap: true, color: "#c0c8d5" },
+        axisLine: { show: false }, axisTick: { show: false }, splitLine: { lineStyle: { color: "#262831" } },
+      },
+      yAxis: {
+        type: "value", min: 0, max: count - 1 + gain, interval: Math.max(1, Math.ceil(count / 10)),
+        axisLabel: { color: "#c0c8d5", formatter: (row: number) => spectra[row] ? spectra[row].currentA.toFixed(2) + " A" : "" },
+        splitLine: { show: false },
+      },
+      series,
+    }
+  })
+  return <div ref={host} role="img" aria-label="光谱演化瀑布脊线图" className="h-full w-full" />
+}
+
 export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
   spectra,
 }: SpectralWaterfallChartProps) {
   const [mode, setMode] = useState<WaterfallMode>("heatmap")
-  const [zoomMode, setZoomMode] = useState<ZoomMode>("focus")
   const [hoveredData, setHoveredData] = useState<{
     currentA: number
     wavelengthNm: number
@@ -87,56 +133,17 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
       .sort((a, b) => a.currentA - b.currentA)
   }, [spectra])
 
-  // Compute full wavelength range and peak-focus range
-  const domain = useMemo(() => {
-    if (validSeries.length === 0) {
-      return { minWl: 960, maxWl: 990, globalMaxInt: 1 }
-    }
-
-    let minFullWl = Infinity
-    let maxFullWl = -Infinity
-    let globalMaxInt = 0
-    let minPeakWl = Infinity
-    let maxPeakWl = -Infinity
-
-    for (const s of validSeries) {
-      const firstWl = s.wavelengthNm[0] ?? 0
-      const lastWl = s.wavelengthNm[s.wavelengthNm.length - 1] ?? 0
-      minFullWl = Math.min(minFullWl, Math.min(firstWl, lastWl))
-      maxFullWl = Math.max(maxFullWl, Math.max(firstWl, lastWl))
-
-      let localMax = 0
-      let localPeakWl = firstWl
-      for (let i = 0; i < s.intensity.length; i++) {
-        const val = s.intensity[i] ?? 0
-        if (val > localMax) {
-          localMax = val
-          localPeakWl = s.wavelengthNm[i] ?? localPeakWl
-        }
-      }
-      globalMaxInt = Math.max(globalMaxInt, localMax)
-      minPeakWl = Math.min(minPeakWl, localPeakWl)
-      maxPeakWl = Math.max(maxPeakWl, localPeakWl)
-    }
-
-    if (!Number.isFinite(minFullWl)) minFullWl = 960
-    if (!Number.isFinite(maxFullWl)) maxFullWl = 990
-    if (globalMaxInt <= 0) globalMaxInt = 1
-
-    // Focus range: around all detected peak wavelengths ± 5nm padding
-    const focusCenter = (minPeakWl + maxPeakWl) / 2
-    const focusSpan = Math.max(8, (maxPeakWl - minPeakWl) + 8)
-    const focusMin = Math.max(minFullWl, focusCenter - focusSpan / 2)
-    const focusMax = Math.min(maxFullWl, focusCenter + focusSpan / 2)
-
-    return {
-      minWl: zoomMode === "focus" ? focusMin : minFullWl,
-      maxWl: zoomMode === "focus" ? focusMax : maxFullWl,
-      fullMinWl: minFullWl,
-      fullMaxWl: maxFullWl,
-      globalMaxInt,
-    }
-  }, [validSeries, zoomMode])
+  const bounds = useMemo(() => spectrumRange(validSeries.map(scan =>
+    scan.wavelengthNm.map((x, i) => [x, scan.intensity[i]] as const)
+  )), [validSeries])
+  const viewport = useReportViewport(validSeries, bounds, element => {
+    if (!canvasRef.current) return { left: 0, width: element.clientWidth }
+    const { padLeft, plotW } = chartLayout(canvasRef.current, validSeries)
+    return { left: padLeft, width: plotW }
+  })
+  const domain = useMemo(() => ({
+    minWl: viewport.range[0], maxWl: viewport.range[1], globalMaxInt: bounds.maximum,
+  }), [viewport.range, bounds])
 
   // Key physical metrics: Center Wavelength (λc) Drift, Least-Squares Linear Fit, Slope dλc/dI, and R²
   const physicsMetrics = useMemo(() => {
@@ -174,14 +181,11 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
     return {
       firstCurrentA: first.currentA,
       lastCurrentA: last.currentA,
-      firstPeakWl: first.peakWavelengthNm,
-      lastPeakWl: last.peakWavelengthNm,
       deltaWl,
       deltaCurrentA,
       slope,
       r2,
       maxIntensity: domain.globalMaxInt,
-      stepCount: n,
     }
   }, [validSeries, domain.globalMaxInt])
 
@@ -214,7 +218,7 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
     const minWl = domain.minWl
     const maxWl = domain.maxWl
     const wlSpan = Math.max(0.001, maxWl - minWl)
-    const maxInt = Math.max(1, domain.globalMaxInt)
+    const maxInt = domain.globalMaxInt
 
     // Draw X-axis ticks (Wavelength)
     ctx.fillStyle = "#b1b6c0"
@@ -226,7 +230,7 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
     for (let i = 0; i < tickCount; i++) {
       const wlVal = minWl + i * wlStep
       const x = padLeft + ((wlVal - minWl) / wlSpan) * plotW
-      ctx.fillText(`${wlVal.toFixed(1)}`, x, padTop + plotH + fontSize + 8)
+      ctx.fillText(`${wlVal.toFixed(wlSpan < 1 ? 3 : wlSpan < 5 ? 2 : 1)}`, x, padTop + plotH + fontSize + 8)
       ctx.strokeStyle = "rgba(255, 255, 255, 0.07)"
       ctx.lineWidth = 1
       ctx.beginPath()
@@ -236,238 +240,113 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
     }
     ctx.fillText("中心波长 λ (nm)", padLeft + plotW / 2, padTop + plotH + fontSize * 2 + 16)
 
-    if (mode === "heatmap") {
-      // --- 2D HEATMAP ---
-      const rowCount = validSeries.length
-      const rowH = plotH / rowCount
+    // --- 2D HEATMAP ---
+    const rowCount = validSeries.length
+    const rowH = plotH / rowCount
 
-      // Y-axis ticks (Current)
-      ctx.textAlign = "right"
-      validSeries.forEach((series, idx) => {
-        const yCenter = padTop + plotH - (idx + 0.5) * rowH
-        // Show tick label on every few rows to prevent overlapping
-        if (rowCount <= 10 || idx === 0 || idx === rowCount - 1 || idx % Math.ceil(rowCount / 8) === 0) {
-          ctx.fillStyle = "#b1b6c0"
-          ctx.fillText(`${series.currentA.toFixed(2)}A`, padLeft - 8, yCenter + 4)
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.05)"
-          ctx.beginPath()
-          ctx.moveTo(padLeft, yCenter)
-          ctx.lineTo(padLeft + plotW, yCenter)
-          ctx.stroke()
-        }
-
-        // Render heatmap row
-        const wls = series.wavelengthNm
-        const ints = series.intensity
-        const pointCount = wls.length
-        if (pointCount < 2) return
-
-        const yTop = padTop + plotH - (idx + 1) * rowH
-        const cellH = rowH + 0.5
-
-        // Draw discrete cells across visible range
-        for (let i = 0; i < pointCount; i++) {
-          const wl = wls[i] ?? 0
-          if (wl < minWl || wl > maxWl) continue
-
-          const nextWl = (i < pointCount - 1 ? wls[i + 1] : wl) ?? wl
-          const cellW = Math.max(1, ((nextWl - wl) / wlSpan) * plotW + 0.5)
-          const cellX = padLeft + ((wl - minWl) / wlSpan) * plotW
-
-          const norm = Math.max(0, Math.min(1, (ints[i] ?? 0) / maxInt))
-          ctx.fillStyle = getInfernoColor(norm)
-          ctx.fillRect(cellX, yTop, cellW, cellH)
-        }
-      })
-
-      // Initial Center Wavelength baseline reference line (λc初值)
-      const initialPeakWl = validSeries[0]?.peakWavelengthNm
-      if (initialPeakWl && initialPeakWl >= minWl && initialPeakWl <= maxWl) {
-        const initX = padLeft + ((initialPeakWl - minWl) / wlSpan) * plotW
-        ctx.strokeStyle = "rgba(148, 163, 184, 0.45)"
-        ctx.lineWidth = 1
-        ctx.setLineDash([2, 4])
-        ctx.beginPath()
-        ctx.moveTo(initX, padTop)
-        ctx.lineTo(initX, padTop + plotH)
-        ctx.stroke()
-        ctx.setLineDash([])
-
+    // Y-axis ticks (Current)
+    ctx.textAlign = "right"
+    validSeries.forEach((series, idx) => {
+      const yCenter = padTop + plotH - (idx + 0.5) * rowH
+      // Show tick label on every few rows to prevent overlapping
+      if (rowCount <= 10 || idx === 0 || idx === rowCount - 1 || idx % Math.ceil(rowCount / 8) === 0) {
         ctx.fillStyle = "#b1b6c0"
-        ctx.font = `${fontSize}px ${CHART_FONT_FAMILY}`
-        ctx.textAlign = "left"
-        const initialLabel = `λc初值: ${initialPeakWl.toFixed(2)} nm`
-        const labelX = Math.max(padLeft, Math.min(initX + 4, padLeft + plotW - ctx.measureText(initialLabel).width))
-        ctx.fillText(initialLabel, labelX, padTop - 8)
-      }
-
-      // Center wavelength drift trajectory connecting peaks
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.7)"
-      ctx.lineWidth = 1.5
-      ctx.setLineDash([3, 3])
-      ctx.beginPath()
-      validSeries.forEach((series, idx) => {
-        const px = padLeft + ((series.peakWavelengthNm - minWl) / wlSpan) * plotW
-        const py = padTop + plotH - (idx + 0.5) * rowH
-        if (idx === 0) ctx.moveTo(px, py)
-        else ctx.lineTo(px, py)
-      })
-      ctx.stroke()
-      ctx.setLineDash([])
-
-      // Draw small circle on each center wavelength peak
-      ctx.fillStyle = "#ffffff"
-      validSeries.forEach((series, idx) => {
-        const px = padLeft + ((series.peakWavelengthNm - minWl) / wlSpan) * plotW
-        const py = padTop + plotH - (idx + 0.5) * rowH
-        if (px >= padLeft && px <= padLeft + plotW) {
-          ctx.beginPath()
-          ctx.arc(px, py, 2.5, 0, Math.PI * 2)
-          ctx.fill()
-        }
-      })
-
-      // In-chart slope callout badge directly along the center wavelength drift trajectory
-      if (validSeries.length >= 2 && physicsMetrics) {
-        const midIdx = Math.floor(validSeries.length / 2)
-        const midSeries = validSeries[midIdx]
-        if (midSeries) {
-          const px = padLeft + ((midSeries.peakWavelengthNm - minWl) / wlSpan) * plotW
-          const py = padTop + plotH - (midIdx + 0.5) * rowH
-          const slopeSign = physicsMetrics.slope >= 0 ? "+" : ""
-          ctx.font = `bold ${fontSize}px ${CHART_FONT_FAMILY}`
-          const slopeValue = `dλc/dI = ${slopeSign}${physicsMetrics.slope.toFixed(3)} nm/A`
-          const fullSlopeText = `中心波长斜率 ${slopeValue}`
-          const slopeText = ctx.measureText(fullSlopeText).width + 24 <= plotW ? fullSlopeText : slopeValue
-          const textW = ctx.measureText(slopeText).width
-          const badgeW = textW + 16
-          const badgeH = fontSize + 16
-          const badgeX = Math.max(padLeft + 4, Math.min(px + 18 + badgeW < padLeft + plotW ? px + 18 : px - 18 - badgeW, padLeft + plotW - badgeW - 4))
-          const badgeY = py - badgeH / 2
-
-          // Leader line
-          ctx.strokeStyle = "rgba(251, 191, 36, 0.7)"
-          ctx.lineWidth = 1
-          ctx.setLineDash([])
-          ctx.beginPath()
-          ctx.moveTo(px, py)
-          ctx.lineTo(badgeX + (px < badgeX ? 0 : badgeW), py)
-          ctx.stroke()
-
-          // Badge box
-          ctx.fillStyle = "rgba(12, 13, 16, 0.94)"
-          ctx.strokeStyle = "rgba(251, 191, 36, 0.9)"
-          ctx.lineWidth = 1.2
-          ctx.beginPath()
-          if (typeof ctx.roundRect === "function") {
-            ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 4)
-          } else {
-            ctx.rect(badgeX, badgeY, badgeW, badgeH)
-          }
-          ctx.fill()
-          ctx.stroke()
-
-          // Badge text
-          ctx.fillStyle = "#fbbf24"
-          ctx.textAlign = "center"
-          ctx.textBaseline = "middle"
-          ctx.fillText(slopeText, badgeX + badgeW / 2, py)
-        }
-      }
-    } else {
-      // --- 3D RIDGE WATERFALL ---
-      ctx.textAlign = "right"
-      ctx.fillStyle = "#b1b6c0"
-      const first = validSeries[0]
-      const last = validSeries[validSeries.length - 1]
-      if (last) ctx.fillText(`${last.currentA.toFixed(2)}A`, padLeft - 8, padTop + 24)
-      if (first) ctx.fillText(`${first.currentA.toFixed(2)}A`, padLeft - 8, padTop + plotH - 10)
-
-      const rowCount = validSeries.length
-      // Painter's algorithm: draw from back (highest current / top of plot)
-      // to front (lowest current / bottom of plot) so peaks in foreground
-      // rise up naturally over the background curves without getting clipped
-      // by the background baseline fill.
-      for (let idx = rowCount - 1; idx >= 0; idx--) {
-        const series = validSeries[idx]
-        if (!series) continue
-        const progress = idx / Math.max(1, rowCount - 1)
-        const yBase = padTop + plotH - 14 - progress * (plotH - 52)
-        const xOffset = progress * 14
-
-        const wls = series.wavelengthNm
-        const ints = series.intensity
-        const pointCount = wls.length
-        if (pointCount < 2) continue
-
+        ctx.fillText(`${series.currentA.toFixed(2)}A`, padLeft - 8, yCenter + 4)
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.05)"
         ctx.beginPath()
-        ctx.moveTo(padLeft + xOffset, yBase)
-
-        for (let i = 0; i < pointCount; i++) {
-          const wl = wls[i] ?? 0
-          if (wl < minWl || wl > maxWl) continue
-          const x = padLeft + xOffset + ((wl - minWl) / wlSpan) * (plotW - 20)
-          const norm = Math.max(0, Math.min(1, (ints[i] ?? 0) / maxInt))
-          const y = yBase - norm * 36
-          ctx.lineTo(x, y)
-        }
-
-        ctx.lineTo(padLeft + xOffset + (plotW - 20), yBase)
-        ctx.closePath()
-
-        // Fill background to occlude layers behind
-        ctx.fillStyle = "#0c0d10"
-        ctx.fill()
-
-        // Gradient colored outline
-        const strokeColor = getInfernoColor(0.25 + progress * 0.7)
-        ctx.strokeStyle = strokeColor
-        ctx.lineWidth = idx === rowCount - 1 ? 2 : 1.2
+        ctx.moveTo(padLeft, yCenter)
+        ctx.lineTo(padLeft + plotW, yCenter)
         ctx.stroke()
       }
 
-      // Center wavelength peak trajectory line across 3D ridges
-      ctx.strokeStyle = "rgba(251, 191, 36, 0.75)"
-      ctx.lineWidth = 1.5
-      ctx.setLineDash([3, 3])
+      // Render heatmap row
+      const wls = series.wavelengthNm
+      const ints = series.intensity
+      const pointCount = wls.length
+      if (pointCount < 2) return
+
+      const yTop = padTop + plotH - (idx + 1) * rowH
+      const cellH = rowH + 0.5
+
+      // Draw discrete cells across visible range
+      for (let i = 0; i < pointCount; i++) {
+        const wl = wls[i]
+        if (!Number.isFinite(wl) || !Number.isFinite(ints[i])) continue
+        // Each sample owns the band between the adjacent midpoints, also
+        // for descending wavelength grids or a zoomed view between samples.
+        const edgeA = i ? (wl + wls[i - 1]) / 2 : wl
+        const edgeB = i + 1 < pointCount ? (wl + wls[i + 1]) / 2 : wl
+        const lo = Math.max(minWl, Math.min(edgeA, edgeB))
+        const hi = Math.min(maxWl, Math.max(edgeA, edgeB))
+        if (hi < lo) continue
+        const cellX = padLeft + ((lo - minWl) / wlSpan) * plotW
+        const cellW = Math.max(1, (hi - lo) / wlSpan * plotW + .5)
+
+        const norm = Math.max(0, Math.min(1, (ints[i] ?? 0) / maxInt))
+        ctx.fillStyle = getInfernoColor(norm)
+        ctx.fillRect(cellX, yTop, Math.min(cellW, padLeft + plotW - cellX), cellH)
+      }
+    })
+
+    // Initial Center Wavelength baseline reference line (λc初值)
+    const initialPeakWl = validSeries[0]?.peakWavelengthNm
+    if (initialPeakWl && initialPeakWl >= minWl && initialPeakWl <= maxWl) {
+      const initX = padLeft + ((initialPeakWl - minWl) / wlSpan) * plotW
+      ctx.strokeStyle = "rgba(148, 163, 184, 0.45)"
+      ctx.lineWidth = 1
+      ctx.setLineDash([2, 4])
       ctx.beginPath()
-      validSeries.forEach((series, idx) => {
-        const progress = idx / Math.max(1, rowCount - 1)
-        const yBase = padTop + plotH - 14 - progress * (plotH - 52)
-        const xOffset = progress * 14
-        const px = padLeft + xOffset + ((series.peakWavelengthNm - minWl) / wlSpan) * (plotW - 20)
-        const norm = Math.max(0, Math.min(1, series.maxIntensity / maxInt))
-        const py = yBase - norm * 36
-        if (idx === 0) ctx.moveTo(px, py)
-        else ctx.lineTo(px, py)
-      })
+      ctx.moveTo(initX, padTop)
+      ctx.lineTo(initX, padTop + plotH)
       ctx.stroke()
       ctx.setLineDash([])
 
-      // Draw dot on each 3D ridge center wavelength peak
-      ctx.fillStyle = "#ffffff"
-      validSeries.forEach((series, idx) => {
-        const progress = idx / Math.max(1, rowCount - 1)
-        const yBase = padTop + plotH - 14 - progress * (plotH - 52)
-        const xOffset = progress * 14
-        const px = padLeft + xOffset + ((series.peakWavelengthNm - minWl) / wlSpan) * (plotW - 20)
-        const norm = Math.max(0, Math.min(1, series.maxIntensity / maxInt))
-        const py = yBase - norm * 36
-        if (px >= padLeft && px <= padLeft + plotW) {
-          ctx.beginPath()
-          ctx.arc(px, py, 2.5, 0, Math.PI * 2)
-          ctx.fill()
-        }
-      })
+      ctx.fillStyle = "#b1b6c0"
+      ctx.font = `${fontSize}px ${CHART_FONT_FAMILY}`
+      ctx.textAlign = "left"
+      const initialLabel = `λc初值: ${initialPeakWl.toFixed(2)} nm`
+      const labelX = Math.max(padLeft, Math.min(initX + 4, padLeft + plotW - ctx.measureText(initialLabel).width))
+      ctx.fillText(initialLabel, labelX, padTop - 8)
     }
 
+    ctx.save()
+    ctx.beginPath()
+    ctx.rect(padLeft, padTop, plotW, plotH)
+    ctx.clip()
+    // Center wavelength drift trajectory connecting peaks
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.7)"
+    ctx.lineWidth = 1.5
+    ctx.setLineDash([3, 3])
+    ctx.beginPath()
+    validSeries.forEach((series, idx) => {
+      const px = padLeft + ((series.peakWavelengthNm - minWl) / wlSpan) * plotW
+      const py = padTop + plotH - (idx + 0.5) * rowH
+      if (idx === 0) ctx.moveTo(px, py)
+      else ctx.lineTo(px, py)
+    })
+    ctx.stroke()
+    ctx.setLineDash([])
+
+    // Draw small circle on each center wavelength peak
+    ctx.fillStyle = "#ffffff"
+    validSeries.forEach((series, idx) => {
+      const px = padLeft + ((series.peakWavelengthNm - minWl) / wlSpan) * plotW
+      const py = padTop + plotH - (idx + 0.5) * rowH
+      if (px >= padLeft && px <= padLeft + plotW) {
+        ctx.beginPath()
+        ctx.arc(px, py, 2.5, 0, Math.PI * 2)
+        ctx.fill()
+      }
+    })
+
+    ctx.restore()
     // Border
     ctx.strokeStyle = "rgba(255, 255, 255, 0.15)"
     ctx.lineWidth = 1
     ctx.strokeRect(padLeft, padTop, plotW, plotH)
 
     ctx.restore()
-  }, [domain, mode, validSeries, physicsMetrics])
+  }, [domain, mode, validSeries])
 
   // Mouse inspector handler
   const handleMouseMove = useCallback((event: React.MouseEvent<HTMLCanvasElement>) => {
@@ -520,6 +399,7 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
   }, [domain, mode, validSeries])
 
   useEffect(() => {
+    setHoveredData(null)
     renderCanvas()
   }, [renderCanvas])
 
@@ -551,9 +431,6 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
       <div className="spectral-waterfall db-empty p-8 text-center border border-dashed border-border rounded-xl bg-card/40 my-4">
         <Activity size={32} className="mx-auto text-muted-foreground/60 mb-2" />
         <h4 className="sw-title font-semibold text-foreground">此记录未包含完整光谱数据</h4>
-        <p className="sw-caption text-muted-foreground mt-1 max-w-md mx-auto">
-          当前测试文件仅保存了标量 LIV 指标（功率、电压、效率等），未在测试时启用或记录光谱仪波长阵列。可在后续测试时确保光谱仪已勾选保存。
-        </p>
       </div>
     )
   }
@@ -565,9 +442,6 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <Activity size={16} className="text-primary" />
           <span className="sw-title font-medium text-foreground">光谱演化瀑布图</span>
-          <span className="sw-caption text-muted-foreground font-mono">
-            {validSeries.length} 个电流步进 · {domain.minWl.toFixed(1)}~{domain.maxWl.toFixed(1)} nm
-          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -576,11 +450,11 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
             <button
               type="button"
               className={`px-2 py-1 rounded font-medium transition-all ${
-                zoomMode === "focus"
+                viewport.mode === "auto"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
               }`}
-              onClick={() => setZoomMode("focus")}
+              onClick={() => viewport.choose("auto")}
               title="聚焦在中心波长与边模漂移核心区域"
             >
               主模聚焦
@@ -588,11 +462,11 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
             <button
               type="button"
               className={`px-2 py-1 rounded font-medium transition-all ${
-                zoomMode === "full"
+                viewport.mode === "full"
                   ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
               }`}
-              onClick={() => setZoomMode("full")}
+              onClick={() => viewport.choose("full")}
               title="展开查看全波段光谱"
             >
               全波段
@@ -627,36 +501,19 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
         </div>
       </div>
 
-      {/* Canvas Area */}
-      <div className="sw-plot relative bg-[#0c0d10] border border-border rounded-xl overflow-hidden shadow-inner">
-        <canvas
+      {/* Shared wavelength bounds and normalization for both views. */}
+      <div ref={viewport.surface} onDoubleClick={() => viewport.choose("auto")} className="sw-plot relative bg-[#0c0d10] border border-border rounded-xl overflow-hidden shadow-inner">
+        {mode === "ridge" ? <SpectrumRidges spectra={validSeries} domain={domain} /> : <canvas
           ref={canvasRef}
           role="img"
-          aria-label={mode === "heatmap" ? "光谱演化热力图" : "光谱演化瀑布脊线图"}
+          aria-label="光谱演化热力图"
           className="w-full h-full block cursor-crosshair"
           onMouseMove={handleMouseMove}
           onMouseLeave={() => setHoveredData(null)}
-        />
-
-        {/* Top-Right In-Chart HUD Badge */}
-        {physicsMetrics && (
-          <div className="absolute top-3 right-3 flex flex-col items-end gap-1.5 pointer-events-none select-none">
-            <div className="bg-zinc-950/85 backdrop-blur-md border border-zinc-700/80 px-3 py-2 rounded-lg shadow-xl text-right">
-              <div className="sw-caption text-zinc-400 font-medium tracking-wide">中心波长温漂斜率 dλc/dI</div>
-              <div className="sw-hud-value font-mono font-bold text-amber-400">
-                {physicsMetrics.slope >= 0 ? "+" : ""}{physicsMetrics.slope.toFixed(3)} <span className="sw-caption font-normal text-amber-300/80">nm/A</span>
-              </div>
-              <div className="flex items-center justify-end gap-2 sw-caption font-mono text-zinc-400 mt-0.5">
-                <span>Δλc: <strong className="text-cyan-400">{physicsMetrics.deltaWl >= 0 ? "+" : ""}{physicsMetrics.deltaWl.toFixed(3)} nm</strong></span>
-                <span className="text-zinc-600">|</span>
-                <span>R²: <strong className="text-emerald-400">{physicsMetrics.r2.toFixed(3)}</strong></span>
-              </div>
-            </div>
-          </div>
-        )}
+        />}
 
         {/* Hover Inspector Tooltip */}
-        {hoveredData && (
+        {mode === "heatmap" && hoveredData && (
           <div
             className="sw-tooltip absolute pointer-events-none bg-zinc-950/95 border border-zinc-700/90 text-zinc-100 px-3 py-2 rounded-md shadow-xl font-mono z-10"
             ref={tooltipRef}
@@ -678,9 +535,6 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
             <strong className="sw-metric-value font-mono text-cyan-400 mt-0.5 block">
               {physicsMetrics.deltaWl >= 0 ? "+" : ""}{physicsMetrics.deltaWl.toFixed(3)} <small className="sw-caption text-muted-foreground font-normal">nm</small>
             </strong>
-            <span className="sw-caption text-muted-foreground mt-0.5 block">
-              {physicsMetrics.firstPeakWl.toFixed(2)} → {physicsMetrics.lastPeakWl.toFixed(2)} nm
-            </span>
           </div>
 
           <div className="sw-metric bg-card border border-border rounded-lg">
@@ -688,9 +542,6 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
             <strong className="sw-metric-value font-mono text-amber-400 mt-0.5 block">
               {physicsMetrics.slope >= 0 ? "+" : ""}{physicsMetrics.slope.toFixed(3)} <small className="sw-caption text-muted-foreground font-normal">nm/A</small>
             </strong>
-            <span className="sw-caption text-muted-foreground mt-0.5 block">
-              波长与电流拟合 R² = {physicsMetrics.r2.toFixed(3)}
-            </span>
           </div>
 
           <div className="sw-metric bg-card border border-border rounded-lg">
@@ -698,9 +549,6 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
             <strong className="sw-metric-value font-mono text-foreground mt-0.5 block">
               {physicsMetrics.firstCurrentA.toFixed(2)} ~ {physicsMetrics.lastCurrentA.toFixed(2)} <small className="sw-caption text-muted-foreground font-normal">A</small>
             </strong>
-            <span className="sw-caption text-muted-foreground mt-0.5 block">
-              共采集 {physicsMetrics.stepCount} 个电流点
-            </span>
           </div>
 
           <div className="sw-metric bg-card border border-border rounded-lg">
@@ -708,9 +556,6 @@ export const SpectralWaterfallChart = memo(function SpectralWaterfallChart({
             <strong className="sw-metric-value font-mono text-emerald-400 mt-0.5 block">
               {Math.round(physicsMetrics.maxIntensity).toLocaleString()} <small className="sw-caption text-muted-foreground font-normal">cts</small>
             </strong>
-            <span className="sw-caption text-muted-foreground mt-0.5 block">
-              未饱和正常读数
-            </span>
           </div>
         </div>
       )}

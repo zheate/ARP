@@ -172,7 +172,7 @@ export function NativeSelect({ value, onChange, onFocus, children, disabled, ari
             title={option.props.title}
             aria-disabled={optionDisabled}
             aria-selected={selected}
-            className={`relative flex w-full min-w-0 break-all items-center rounded-md px-3 py-2 text-left text-sm outline-none transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${optionDisabled ? "" : "hover:bg-[var(--plm-flat-hover)] hover:text-foreground focus-visible:bg-[var(--plm-flat-hover)] focus-visible:text-foreground"} ${selected ? "bg-[var(--app-selected-soft)] pl-4 text-foreground before:absolute before:inset-y-2 before:left-1.5 before:w-0.5 before:rounded-full before:bg-primary" : "text-muted-foreground"}`}
+            className={`relative flex w-full min-w-0 break-all items-center rounded-md px-3 py-2 text-left text-sm outline-none transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-45 ${optionDisabled ? "" : "hover:bg-[var(--plm-flat-hover)] hover:text-foreground focus-visible:bg-[var(--plm-flat-hover)] focus-visible:text-foreground"} ${selected ? "bg-[var(--app-selected-soft)] font-semibold text-foreground" : "text-muted-foreground"}`}
             disabled={optionDisabled}
             key={`${nextValue}-${index}`}
             onClick={() => {
