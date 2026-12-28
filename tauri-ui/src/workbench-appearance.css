@@ -33,7 +33,6 @@
 .app-titlebar [data-slot="button"] > svg { width: 1.125rem; height: 1.125rem; }
 .app-titlebar__actions .app-emergency-stop { min-width: 6rem; }
 .app-titlebar__actions, .automatic-phase-track { -webkit-app-region: no-drag; }
-.app-titlebar:is([data-automatic-controls="true"], [data-manual-controls="true"]) .app-titlebar__brand { align-self: start; }
 .app-titlebar:is([data-automatic-controls="true"], [data-manual-controls="true"]) .app-titlebar__actions { align-self: end; }
 
 .app-titlebar[data-manual-controls="true"] { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; column-gap: var(--workbench-padding); padding-block: 0.625rem; }
