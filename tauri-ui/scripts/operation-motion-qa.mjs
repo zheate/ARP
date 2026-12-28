@@ -75,13 +75,25 @@ try{
  const baselineCss=await readFile(process.env.ARP_MOTION_BASELINE_CSS,'utf8');let baselineNavigation=false;
  await page.route('**/assets/index-*.css',route=>baselineNavigation?route.fulfill({contentType:'text/css',body:baselineCss}):route.continue());
  for(const mode of ['baseline','enabled']){
-  baselineNavigation=mode==='baseline';await page.emulateMedia({reducedMotion:'no-preference'});await page.setViewportSize({width:1440,height:900});await page.goto(target.href);await page.locator('.app-nav-item').last().waitFor();
-  await page.getByRole('button',{name:'急停',exact:true}).click();await page.waitForFunction(()=>!document.querySelectorAll('.app-nav-item')[1].disabled);await page.keyboard.press('Escape');await page.waitForTimeout(40);
+  baselineNavigation=mode==='baseline';await page.emulateMedia({reducedMotion:'no-preference'});await page.setViewportSize({width:1440,height:900});await page.goto(target.href);
+  const menu=page.getByRole('button',{name:'应用导航',exact:true});
   const nav=page.locator('.app-nav-item:not(:disabled)');const latencies=[];
-  for(let round=0;round<3;round++)for(let i=0;i<await nav.count();i++){
-   const result=await nav.nth(i).evaluate(e=>{const start=performance.now();e.click();return new Promise(resolve=>requestAnimationFrame(()=>resolve({ms:performance.now()-start,current:e.getAttribute('aria-current')})))})
-   check(`navigation-${mode}-${round}-${i}-current-next-frame`,result.current==='page',result);latencies.push(result.ms)
+  await page.getByRole('button',{name:'急停',exact:true}).click();await page.keyboard.press('Escape');await page.waitForTimeout(40);
+  await menu.click();
+  await page.locator('.app-nav-item:enabled').filter({hasText:'手动配置'}).waitFor();
+  const count=await nav.count();
+  for(let round=0;round<3;round++)for(let i=0;i<count;i++){
+   const result=await nav.nth(i).evaluate(e=>{
+    const expected=e.querySelector('span')?.textContent.trim() || e.textContent.trim(),start=performance.now();e.click();
+    return new Promise(resolve=>requestAnimationFrame(()=>resolve({ms:performance.now()-start,expected,current:document.querySelector('button[aria-label="应用导航"]')?.textContent.trim()})))
+   })
+   check(`navigation-${mode}-${round}-${i}-current-next-frame`,result.current===result.expected,result);latencies.push(result.ms)
+   await nav.first().waitFor({state:'hidden'});
+   await menu.click();
+   const current=await page.locator('.app-nav-item[aria-current="page"]').textContent();
+   check(`navigation-${mode}-${round}-${i}-current-menu`,current.trim().startsWith(result.expected),{current,expected:result.expected})
   }
+  await page.keyboard.press('Escape');await nav.first().waitFor({state:'hidden'});
   report.performance.push({mode:mode+'-actual-app-navigation',nextFrame:dist(latencies)})
  }
  check('no-waiting-page-entrance',await page.locator('.page-enter').evaluate(e=>[...e.children].every(c=>getComputedStyle(c).animationName==='none')))

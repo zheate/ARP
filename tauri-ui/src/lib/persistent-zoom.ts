@@ -40,6 +40,8 @@ export function installPersistentZoom(): void {
   const applyZoom = (nextZoom: number): void => {
     zoom = normalizedZoom(nextZoom);
     writeStoredZoom(zoom);
+    // Native macOS traffic lights stay the same size when the webview zooms.
+    document.documentElement.style.setProperty("--webview-zoom", String(zoom));
     void webview.setZoom(zoom).catch((error: unknown) => {
       console.error("无法应用页面缩放", error);
     });

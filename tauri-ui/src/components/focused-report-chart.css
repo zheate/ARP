@@ -1,0 +1,107 @@
+.db-focused-plots {
+  --db-axis: #a4a29d;
+  --db-grid: #cdcac6;
+  --db-selected-tick: #ffe1c8;
+  container: focused-plots / size;
+  display: grid;
+  grid-template-rows: minmax(0, 1.04fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(10px, 2.5vh, 32px);
+  min-height: 0;
+  min-width: 0;
+  height: 100%;
+  color: var(--db-ink);
+  font-family: var(--db-font);
+}
+[data-theme="dark"] .db-focused-plots {
+  --db-axis: #6c7074;
+  --db-grid: #414548;
+  --db-selected-tick: #65391d;
+}
+.db-focused-plot {
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  font-size: clamp(12px, min(2.5cqw, 3cqh), 15px);
+}
+.db-focused-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  line-height: 1.2;
+}
+.db-focused-heading h3 {
+  margin-right: auto;
+  font-size: clamp(17px, min(3.45cqw, 4.5cqh), 29px);
+  font-weight: 680;
+  letter-spacing: -.035em;
+}
+.db-focused-heading button, .db-plot-status button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  min-width: 28px;
+  border-radius: 4px;
+}
+.db-focused-heading h3 svg { color: var(--muted-foreground); }
+.db-focused-heading > span {
+  flex: 1 0 100%;
+  color: var(--app-text-secondary);
+}
+.db-focused-spectrum .db-focused-heading { position: relative; }
+.db-focused-spectrum .db-focused-heading > span { position: absolute; top: calc(100% + 6px); }
+.db-focused-actions {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  font-size: clamp(12px, 2.3cqw, 14px);
+  color: var(--app-text-secondary);
+  white-space: nowrap;
+}
+.db-spectrum-warning { color: var(--db-orange); }
+.db-focused-heading button:hover, .db-focused-heading button:hover svg, .db-plot-status button {
+  color: var(--db-orange);
+}
+.db-focused-viewport {
+  position: relative;
+  min-height: 0;
+  min-width: 0;
+}
+.db-focused-viewport:focus-visible {
+  outline: 1px solid var(--app-validation);
+  outline-offset: 1px;
+}
+.db-focused-surface { position: absolute; inset: 0; }
+.db-focused-viewport > span {
+  position: absolute;
+  bottom: 11px;
+  right: 0;
+  font-size: .94em;
+  pointer-events: none;
+}
+.db-focused-current .db-focused-surface > div:first-child { cursor: crosshair !important; }
+.db-plot-status {
+  align-self: center;
+  text-align: center;
+  color: var(--app-text-secondary);
+  padding: 12px;
+  overflow-wrap: anywhere;
+  overflow: auto;
+  max-height: 100%;
+}
+.db-plot-status button { margin-left: 8px; }
+@container focused-plots (width < 480px) or (height < 500px) {
+  .db-focused-heading { gap: 3px; }
+  .db-focused-heading > span { flex-basis: auto; flex-grow: 0; }
+  .db-focused-spectrum .db-focused-heading > span { position: static; }
+  .db-focused-actions { gap: 3px; }
+  .db-focused-viewport > span { font-size: 11px; }
+}
+@container focused-plots (width < 410px) {
+  .db-focused-heading h3 svg { display: none; }
+}

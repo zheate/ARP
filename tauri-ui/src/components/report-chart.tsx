@@ -6,14 +6,15 @@ import {
   type GridComponentOption, type TooltipComponentOption,
 } from "echarts/components"
 import { SVGRenderer } from "echarts/renderers"
+import { compactReading } from "@/lib/report-readings"
 import { numberText, timeText } from "@/lib/data-browser"
 import { useReportViewport } from "@/hooks/use-report-viewport"
-import { currentTicks, horizontalRange, spectrumRange, verticalRange, type Range, type Peak } from "@/lib/report-ranges"
+import { currentTicks, horizontalRange, spectrumRange, verticalRange, type Range, type Peak, type Viewport } from "@/lib/report-ranges"
 import { reportTraces, type ReportRow } from "@/lib/report-traces"
 
 use([SVGRenderer, LineChart, GridComponent, MarkLineComponent, MarkPointComponent, TooltipComponent])
 
-type Option = ComposeOption<LineSeriesOption | GridComponentOption | TooltipComponentOption>
+export type ReportPlotOption = ComposeOption<LineSeriesOption | GridComponentOption | TooltipComponentOption>
 export type ReportLine = {
   key: string
   label: string
@@ -37,13 +38,54 @@ type ChartProps = {
 }
 
 const tick = new Intl.NumberFormat("en-US", { maximumFractionDigits: 6 })
-const fontFamily = '"IBM Plex Sans", "Noto Sans SC Variable", sans-serif'
 
-function options(host: HTMLElement, props: ChartProps, traces: ReturnType<typeof reportTraces>, domain: Range, peak?: Peak): Option {
+export function reportTooltip(host: HTMLElement, colors: string[], formatX: (value: number) => string, wavelength: boolean, compact = false): TooltipComponentOption {
+  const styles = getComputedStyle(host)
+  const ink = styles.getPropertyValue("--app-text")
+  const muted = styles.getPropertyValue("--app-text-secondary")
+  const paper = styles.getPropertyValue("--app-surface")
+  const border = styles.getPropertyValue("--app-border")
+  return {
+    trigger: "axis", confine: true, transitionDuration: 0, enterable: !compact, hideDelay: compact ? 0 : 100, triggerOn: compact ? "mousemove" : undefined,
+    backgroundColor: paper, borderColor: border, padding: [10, 13],
+    textStyle: { color: ink, fontFamily: styles.fontFamily, fontSize: parseFloat(styles.fontSize) },
+    axisPointer: { type: "line", snap: true, lineStyle: { color: muted, type: "dashed", opacity: .65 } },
+    formatter(params) {
+      const box = document.createElement("div")
+      box.className = "report-hover"
+      box.style.maxHeight = Math.max(60, host.clientHeight - 26) + "px"
+      box.style.maxWidth = Math.max(120, host.clientWidth - 32) + "px"
+      for (const item of Array.isArray(params) ? params : [params]) {
+        if (!Array.isArray(item.data)) continue
+        const [x, y] = item.data
+        if (typeof y !== "number") continue
+        if (!box.childElementCount) {
+          const title = document.createElement("strong")
+          title.textContent = formatX(Number(x))
+          box.append(title)
+        }
+        const row = document.createElement("div")
+        const dot = document.createElement("i")
+        dot.style.backgroundColor = colors[item.seriesIndex ?? 0] ?? ink
+        const label = document.createElement("span")
+        label.textContent = item.seriesName ?? ""
+        const value = document.createElement("b")
+        value.textContent = compact ? String(y) : numberText(y)
+        row.append(dot, label, value)
+        box.append(row)
+      }
+      if (box.childElementCount > 7 && wavelength && host.clientWidth >= 520) box.classList.add("is-wide")
+      return box
+    },
+  }
+}
+
+function options(host: HTMLElement, props: ChartProps, traces: ReturnType<typeof reportTraces>, domain: Range, peak?: Peak): ReportPlotOption {
   const { xKey, lines, annotations = [], selectedPoints = [] } = props
   const styles = getComputedStyle(host)
+  const fontFamily = styles.fontFamily || "sans-serif"
+  const fontSize = parseFloat(styles.fontSize)
   const color = (value: string) => value.replace(/^var\((--[\w-]+)\)$/, (_, name) => styles.getPropertyValue(name).trim())
-  const ink = color("var(--app-text)")
   const muted = color("var(--app-text-secondary)")
   const paper = color("var(--app-surface)")
   const border = color("var(--app-border)")
@@ -51,7 +93,7 @@ function options(host: HTMLElement, props: ChartProps, traces: ReturnType<typeof
   const wavelength = xKey === "wavelengthNm"
   const markers = (selectedPoints.length ? selectedPoints : annotations)
     .filter(m => m.x >= domain[0] && m.x <= domain[1])
-  const axisLabel = { color: muted, fontFamily, fontSize: 12, margin: 10, hideOverlap: true }
+  const axisLabel = { color: muted, fontFamily, fontSize, margin: 10, hideOverlap: true }
   const series = [...traces.values()]
   const [minY, maxY] = verticalRange(series, domain, wavelength ? "spectrum" : props.power ? "power" : "metric")
   const measuredTicks = !time && !wavelength ? currentTicks(series, domain, host.clientWidth - 60) : undefined
@@ -83,42 +125,10 @@ function options(host: HTMLElement, props: ChartProps, traces: ReturnType<typeof
     yAxis: {
       type: "value", min: minY, max: maxY, splitNumber: 5,
       axisLine: { show: false }, axisTick: { show: false },
-      axisLabel: { ...axisLabel, showMinLabel: minY === 0, showMaxLabel: false, formatter: (n: number) => tick.format(n) },
+      axisLabel: { ...axisLabel, showMinLabel: minY === 0, showMaxLabel: false, formatter: (n: number) => wavelength ? compactReading(n / 1e3, 8) : tick.format(n) },
       splitLine: { showMinLine: false, showMaxLine: false, lineStyle: { color: border, width: 1 } },
     },
-    tooltip: {
-      trigger: "axis", confine: true, transitionDuration: 0, enterable: true, hideDelay: 100,
-      backgroundColor: paper, borderColor: border, padding: [10, 13],
-      textStyle: { color: ink, fontFamily, fontSize: 13 },
-      axisPointer: { type: "line", snap: true, lineStyle: { color: muted, type: "dashed", opacity: .65 } },
-      formatter(params) {
-        const box = document.createElement("div")
-        box.className = "report-hover"
-        box.style.maxHeight = Math.max(60, host.clientHeight - 26) + "px"
-        box.style.maxWidth = Math.max(120, host.clientWidth - 32) + "px"
-        for (const item of Array.isArray(params) ? params : [params]) {
-          if (!Array.isArray(item.data)) continue
-          const [x, y] = item.data
-          if (typeof y !== "number") continue
-          if (!box.childElementCount) {
-            const title = document.createElement("strong")
-            title.textContent = formatX(Number(x))
-            box.append(title)
-          }
-          const row = document.createElement("div")
-          const dot = document.createElement("i")
-          dot.style.backgroundColor = color(lines[item.seriesIndex ?? 0]?.color ?? ink)
-          const label = document.createElement("span")
-          label.textContent = item.seriesName ?? ""
-          const value = document.createElement("b")
-          value.textContent = numberText(y)
-          row.append(dot, label, value)
-          box.append(row)
-        }
-        if (box.childElementCount > 7 && wavelength && host.clientWidth >= 520) box.classList.add("is-wide")
-        return box
-      },
-    },
+    tooltip: reportTooltip(host, lines.map(line => color(line.color)), formatX, wavelength),
     series: lines.map((line, index): LineSeriesOption => {
       const stroke = color(line.color)
       const samples = traces.get(line.key)!
@@ -161,7 +171,7 @@ function options(host: HTMLElement, props: ChartProps, traces: ReturnType<typeof
 /** A hidden tab has no drawable size. Mount when measurable, resize without
  * discarding the instance, and release all renderer resources on unmount. */
 export function useReportPlot(
-  build: (element: HTMLElement) => Option,
+  build: (element: HTMLElement) => ReportPlotOption,
   click?: (chart: ECharts, x: number, y: number) => void,
 ) {
   const host = useRef<HTMLDivElement>(null)
@@ -198,6 +208,26 @@ export function useReportPlot(
   return { host, chart }
 }
 
+export function useReportSurface(
+  source: object,
+  bounds: Viewport,
+  build: (element: HTMLElement, range: Range) => ReportPlotOption,
+  click?: (chart: ECharts, x: number, y: number, range: Range) => void,
+) {
+  const viewport = useReportViewport(source, bounds, element => {
+    const instance = chart.current
+    if (!instance) return { left: 0, width: element.clientWidth }
+    const left = instance.convertToPixel({ xAxisIndex: 0 }, viewport.range[0])
+    const right = instance.convertToPixel({ xAxisIndex: 0 }, viewport.range[1])
+    return { left, width: right - left }
+  })
+  const { host, chart } = useReportPlot(
+    element => build(element, viewport.range),
+    (instance, x, y) => click?.(instance, x, y, viewport.range),
+  )
+  return { host, chart, viewport }
+}
+
 export function ReportChart(props: ChartProps) {
   const { data, lines, xKey, spectrumPoint, onPointSelect } = props
   const keys = lines.map(line => line.key).join(",")
@@ -208,34 +238,31 @@ export function ReportChart(props: ChartProps) {
     return wavelength ? spectrumRange(series.filter(samples => samples.length)) :
       { ...horizontalRange(series, xKey === "time"), peak: undefined }
   }, [traces, wavelength, xKey])
-  const viewport = useReportViewport(traces, bounds, element => {
-    const instance = chart.current
-    if (!instance) return { left: 0, width: element.clientWidth }
-    const left = instance.convertToPixel({ xAxisIndex: 0 }, viewport.range[0])
-    const right = instance.convertToPixel({ xAxisIndex: 0 }, viewport.range[1])
-    return { left, width: right - left }
-  })
-  const { host, chart } = useReportPlot(element => options(element, props, traces, viewport.range, bounds.peak), (instance, xPixel, yPixel) => {
-    if (!onPointSelect) return
-    // Preserve the original row even for repeated currents. The hit radius
-    // is in display pixels and is independent of current matching precision.
-    let distance = 12 ** 2
-    let nearest = -1
-    data.forEach((row, index) => {
-      const x = row[xKey], y = row[lines[0].key]
-      if (x == null || y == null || x < viewport.range[0] || x > viewport.range[1]) return
-      const [px, py] = instance.convertToPixel({ gridIndex: 0 }, [x, y])
-      const d = (xPixel - px) ** 2 + (yPixel - py) ** 2
-      if (d < distance) { distance = d; nearest = index }
+  const { host, viewport } = useReportSurface(traces, bounds,
+    (element, range) => options(element, props, traces, range, bounds.peak),
+    (instance, xPixel, yPixel, range) => {
+      if (!onPointSelect) return
+      // Preserve the original row even for repeated currents. The hit radius
+      // is in display pixels and is independent of current matching precision.
+      let distance = 12 ** 2
+      let nearest = -1
+      for (const line of lines) {
+        if (line.key === "fit") continue
+        for (const [x, y, index] of traces.get(line.key)!) {
+          if (y === "-" || x < range[0] || x > range[1]) continue
+          const [px, py] = instance.convertToPixel({ gridIndex: 0 }, [x, y])
+          const d = (xPixel - px) ** 2 + (yPixel - py) ** 2
+          if (d < distance) { distance = d; nearest = index }
+        }
+      }
+      if (nearest >= 0) onPointSelect(nearest)
     })
-    if (nearest >= 0) onPointSelect(nearest)
-  })
   const focused = viewport.mode === "auto"
   const peak = bounds.peak
   return (
     <div className="report-chart">
       <div className="report-chart-head">
-        <span>{props.yLabel}</span>
+        <span>{props.yLabel}{wavelength && " ×10³"}</span>
         {peak && <span className="report-peak">
           {numberText(spectrumPoint?.peakWavelengthNm ?? peak.x)} nm
           {peak.half && spectrumPoint?.fwhmNm != null && Number.isFinite(spectrumPoint.fwhmNm) &&

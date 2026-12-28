@@ -87,7 +87,7 @@ function halfHeight(line: Trace, peak: number): Range | undefined {
 
 /** Estimate display support independently per trace so a weak scan isn't
  * hidden by a brighter one. No point is removed from the underlying series. */
-export function spectrumRange(lines: Trace[]): Viewport & { peak?: Peak; maximum: number } {
+export function spectrumRange(lines: Trace[], minimumHalfWidth = 5): Viewport & { peak?: Peak; maximum: number } {
   let min = Infinity, max = -Infinity, start = Infinity, end = -Infinity, maximum = 0
   let peak: Peak | undefined
   for (const line of lines) {
@@ -115,8 +115,8 @@ export function spectrumRange(lines: Trace[]): Viewport & { peak?: Peak; maximum
       supportHigh = Math.max(supportHigh, x)
     }
     const pad = (supportHigh - supportLow) * .15
-    start = Math.min(start, center - 5, supportLow - pad)
-    end = Math.max(end, center + 5, supportHigh + pad)
+    start = Math.min(start, center - minimumHalfWidth, supportLow - pad)
+    end = Math.max(end, center + minimumHalfWidth, supportHigh + pad)
     if (lines.length === 1) peak = { x: center, y: top, half: halfHeight(line, top) }
   }
   const full = extent(min, max, .5, 0)

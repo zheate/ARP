@@ -30,7 +30,20 @@ async (page) => {
     await page.waitForFunction(() => window.workflowQA && document.querySelector('[data-page]'));
     await page.evaluate(() => document.fonts.ready);
   };
-  const nav = name => page.locator('.app-shell__sidebar').getByRole('button', { name, exact: true });
+  const menu = page.getByRole('button', { name: '应用导航', exact: true });
+  const nav = name => page.locator('.app-nav-item').filter({ hasText: name });
+  const navDisabled = async name => {
+    await menu.click();
+    const disabled = await nav(name).isDisabled();
+    await page.keyboard.press('Escape');
+    await nav(name).waitFor({ state: 'hidden' });
+    return disabled;
+  };
+  const navigate = async name => {
+    await menu.click();
+    await nav(name).click();
+    await nav(name).waitFor({ state: 'hidden' });
+  };
   await page.setViewportSize({ width: 1440, height: 960 });
   for (const mode of ['baseline', 'fixed']) {
     await open(mode);
@@ -67,18 +80,18 @@ async (page) => {
     for (const device of ['powerSupply', 'powerMeter', 'spectrometer']) {
       await open('fixed', owner);
       await page.evaluate(({ owner, device }) => window.workflowQA.activate(owner, device), { owner, device });
-      check(`${owner}-${device}-locks-other-page`, await nav(other).isDisabled());
+      check(`${owner}-${device}-locks-other-page`, await navDisabled(other));
       await page.keyboard.press(owner === 'manual' ? 'Control+1' : 'Control+2');
       check(`${owner}-${device}-blocks-shortcut`, await page.locator('[data-page]').getAttribute('data-page') === owner);
-      await nav('系统设置').click();
-      check(`${owner}-${device}-lock-survives-settings`, await nav(other).isDisabled());
+      await navigate('系统设置');
+      check(`${owner}-${device}-lock-survives-settings`, await navDisabled(other));
       await page.evaluate(() => window.workflowQA.reset());
-      check(`${owner}-${device}-unlocks-when-stopped`, await nav(other).isEnabled());
+      check(`${owner}-${device}-unlocks-when-stopped`, !(await navDisabled(other)));
     }
   }
   await open('fixed', 'automatic');
   await page.evaluate(() => window.workflowQA.pause());
-  check('automatic-pause-retains-lock', await nav('手动配置').isDisabled());
+  check('automatic-pause-retains-lock', await navDisabled('手动配置'));
   // Load a mismatched view directly: curves must remain empty even if a
   // navigation shortcut is bypassed or an old page is restored on reload.
   for (const owner of ['manual', 'automatic']) {
@@ -90,10 +103,10 @@ async (page) => {
   }
   await open('fixed');
   await page.evaluate(() => window.workflowQA.activate('manual', 'powerMeter'));
-  await nav('系统设置').click();
+  await navigate('系统设置');
   await page.getByRole('combobox', { name: '功率实时曲线末端样式', exact: true }).click();
   await page.getByRole('option', { name: '小蜜蜂', exact: true }).click();
-  await nav('手动配置').click();
+  await navigate('手动配置');
   await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-marker-style="bee"]')).visibility === 'visible');
   check('appearance-change-propagates-to-manual', true);
   for (const size of [{ width: 1180, height: 720 }, { width: 2048, height: 1063 }]) {

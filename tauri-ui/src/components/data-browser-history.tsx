@@ -1,4 +1,5 @@
 import { NativeSelect } from "@/components/native-select"
+import { compactReading } from "@/lib/report-readings"
 import { ReportChart } from "@/components/report-chart"
 import { TestConditionDiff } from "@/components/data-browser-conditions"
 import { Button } from "@/components/ui/button"
@@ -19,27 +20,28 @@ type HistoryMetric
 } from "@/lib/data-browser"
 import { useEffect, useMemo, useState } from "react"
 
-export function useSnHistory(sn: string, active: boolean, refresh: number) {
-  const cache = useMemo(() => new Map<string, DataRecord[]>(), [refresh])
+export function useSnHistory(sn: string, active: boolean, refresh: number, source: "database" | "excel" = "database", rootPath = "") {
+  const cache = useMemo(() => new Map<string, DataRecord[]>(), [refresh, source, rootPath])
+  const key = JSON.stringify([sn,source,rootPath,refresh])
   const [state, setState] = useState<{
-    sn: string
+    key: string
     records: DataRecord[]
     busy: boolean
     error: string
-  }>({ sn: "", records: [], busy: false, error: "" })
+  }>({ key: "", records: [], busy: false, error: "" })
   useEffect(() => {
     let cancelled = false
     if (!active || !sn) return
     const cached = cache.get(sn)
     if (cached) {
-      setState({ sn, records: cached, busy: false, error: "" })
+      setState({ key, records: cached, busy: false, error: "" })
       return
     }
-    setState(previous => ({ sn, records: previous.sn === sn ? previous.records : [], busy: true, error: "" }))
+    setState({ key, records: [], busy: true, error: "" })
     void (async () => {
       try {
         // The existing endpoint searches substrings. Page summaries only, then require exact SN equality.
-        const params = { source: "database", sn, pageSize: 200, refresh: false }
+        const params = { source, rootPath, sn, pageSize: 200, refresh: false }
         const first = await sendBackendRequest("dataBrowser.list", { ...params, page: 1 })
         const records = [...first.records]
         for (let page = 2; page <= first.pageCount; page++) {
@@ -53,22 +55,22 @@ export function useSnHistory(sn: string, active: boolean, refresh: number) {
         const exact = sameSnHistory(records, sn)
         cache.set(sn, exact)
         while (cache.size > 50) cache.delete(cache.keys().next().value!)
-        setState({ sn, records: exact, busy: false, error: "" })
+        setState({ key, records: exact, busy: false, error: "" })
       } catch (error) {
         if (!cancelled)
-          setState(previous => ({
-            sn,
-            records: previous.sn === sn ? previous.records : [],
+          setState({
+            key,
+            records: [],
             busy: false,
             error: error instanceof Error ? error.message : String(error),
-          }))
+          })
       }
     })()
     return () => {
       cancelled = true
     }
-  }, [sn, active, cache])
-  return state.sn === sn && active ? state : { sn, records: [], busy: false, error: "" }
+  }, [sn, active, cache, source, rootPath, key])
+  return state.key === key && active ? state : { key, records: [], busy: active && !!sn, error: "" }
 }
 
 export function ProductHistory({
@@ -218,7 +220,7 @@ export function ProductHistory({
             {!currents.length && <option value="">无共同实测电流</option>}
             {currents.map((value) => (
               <option key={value} value={value}>
-                {numberText(value, 6)} A
+                {compactReading(value, 6)} A
               </option>
             ))}
           </NativeSelect>
@@ -228,7 +230,7 @@ export function ProductHistory({
         <strong>
           {metric === "maxPower"
             ? "最大实测功率"
-            : `${definition.label} @ ${numberText(current, 6)} A`}
+            : `${definition.label} @ ${compactReading(current, 6)} A`}
           随测试时间变化
         </strong>
         <span>{definition.unit}</span>
@@ -279,7 +281,7 @@ export function ProductHistory({
                       <td>
                         {key === "maxPower"
                           ? "最大实测功率"
-                          : `${m.label} @ ${numberText(current, 6)} A`}
+                          : `${m.label} @ ${compactReading(current, 6)} A`}
                       </td>
                       <td>
                         {numberText(c.first?.value)} {m.unit}
@@ -353,9 +355,9 @@ export function ProductHistory({
                   <td>{record.pointCount}</td>
                   <td>
                     {numberText(row?.maxPowerPoint?.powerW)} W @{" "}
-                    {numberText(row?.maxPowerPoint?.currentA)} A
+                    {compactReading(row?.maxPowerPoint?.currentA, 6)} A
                   </td>
-                  <td>{numberText(row?.maximumCurrentA)} A</td>
+                  <td>{compactReading(row?.maximumCurrentA, 6)} A</td>
                   <td>
                     {!row ? (busy ? "读取中" : "读取失败") : row.value === null ? row.status : (
                       <>{numberText(row.value)} {definition.unit}{row.status === "容差匹配" && "（容差匹配）"}</>

@@ -1,0 +1,196 @@
+.db-measurements {
+  container: measurements / inline-size;
+  min-width: 0;
+  min-height: 440px;
+  height: 100%;
+  font-family: var(--db-font);
+  color: var(--db-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.db-measure-layout {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 40.5fr) minmax(0, 56fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 3.5%;
+}
+.db-measure-charts { min-width: 0; min-height: 0; }
+.db-reading-panel {
+  container: readings / size;
+  display: grid;
+  grid-template-rows: minmax(0, 1.02fr) minmax(0, 2.47fr);
+  min-width: 0;
+  gap: 1vh;
+  /* Align the final rule with the spectrum's x axis, above its tick labels. */
+  padding-bottom: 39px;
+  --columns: minmax(0,1.1fr) repeat(3, minmax(0,1fr));
+}
+.db-reading-panel[data-count="1"] { --columns: minmax(0,1.1fr) minmax(0,1fr); }
+.db-reading-panel[data-count="4"] { --columns: minmax(0,1.15fr) repeat(4, minmax(0,1fr)); }
+.db-reading-panel[data-count="5"] { --columns: minmax(0,1.25fr) repeat(5, minmax(0,1fr)); }
+
+.db-primary-reading {
+  display: grid;
+  grid-template-columns: minmax(0, 65fr) minmax(0, 31fr);
+  align-items: center;
+  text-align: left;
+  gap: 4%;
+  line-height: 1.05;
+  white-space: nowrap;
+}
+.data-browser button.db-primary-reading:disabled { opacity: 1; }
+.db-reading-value {
+  display: flex;
+  align-items: baseline;
+  --size: 18.75cqw;
+  font-size: min(var(--size), 23cqh);
+  letter-spacing: -.057em;
+  font-weight: 715;
+  font-variant-numeric: proportional-nums;
+}
+.db-reading-value[data-unit="百分点"] { --size: 15cqw; }
+.db-reading-value[data-length="6"] { --size: 15.4cqw; }
+.db-reading-value[data-length="7"] { --size: 13.2cqw; }
+.db-reading-value[data-length="8"] { --size: 9cqw; }
+.db-reading-value small {
+  font-weight: 580;
+  font-size: .49em;
+  letter-spacing: -.025em;
+  margin-left: .2em;
+}
+.db-reading-value[data-unit="百分点"] small { font-size: .31em; }
+.db-reading-reference {
+  display: grid;
+  gap: min(1cqw, 1cqh);
+  color: var(--app-text-secondary);
+  font-size: clamp(13px, min(3.55cqw, 4.7cqh), 24px);
+  line-height: 1.12;
+  font-weight: 500;
+}
+.db-reading-reference b {
+  color: var(--db-ink);
+  font-size: clamp(15px, min(4.7cqw, 6cqh), 34px);
+  letter-spacing: -.035em;
+}
+.db-reading-reference b[data-long=true] { font-size: min(3.8cqw, 5cqh); }
+.db-reading-reference strong {
+  font-size: min(6.1cqw, 8cqh);
+  color: var(--db-orange);
+  letter-spacing: -.045em;
+  font-weight: 680;
+}
+.db-reading-reference strong[data-long=true] { font-size: min(4.25cqw, 7cqh); }
+.db-reading-reference small { margin-left: .11em; font-size: .83em; }
+.db-primary-reading:enabled:hover strong { color: var(--db-ink); }
+
+.db-measure-table {
+  min-height: 0;
+  display: grid;
+  grid-template-rows: repeat(calc(var(--metrics) + 1), minmax(0, 1fr));
+  --reading-size: clamp(13px, min(4.25cqw, 5.8cqh), 30px);
+}
+.db-measure-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: var(--columns);
+  align-items: center;
+  text-align: center;
+  padding-inline: 2.25cqw 1.6cqw;
+  border-bottom: 1px solid var(--db-rule);
+  font-size: var(--reading-size);
+  line-height: 1.15;
+  font-weight: 515;
+  letter-spacing: -.031em;
+  white-space: nowrap;
+}
+.db-measure-row > span:first-child {
+  text-align: left;
+  font-size: max(12px, .87em);
+}
+.db-measure-row > span:first-child small { color: var(--app-text-secondary); font-size: .8em; font-weight: 440; }
+.db-measure-number { overflow: hidden; text-overflow: ellipsis; }
+.db-measure-number small {
+  display: block;
+  color: var(--app-text-secondary);
+  font-weight: 470;
+  font-size: max(11px, .78em);
+  line-height: 1.1;
+}
+.db-measure-row[aria-pressed=true], .db-measure-head button[aria-pressed=true] {
+  background: var(--db-selected);
+  font-weight: 690;
+  border-radius: 6px;
+  border-color: transparent;
+}
+.db-measure-head button:focus-visible,
+.data-browser button.db-measure-row:focus-visible { outline-offset: -1px; }
+.db-measure-head button:enabled:hover,
+button.db-measure-row:enabled:hover { background: color-mix(in srgb, var(--db-ink) 5%, transparent); }
+.db-measure-head {
+  border: 0;
+  color: var(--app-text-secondary);
+  font-weight: 570;
+}
+.db-measure-head > *, .db-measure-head > span:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  column-gap: .22em;
+  padding-block: 2px;
+  font-size: max(12px, .85em);
+}
+.db-measure-head > :first-child { justify-content: flex-start; }
+.db-measure-head > button { min-height: 24px; }
+.db-measure-head > button[aria-expanded=true] svg { transform: rotate(180deg); }
+.db-measure-head i {
+  width: .5em;
+  height: .5em;
+  border-radius: 50%;
+  flex: none;
+}
+.db-measure-head span span, .db-measure-head button span {
+  max-width: calc(100% - .8em);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.db-measure-head small {
+  width: 100%;
+  color: var(--app-text-secondary);
+  font-size: max(10px, .68em);
+}
+.db-reading-panel:is([data-count="3"], [data-count="4"], [data-count="5"]) .db-measure-table {
+  --reading-size: clamp(12px, min(3.3cqw, 3.5cqh), 22px);
+}
+.db-reading-panel[data-count="5"] .db-measure-table { --reading-size: clamp(11px, min(3cqw, 3.5cqh), 21px); }
+.db-reading-panel:has(.db-measure-number small) .db-measure-row { padding-inline: 1cqw; }
+.db-reading-panel:has(.db-measure-number small) .db-measure-row[aria-pressed=true] small { color: var(--db-ink); }
+
+@container readings (width < 390px) {
+  .db-measure-row { padding-inline: 1cqw; }
+  .db-measure-table { --reading-size: clamp(13px, 4.65cqw, 17px); }
+  .db-reading-reference b { font-size: 5.5cqw; }
+  .db-reading-reference strong { font-size: 6.6cqw; }
+  .db-reading-panel:is([data-count="4"], [data-count="5"]) .db-measure-row > span:first-child small { display: block; }
+}
+
+@container measurements (width < 970px) {
+  .db-measure-layout { grid-template-columns: minmax(0, 42fr) minmax(0, 55fr); gap: 3%; }
+}
+@container measurements (width < 640px) {
+  .db-measure-layout {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 440px auto;
+    gap: 16px;
+  }
+  .db-reading-panel { display: contents; }
+  .db-primary-reading { min-height: 90px; grid-row: 1; }
+  .db-reading-value { font-size: min(var(--size), 72px); }
+  .db-measure-table {
+    grid-row: 3;
+    grid-template-rows: repeat(calc(var(--metrics) + 1), minmax(40px, auto));
+  }
+  .db-measure-charts { grid-row: 2; }
+}

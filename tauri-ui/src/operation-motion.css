@@ -37,26 +37,10 @@
 /* Only visual properties interpolate. Native disabled state and the keyboard focus
    ring take effect immediately; no timer or animation completion owns them. */
 
-/* The existing aria-current and pseudo-element reflect selection immediately.
-   Only the decorative rule interpolates; no layout, shared-layout, or exit wait. */
-:root .app-nav-item {
-  animation: none;
-  transition: background-color 140ms ease-out;
-}
-:root .app-nav-item::before {
-  pointer-events: none;
-  transition: transform 140ms cubic-bezier(0.2, 0, 0, 1);
-}
-:root .app-nav-item .app-nav-icon,
-:root .app-nav-item:not(:disabled):hover .app-nav-icon {
-  transform: none;
-  transition: none;
-}
 /* Remove the old whole-page stagger instead of stacking another entrance on it. */
 :root .page-enter > :not(.motion-overlay-enter),
 :root .page-title-enter,
-:root .shell-header-enter,
-:root .shell-sidebar-enter {
+:root .shell-header-enter {
   animation: none;
 }
 
@@ -102,8 +86,7 @@
   :root :is([data-slot="button"], .device-settings-dialog__close) {
     translate: none !important;
   }
-  :root :where(button, [data-slot="button"]),
-  :root .app-nav-item::before {
+  :root :where(button, [data-slot="button"]) {
     transition: none !important;
   }
   :root .device-settings-dialog.motion-dialog-enter,

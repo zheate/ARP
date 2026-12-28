@@ -580,7 +580,7 @@ export function AgingPage({ host, active, visible, demo, stopAll: stopAllStation
   const count = layout.filter(item => item.shown).length
   return <>
     {visible && host && createPortal(<>
-      <h1 data-tauri-drag-region>老化测试</h1>
+      <h1 className="sr-only">老化测试</h1>
       {count > 0 && <span className="aging-count" data-tauri-drag-region>显示 {count} / {lanes.length} 个工位</span>}
       <Button variant="outline" disabled={!lanes.length} onClick={() => setPanel({ lane: 0, panel: "settings" })}><SlidersHorizontal />工位设置</Button>
       <Button className="aging-emergency" variant="outline" onClick={() => void stopAll()}><OctagonAlert />全部急停</Button>

@@ -4,35 +4,28 @@ import { NativeSelect } from "@/components/native-select"
 import { ThermalAnalysis } from "@/components/thermal-analysis"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
-  History,
-  ChevronDown,
+  Search,
+  SlidersHorizontal,
   TriangleAlert,
-  Ellipsis,
+  ChevronDown,
   Layers,
   FileText,
   Table2,
   Waves,
   ChartSpline,
-  ArrowLeftRight,
   BarChart3,
   ChevronLeft,
   ChevronRight,
   Database,
   FolderOpen,
-  ArrowLeft,
-  ArrowRight,
   FileChartColumn,
-  ScanLine,
   RefreshCw,
   X,
 } from "lucide-react"
 import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener"
 import { Button } from "@/components/ui/button"
-import {
-  ReportChart,
-  type ReportLine,
-} from "@/components/report-chart"
+import { ReportChart, type ReportLine } from "@/components/report-chart"
 import { SpectralWaterfallChart } from "@/components/spectral-waterfall-chart"
 import { Characterization, useCharacterization } from "@/components/data-browser-characterization"
 import { ProductHistory, useSnHistory } from "@/components/data-browser-history"
@@ -47,7 +40,6 @@ import {
   dateBounds,
   extractSummaryMetrics,
   flowLabel,
-  latestReportForSn,
   measuredCurrentMatch,
   metricChartRows,
   metricComparisonRows,
@@ -62,19 +54,20 @@ import {
   type DataRecord,
   type SpectrumSeries,
 } from "@/lib/data-browser"
-import "@fontsource/ibm-plex-sans/latin-400.css"
-import "@fontsource/ibm-plex-sans/latin-600.css"
-import { SearchArtwork, TestReport } from "./test-report"
+import { TestReport } from "./test-report"
+import { FocusedReportPlots } from "./focused-report-chart"
+import { RecordLibrary } from "./record-library"
+import { ReportHeading, type ReportTool } from "./report-heading"
+import { canCompare, recentTests, reportCurrents, selectionColors } from "@/lib/report-selection"
+import { compactReading } from "@/lib/report-readings"
+import { isModalOpen } from "./dialog-portal"
 import "./data-browser.css"
 
 const DIRECTORY_KEY = "power-test.data-browser.directory.v1"
 const PAGE_SIZE = 50
 const EMPTY_DETAILS: DataDetail[] = []
 type CurveView = "metrics" | "spectrum" | "multiSpectrum" | "evolution"
-type DetailLoader = (
-  record: DataRecord,
-  spectra?: boolean,
-) => Promise<DataDetail>
+type DetailLoader = (record: DataRecord, spectra?: boolean) => Promise<DataDetail>
 function storedDirectory() {
   try {
     return localStorage.getItem(DIRECTORY_KEY) ?? ""
@@ -92,23 +85,10 @@ function recordKey(record: DataRecord) {
   return JSON.stringify([record.id, record.version])
 }
 function modeText(mode: string) {
-  return (
-    ({ automatic: "自动测试", manual: "手动测试" } as Record<string, string>)[
-      mode
-    ] ||
-    mode ||
-    "未记录"
-  )
-}
-function currentRange(record: DataRecord) {
-  return finite(record.minimumCurrentA) && finite(record.maximumCurrentA)
-    ? `${numberText(record.minimumCurrentA, 2)}–${numberText(record.maximumCurrentA, 2)} A`
-    : "未记录"
+  return ({ automatic: "自动测试", manual: "手动测试" } as Record<string, string>)[mode] || mode || "未记录"
 }
 function signed(value: number | null) {
-  return finite(value)
-    ? `${value > 0 ? "+" : ""}${numberText(value)}`
-    : "不可计算"
+  return finite(value) ? `${value > 0 ? "+" : ""}${numberText(value)}` : "不可计算"
 }
 
 // Use the original spectrum index so hiding one trace never recolors its neighbors.
@@ -116,7 +96,11 @@ function spectrumColor(index: number) {
   return SERIES_COLORS[index] ?? `hsl(${(index * 137.508 + 25) % 360}, 65%, 48%)`
 }
 
-function SpectrumPicker({ spectra, selected, onChange }: {
+function SpectrumPicker({
+  spectra,
+  selected,
+  onChange,
+}: {
   spectra: SpectrumSeries[]
   selected: number[]
   onChange: (indices: number[]) => void
@@ -137,14 +121,15 @@ function SpectrumPicker({ spectra, selected, onChange }: {
       <div>
         {spectra.map(({ currentA }, index) => (
           <label key={index}>
-            <input type="checkbox" checked={checked.has(index)}
+            <input
+              type="checkbox"
+              checked={checked.has(index)}
               style={{ accentColor: spectrumColor(index) }}
-              onChange={() => onChange(checked.has(index)
-                ? selected.filter(i => i !== index)
-                : [...selected, index].sort((a, b) => a - b))}
+              onChange={() =>
+                onChange(checked.has(index) ? selected.filter((i) => i !== index) : [...selected, index].sort((a, b) => a - b))
+              }
             />
-            {numberText(currentA, 3)} A
-            {(counts.get(currentA.toFixed(6)) ?? 0) > 1 && ` · 光谱 ${index + 1}`}
+            {compactReading(currentA, 6)} A{(counts.get(currentA.toFixed(6)) ?? 0) > 1 && ` · 光谱 ${index + 1}`}
           </label>
         ))}
       </div>
@@ -169,28 +154,15 @@ function PointNavigator({
   return (
     <div className="db-point-navigator" aria-label="定位实测点">
       {onPeak ? (
-        <Button size="sm" variant="outline" onClick={onPeak}>定位最大功率</Button>
-      ) : <span>{comparing ? "比较电流" : "切换测点"}</span>}
-      <Button
-        size="sm"
-        variant="ghost"
-        aria-label="上一个实测点"
-        disabled={index <= 0}
-        onClick={() => onChange(index - 1)}
-      >
+        <Button size="sm" variant="outline" onClick={onPeak}>
+          定位最大功率
+        </Button>
+      ) : (
+        <span>{comparing ? "比较电流" : "切换测点"}</span>
+      )}
+      <Button size="sm" variant="ghost" aria-label="上一个实测点" disabled={index <= 0} onClick={() => onChange(index - 1)}>
         <ChevronLeft size={15} />
       </Button>
-      <input
-        type="range"
-        style={{ backgroundSize: `${100 * index / Math.max(1, values.length - 1)}% 4px, 100% 4px` }}
-        aria-label="实测点位置"
-        min={0}
-        max={Math.max(0, values.length - 1)}
-        step={1}
-        value={Math.max(0, index)}
-        disabled={values.length < 2}
-        onChange={(event) => onChange(Number(event.target.value))}
-      />
       <Button
         size="sm"
         variant="ghost"
@@ -208,7 +180,7 @@ function PointNavigator({
       >
         {values.map((current, position) => (
           <option key={position} value={position}>
-            #{position + 1} · {numberText(current, comparing ? 6 : 3)} A
+            #{position + 1} · {compactReading(current, 6)} A
           </option>
         ))}
       </NativeSelect>
@@ -223,7 +195,6 @@ function PointNavigator({
 function useDetailLoader(refresh: number): DetailLoader {
   const cache = useMemo(
     () => ({
-      generation: refresh,
       points: new Map<string, DataDetail>(),
       spectra: new Map<string, DataDetail>(),
       pending: new Map<string, Promise<DataDetail>>(),
@@ -233,28 +204,23 @@ function useDetailLoader(refresh: number): DetailLoader {
   return useCallback(
     (record: DataRecord, spectra = false) => {
       const key = recordKey(record)
-      const cached =
-        cache.spectra.get(key) ?? (!spectra ? cache.points.get(key) : undefined)
+      const cached = cache.spectra.get(key) ?? (!spectra ? cache.points.get(key) : undefined)
       if (cached) return Promise.resolve(cached)
       const requestKey = `${key}:${spectra}`
-      const pending =
-        cache.pending.get(`${key}:true`) ?? cache.pending.get(requestKey)
+      const pending = cache.pending.get(`${key}:true`) ?? cache.pending.get(requestKey)
       if (pending) return pending
       const request = sendBackendRequest("dataBrowser.inspect", {
-        ...(record.storage === "database"
-          ? { recordId: record.id }
-          : { path: record.sourcePath, version: record.version }),
+        ...(record.storage === "database" ? { recordId: record.id } : { path: record.sourcePath, version: record.version }),
         includeSpectra: spectra,
       })
         .then((detail) => {
+          if (recordKey(detail.record) !== key) throw new Error("记录已更新，请刷新后重试")
           // Keep arrays in a small separate cache; list summaries never retain spectra.
           const { spectra: _spectra, ...plain } = detail
           cache.points.set(key, plain)
           if (spectra) cache.spectra.set(key, detail)
-          while (cache.points.size > 120)
-            cache.points.delete(cache.points.keys().next().value!)
-          while (cache.spectra.size > 10)
-            cache.spectra.delete(cache.spectra.keys().next().value!)
+          while (cache.points.size > 120) cache.points.delete(cache.points.keys().next().value!)
+          while (cache.spectra.size > 10) cache.spectra.delete(cache.spectra.keys().next().value!)
           return detail
         })
         .finally(() => cache.pending.delete(requestKey))
@@ -265,105 +231,50 @@ function useDetailLoader(refresh: number): DetailLoader {
   )
 }
 
-const RecordRow = memo(function RecordRow({
-  record,
-  checked,
-  limit,
-  active,
-  load,
-  onView,
-  onToggle,
-}: {
-  record: DataRecord
-  checked: boolean
-  limit: boolean
-  active: boolean
-  load: DetailLoader
-  onView: (record: DataRecord) => void
-  onToggle: (record: DataRecord) => void
-}) {
-  const element = useRef<HTMLDivElement>(null)
-  const [summary, setSummary] = useState<ReturnType<
-    typeof extractSummaryMetrics
-  > | null>(null)
-  const [error, setError] = useState("")
+// Key the published result to the exact ordered targets and cache generation.
+// A render between selection and the next effect must never show the previous data.
+function useRecordSet(targets: DataRecord[], load: DetailLoader, active: boolean, spectra = false, retry = 0) {
+  const request = useMemo(
+    () => (active && targets.length ? { targets, load, spectra, retry } : null),
+    [targets, load, active, spectra, retry],
+  )
+  const [result, publish] = useState<{ request: typeof request; details: DataDetail[]; error: string }>()
   useEffect(() => {
-    if (!active || record.readStatus !== "readable" || !element.current) return
+    if (!request) {
+      publish(undefined)
+      return
+    }
     let cancelled = false
-    // Only visible rows request lightweight details, never an entire directory's workbooks.
-    const observer = new IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting)) return
-      observer.disconnect()
-      setSummary(null)
-      setError("")
-      void load(record)
-        .then((detail) => {
-          if (!cancelled) setSummary(extractSummaryMetrics(detail.points))
-        })
-        .catch((reason) => {
-          if (!cancelled) setError(message(reason))
-        })
+    void Promise.allSettled(request.targets.map((record) => request.load(record, request.spectra))).then((results) => {
+      if (cancelled) return
+      const details: DataDetail[] = []
+      const failures: string[] = []
+      results.forEach((result, i) => {
+        if (result.status === "fulfilled") details.push(result.value)
+        else failures.push(recordLabel(request.targets[i]) + "：" + message(result.reason))
+      })
+      // Keep available spectra. A missing measurement table instead blocks a
+      // comparison, since the order of records and the baseline are significant.
+      publish({ request, details: failures.length && !request.spectra ? EMPTY_DETAILS : details, error: failures.join("；") })
     })
-    observer.observe(element.current)
     return () => {
       cancelled = true
-      observer.disconnect()
     }
-  }, [active, record, load])
-  const peak = summary?.maxPowerPoint
-  const disabledReason = !active
-    ? "数据浏览不可用"
-    : record.readStatus === "error" || !record.pointCount
-      ? "没有可比较的测试点"
-      : limit && !checked
-        ? "最多比较 5 条记录"
-        : "加入对比"
-  return (
-    <div ref={element} className="db-record-item" data-selected={checked}>
-      <span className="db-check" title={disabledReason}>
-        <input
-          type="checkbox"
-          aria-label={`加入对比 ${recordLabel(record)}`}
-          checked={checked}
-          disabled={
-            !active ||
-            record.readStatus === "error" ||
-            !record.pointCount ||
-            (limit && !checked)
-          }
-          onChange={() => onToggle(record)}
-        />
-      </span>
-      <button
-        className="db-record-button"
-        disabled={!active}
-        onClick={() => onView(record)}
-        aria-label={`查看报告 ${recordLabel(record)}`}
-        title={`查看报告 · ${recordLabel(record)} · ${flowLabel(record.flowStatus)} · 电流范围 ${currentRange(record)}${error ? ` · ${error}` : ""}`}
-      >
-        <span className="archive-product"><strong>{record.sn || record.fileName}</strong></span>
-        <time>{timeText(record.timeMs)}</time>
-        <span>{record.station || "未记录"}</span>
-        <span>{record.temperature || "—"}</span>
-        <span>{modeText(record.testMode)}</span>
-        <span className="archive-peak" title={peak ? `最大功率对应 ${numberText(peak.currentA)} A` : undefined}>
-          {record.readStatus === "error" || error ? "读取失败" : !summary ? "…" :
-            finite(peak?.powerW) ? <>{numberText(peak.powerW)} <small>W</small></> : "—"}
-        </span>
-        <span className="archive-go" aria-hidden="true"><ChevronRight size={16} /></span>
-      </button>
-    </div>
-  )
-})
+  }, [request])
+  const current = request && result?.request === request ? result : undefined
+  return { details: current?.details ?? EMPTY_DETAILS, busy: !!request && !current, error: current?.error ?? "" }
+}
 
 export const DataBrowserPage = memo(function DataBrowserPage({
   toolbarHost,
+  demo = false,
   visible,
   defaultDirectory,
   enabled,
   disabledReason,
 }: {
-  toolbarHost: HTMLDivElement | null
+  toolbarHost?: HTMLDivElement | null
+  demo?: boolean
   visible: boolean
   defaultDirectory: string
   enabled: boolean
@@ -386,18 +297,11 @@ export const DataBrowserPage = memo(function DataBrowserPage({
   const [listBusy, setListBusy] = useState(false)
   const [listError, setListError] = useState("")
   const [currentRecord, setCurrentRecord] = useState<DataRecord | null>(null)
-  const [singleDetail, setSingleDetail] = useState<DataDetail | null>(null)
-  const [detailBusy, setDetailBusy] = useState(false)
-  const [detailError, setDetailError] = useState("")
   const [pointRows, setPointRows] = useState<Record<string, number>>({})
-  const [compareRecordIds, setCompareRecordIds] = useState<string[]>([])
+  const [compareTargets, setCompareTargets] = useState<DataRecord[]>([])
+  const compareRecordIds = useMemo(() => compareTargets.map((r) => r.id), [compareTargets])
   const [baselineRecordId, setBaselineRecordId] = useState<string | null>(null)
-  const [recordColorMap, setRecordColorMap] = useState<Record<string, string>>(
-    {},
-  )
-  const [compareDetails, setCompareDetails] = useState<DataDetail[]>([])
-  const [compareBusy, setCompareBusy] = useState(false)
-  const [compareError, setCompareError] = useState("")
+  const [recordColorMap, setRecordColorMap] = useState<Record<string, string>>({})
   const [compareCurrent, setCompareCurrent] = useState<number | null>(null)
   const [comparing, setComparing] = useState(false)
   const [historySn, setHistorySn] = useState<string | null>(null)
@@ -407,19 +311,16 @@ export const DataBrowserPage = memo(function DataBrowserPage({
   const [thermalEnabled, setThermalEnabled] = useState(false)
   const [singleMetric, setSingleMetric] = useState<DataMetricKey>("powerW")
   const [compareMetric, setCompareMetric] = useState<DataMetricKey>("powerW")
-  const [spectrumDetails, setSpectrumDetails] = useState<DataDetail[]>([])
-  const [spectraBusy, setSpectraBusy] = useState(false)
-  const [spectraError, setSpectraError] = useState("")
   const [spectraRetry, setSpectraRetry] = useState(0)
-  const [spectrumChoices, setSpectrumChoices] = useState<
-    Record<string, number[]>
-  >({})
-  const [reportOpen, setReportOpen] = useState(false)
-  const reading = comparing || reportOpen
+  const [spectrumChoices, setSpectrumChoices] = useState<Record<string, number[]>>({})
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const [focusMode, setFocusMode] = useState(false)
+  const reading = comparing || currentRecord !== null
   const sourceAnchor = useRef<HTMLDivElement>(null)
   useEffect(() => {
     if (!sourceOpen) return
-    if (!visible || reading) {
+    if (!visible || !enabled) {
       setSourceOpen(false)
       return
     }
@@ -439,11 +340,8 @@ export const DataBrowserPage = memo(function DataBrowserPage({
       document.removeEventListener("focusin", dismiss)
       document.removeEventListener("keydown", escape)
     }
-  }, [sourceOpen, visible, reading])
-  const [submission, setSubmission] = useState(0)
-  const openExact = useRef(false)
+  }, [sourceOpen, visible, enabled])
   const searchBox = useRef<HTMLInputElement>(null)
-  const [lookupNote, setLookupNote] = useState("")
   const [fileBusy, setFileBusy] = useState(false)
   const [importBusy, setImportBusy] = useState(false)
   const [notice, setNotice] = useState("")
@@ -452,27 +350,24 @@ export const DataBrowserPage = memo(function DataBrowserPage({
   const fileLock = useRef(false)
   const listGuard = useRef(requestGuard())
   const scanStamp = useRef("")
-  const recordRegistry = useRef(new Map<string, DataRecord>())
   const filteredIndex = useRef<{
     key: string
     result: DataList
     records: DataRecord[]
   } | null>(null)
   const detailScroll = useRef<HTMLDivElement>(null)
-  const recordsScroll = useRef<HTMLDivElement>(null)
   const loadDetail = useDetailLoader(refresh)
-  const history = useSnHistory(currentRecord?.sn ?? "", visible && enabled && reportOpen && !comparing, refresh)
+  const historySnKey = comparing ? compareTargets[0]?.sn : currentRecord?.sn
+  const stamp = JSON.stringify([source, root, refresh])
+  const ready = visible && enabled && reading && scanStamp.current === stamp
+  const history = useSnHistory(historySnKey ?? "", ready, refresh, source, root)
+  const recent = useMemo(() => recentTests(history.records), [history.records])
   const demoComparisonPending = useRef(
     typeof window !== "undefined" &&
       new URLSearchParams(window.location.search).get("demo") === "1" &&
       new URLSearchParams(window.location.search).get("compare") === "1",
   )
 
-  useEffect(() => {
-    if (!visible || !enabled || reading) return
-    searchBox.current?.focus({ preventScroll: true })
-    searchBox.current?.select()
-  }, [visible, enabled, reading])
   useEffect(() => {
     if (!root && defaultDirectory) {
       setRoot(defaultDirectory)
@@ -483,281 +378,139 @@ export const DataBrowserPage = memo(function DataBrowserPage({
     if (visible) setRefresh((value) => value + 1)
   }, [visible])
   useEffect(() => {
-    if (detailScroll.current) detailScroll.current.scrollTop = 0
-    if (tab === "points" && !historyMode && !comparing) {
-      detailScroll.current?.querySelector('.db-point-table tr[data-selected="true"]')?.scrollIntoView({ block: "nearest" })
-    }
-  }, [currentRecord?.id, comparing, tab, historyMode, curveView, detailBusy])
-  useEffect(() => {
-    if (recordsScroll.current) recordsScroll.current.scrollTop = 0
-  }, [page, sn, status, station, testMode, dateMode, from, to])
-
-  useEffect(() => {
     const guard = listGuard.current,
       ticket = guard.next()
     if (!visible || !enabled || (source === "excel" && !root)) {
-      openExact.current = false
       setListBusy(false)
       return
     }
     setListBusy(true)
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        try {
-          const dates = dateBounds(dateMode, from, to)
-          const stamp = `${source}|${root}|${refresh}`
-          const params = {
-            source,
-            rootPath: root,
-            sn,
-            station,
-            status,
-            ...dates,
-          }
-          let result: DataList
-          if (testMode) {
-            // The existing contract has no test-mode filter. Filter all matching summary pages locally.
-            const indexKey = JSON.stringify([params, refresh])
-            let index = filteredIndex.current
-            if (index?.key !== indexKey) {
-              const first = await sendBackendRequest(
-                "dataBrowser.list",
-                {
+    const timer = window.setTimeout(
+      () => {
+        void (async () => {
+          try {
+            const dates = dateBounds(dateMode, from, to)
+            const params = {
+              source,
+              rootPath: root,
+              sn,
+              station,
+              status,
+              ...dates,
+            }
+            let result: DataList
+            if (testMode) {
+              // The existing contract has no test-mode filter. Filter all matching summary pages locally.
+              const indexKey = JSON.stringify([params, refresh])
+              let index = filteredIndex.current
+              if (index?.key !== indexKey) {
+                const first = await sendBackendRequest("dataBrowser.list", {
                   ...params,
                   refresh: scanStamp.current !== stamp,
                   page: 1,
                   pageSize: 200,
-                },
-              )
-              const records = [...first.records]
-              for (let next = 2; next <= first.pageCount; next++) {
-                if (!guard.current(ticket)) return
-                const batch = await sendBackendRequest(
-                  "dataBrowser.list",
-                  { ...params, refresh: false, page: next, pageSize: 200 },
-                )
-                records.push(...batch.records)
+                })
+                const records = [...first.records]
+                for (let next = 2; next <= first.pageCount; next++) {
+                  if (!guard.current(ticket)) return
+                  const batch = await sendBackendRequest("dataBrowser.list", {
+                    ...params,
+                    refresh: false,
+                    page: next,
+                    pageSize: 200,
+                  })
+                  records.push(...batch.records)
+                }
+                index = { key: indexKey, result: first, records }
+                if (guard.current(ticket)) filteredIndex.current = index
               }
-              index = { key: indexKey, result: first, records }
-              if (guard.current(ticket)) filteredIndex.current = index
-            }
-            const records = index.records.filter((record) =>
-              testMode === "unrecorded"
-                ? !record.testMode
-                : record.testMode === testMode,
-            )
-            const pageCount = Math.max(
-                1,
-                Math.ceil(records.length / PAGE_SIZE),
-              ),
-              currentPage = Math.min(page, pageCount)
-            result = {
-              ...index.result,
-              total: records.length,
-              pageCount,
-              page: currentPage,
-              records: records.slice(
-                (currentPage - 1) * PAGE_SIZE,
-                currentPage * PAGE_SIZE,
-              ),
-            }
-          } else {
-            result = await sendBackendRequest("dataBrowser.list", {
-              ...params,
-              refresh: scanStamp.current !== stamp,
-              page,
-              pageSize: PAGE_SIZE,
-            })
-          }
-          if (!guard.current(ticket)) return
-          scanStamp.current = stamp
-          for (const record of result.records)
-            recordRegistry.current.set(record.id, record)
-          setListError("")
-          setListing(result)
-          setPage(result.page)
-          if (demoComparisonPending.current && result.records.length >= 2) {
-            demoComparisonPending.current = false
-            const records = result.records
-              .filter(
-                (record) =>
-                  record.readStatus === "readable" && record.pointCount > 0,
+              const records = index.records.filter((record) =>
+                testMode === "unrecorded" ? !record.testMode : record.testMode === testMode,
               )
-              .slice(0, MAX_COMPARISONS)
-            setCompareRecordIds(records.map((record) => record.id))
-            setBaselineRecordId(records[0]?.id ?? null)
-            setRecordColorMap(
-              Object.fromEntries(
-                records.map((record, index) => [
-                  record.id,
-                  SERIES_COLORS[index],
-                ]),
-              ),
-            )
-            setComparing(records.length >= 2)
-            setTab("curves")
-            setCurveView("metrics")
-          }
-          if (openExact.current) {
-            const exact = await latestReportForSn(sn, result, async next => {
-              if (testMode) {
-                return filteredIndex.current?.records.slice((next - 1) * PAGE_SIZE, next * PAGE_SIZE) ?? []
+              const pageCount = Math.max(1, Math.ceil(records.length / PAGE_SIZE)),
+                currentPage = Math.min(page, pageCount)
+              result = {
+                ...index.result,
+                total: records.length,
+                pageCount,
+                page: currentPage,
+                records: records.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE),
               }
-              const more = await sendBackendRequest("dataBrowser.list", {
-                ...params, refresh: false, page: next, pageSize: PAGE_SIZE,
+            } else {
+              result = await sendBackendRequest("dataBrowser.list", {
+                ...params,
+                refresh: scanStamp.current !== stamp,
+                page,
+                pageSize: PAGE_SIZE,
               })
-              return more.records
-            }, () => guard.current(ticket))
+            }
             if (!guard.current(ticket)) return
-            openExact.current = false
-            if (exact) viewRecord(exact)
-            else if (result.total) setLookupNote("未找到完全匹配的 SN")
-          } else {
-            setCurrentRecord(previous => {
-              const updated = result.records.find(record => record.id === previous?.id)
-              return updated && previous && recordKey(previous) !== recordKey(updated) ? updated : previous
+            scanStamp.current = stamp
+            setListError("")
+            setListing(result)
+            setPage(result.page)
+            // Filtering changes the single preview only. A comparison can span pages and filters.
+            setCurrentRecord((previous) => {
+              const match = result.records.find((r) => r.id === previous?.id)
+              if (match && previous && recordKey(previous) === recordKey(match)) return previous
+              return match ?? result.records.find(canCompare) ?? result.records[0] ?? null
             })
+            setCompareTargets((previous) => {
+              const update = previous.map(
+                (r) => result.records.find((item) => item.id === r.id && item.version !== r.version) ?? r,
+              )
+              return update.some((r, i) => r !== previous[i]) ? update : previous
+            })
+            if (demoComparisonPending.current) {
+              demoComparisonPending.current = false
+              const records = result.records.filter(canCompare).slice(0, MAX_COMPARISONS)
+              if (records.length > 1) showSelection(records)
+            }
+          } catch (error) {
+            if (guard.current(ticket)) {
+              setListError(message(error))
+              setListing(null)
+              setCurrentRecord(null)
+            }
+          } finally {
+            if (guard.current(ticket)) setListBusy(false)
           }
-        } catch (error) {
-          if (guard.current(ticket)) {
-            openExact.current = false
-            setListError(message(error))
-            setListing(null)
-          }
-        } finally {
-          if (guard.current(ticket)) setListBusy(false)
-        }
-      })()
-    }, openExact.current ? 0 : 250)
+        })()
+      },
+      sn ? 150 : 0,
+    )
     return () => {
       clearTimeout(timer)
       guard.invalidate()
     }
-  }, [
-    visible,
-    enabled,
-    source,
-    root,
-    sn,
-    station,
-    status,
-    testMode,
-    dateMode,
-    from,
-    to,
-    page,
-    refresh,
-    submission,
-  ])
+  }, [visible, enabled, source, root, sn, station, status, testMode, dateMode, from, to, page, refresh, stamp])
 
-  // Viewing a record has no dependency on basket selection, baseline, metric or spectrum mode.
-  useEffect(() => {
-    let cancelled = false
-    setDetailError("")
-    setDetailBusy(false)
-    if (!visible || !enabled || !reportOpen || !currentRecord) {
-      setSingleDetail(null)
-      return
-    }
-    setSingleDetail(null)
-    setDetailBusy(true)
-    void loadDetail(currentRecord)
-      .then((detail) => {
-        if (!cancelled) setSingleDetail(detail)
-      })
-      .catch((error) => {
-        if (!cancelled) setDetailError(message(error))
-      })
-      .finally(() => {
-        if (!cancelled) setDetailBusy(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [visible, enabled, reportOpen, currentRecord, loadDetail])
-
-  const compareTargets = useMemo(
-    () =>
-      compareRecordIds.flatMap((id) => {
-        const record =
-          listing?.records.find((item) => item.id === id) ??
-          recordRegistry.current.get(id)
-        return record ? [record] : []
-      }),
-    [compareRecordIds, listing],
-  )
-  const singleTargets = useMemo(
-    () => (currentRecord ? [currentRecord] : []),
-    [currentRecord],
-  )
+  const singleTargets = useMemo(() => (currentRecord ? [currentRecord] : []), [currentRecord])
   const targets = comparing ? compareTargets : singleTargets
+  const { details, busy, error } = useRecordSet(targets, loadDetail, ready && !historyMode)
+  const detail = comparing ? null : (details[0] ?? null)
   useEffect(() => {
-    let cancelled = false
-    setCompareError("")
-    setCompareBusy(false)
-    if (!visible || !enabled || !comparing || compareTargets.length < 2) return
-    setCompareBusy(true)
-    void Promise.all(compareTargets.map((record) => loadDetail(record)))
-      .then((details) => {
-        if (!cancelled) setCompareDetails(details)
-      })
-      .catch((error) => {
-        if (!cancelled) setCompareError(message(error))
-      })
-      .finally(() => {
-        if (!cancelled) setCompareBusy(false)
-      })
-    return () => {
-      cancelled = true
+    if (detailScroll.current) detailScroll.current.scrollTop = 0
+    if (tab === "points" && !historyMode && !comparing) {
+      detailScroll.current?.querySelector('.db-point-table tr[data-selected="true"]')?.scrollIntoView({ block: "nearest" })
     }
-  }, [visible, enabled, comparing, compareTargets, loadDetail])
-
-  const needsSpectra = reading && !historyMode && (tab === "report" || (tab === "curves" && curveView !== "metrics"))
-  useEffect(() => {
-    let cancelled = false
-    setSpectraBusy(false)
-    setSpectraError("")
-    if (!visible || !enabled || !needsSpectra || !targets.length) return
-    setSpectraBusy(true)
-    setSpectrumDetails([])
-    // A missing spectrum from one record must not hide the others.
-    void Promise.allSettled(targets.map((record) => loadDetail(record, true)))
-      .then((results) => {
-        if (cancelled) return
-        setSpectrumDetails(
-          results.flatMap((result) =>
-            result.status === "fulfilled" ? [result.value] : [],
-          ),
-        )
-        setSpectraError(
-          results
-            .flatMap((result, index) =>
-              result.status === "rejected"
-                ? [`${recordLabel(targets[index])}：${message(result.reason)}`]
-                : [],
-            )
-            .join("；"),
-        )
-      })
-      .finally(() => {
-        if (!cancelled) setSpectraBusy(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [visible, enabled, needsSpectra, targets, loadDetail, spectraRetry])
+  }, [currentRecord?.id, comparing, tab, historyMode, curveView, busy])
+  const needsSpectra = ready && !historyMode && (tab === "report" || (tab === "curves" && curveView !== "metrics"))
+  const {
+    details: spectrumDetails,
+    busy: spectraBusy,
+    error: spectraError,
+  } = useRecordSet(targets, loadDetail, needsSpectra, true, spectraRetry)
 
   function resetSelection() {
-    openExact.current = false
-    setLookupNote("")
-    setReportOpen(false)
+    setLibraryOpen(true)
+    setFocusMode(false)
+    setSn("")
+    setListError("")
     listGuard.current.invalidate()
     setListing(null)
     setCurrentRecord(null)
-    setSingleDetail(null)
-    setCompareDetails([])
-    setSpectrumDetails([])
-    setCompareRecordIds([])
+    setCompareTargets([])
     setBaselineRecordId(null)
     setComparing(false)
     setHistorySn(null)
@@ -768,9 +521,9 @@ export const DataBrowserPage = memo(function DataBrowserPage({
     setStation("")
     setStatus("")
     setTestMode("")
-    setTab("curves")
+    setTab("report")
     setCurveView("metrics")
-    recordRegistry.current.clear()
+    setRecordColorMap({})
     filteredIndex.current = null
   }
   function changeSource(next: "database" | "excel") {
@@ -788,6 +541,7 @@ export const DataBrowserPage = memo(function DataBrowserPage({
       return
     }
     resetSelection()
+    setSourceOpen(false)
     setRoot(next)
     setDirectoryDraft(next)
     setRefresh((value) => value + 1)
@@ -817,11 +571,10 @@ export const DataBrowserPage = memo(function DataBrowserPage({
     try {
       const result = await sendBackendRequest("dataBrowser.import", { rootPath: root })
       resetSelection()
+      setSourceOpen(false)
       setSource("database")
       setRefresh((value) => value + 1)
-      setNotice(
-        `已导入 ${result.imported} 条 · 跳过 ${result.skipped} 条重复、未完成或无有效数据的记录`,
-      )
+      setNotice(`已导入 ${result.imported} 条 · 跳过 ${result.skipped} 条重复、未完成或无有效数据的记录`)
       setImportWarnings(result.warnings)
     } catch (error) {
       setNotice(`导入未完成：${message(error)}`)
@@ -830,68 +583,92 @@ export const DataBrowserPage = memo(function DataBrowserPage({
       setImportBusy(false)
     }
   }
+  function showSelection(records: DataRecord[], baseline = records[0]?.id) {
+    setCompareTargets(records)
+    setRecordColorMap((previous) => selectionColors(previous, records))
+    setBaselineRecordId(baseline ?? null)
+    setComparing(records.length >= 2)
+    setCompareCurrent(null)
+    setHistorySn(null)
+    setTab("report")
+    if (records.length === 1) setCurrentRecord(records[0])
+  }
   function toggleCompare(record: DataRecord) {
     if (!enabled) return
-    if (compareRecordIds.includes(record.id)) {
-      const next = compareRecordIds.filter((id) => id !== record.id)
-      setCompareRecordIds(next)
-      if (baselineRecordId === record.id) setBaselineRecordId(next[0] ?? null)
-      if (next.length < 2 && comparing) {
-        setComparing(false)
-        setTab("curves")
-        setCurveView("metrics")
-      }
-    } else if (compareRecordIds.length < MAX_COMPARISONS) {
-      recordRegistry.current.set(record.id, record)
-      const used = new Set(compareRecordIds.map((id) => recordColorMap[id]))
-      const remembered = recordColorMap[record.id]
-      const color =
-        remembered && !used.has(remembered)
-          ? remembered
-          : SERIES_COLORS.find((value) => !used.has(value))!
-      setRecordColorMap((previous) => ({ ...previous, [record.id]: color }))
-      setCompareRecordIds((previous) => [...previous, record.id])
-      if (!baselineRecordId) setBaselineRecordId(record.id)
-    } else {
-      setNotice("最多比较 5 条记录")
+    const removing = compareRecordIds.includes(record.id)
+    if (!removing && (!canCompare(record) || compareTargets.length >= MAX_COMPARISONS)) return
+    const next = removing ? compareTargets.filter((r) => r.id !== record.id) : [...compareTargets, record]
+    if (historyMode && next.length < 2) {
+      setCompareTargets(next)
+      setRecordColorMap((previous) => selectionColors(previous, next))
+      setBaselineRecordId(next[0]?.id ?? null)
+      return
     }
-  }
-  function clearCompare() {
-    setCompareRecordIds([])
-    setBaselineRecordId(null)
-    setComparing(false)
-    setTab("curves")
-    setCurveView("metrics")
-  }
-  function returnToSearch() {
-    setReportOpen(false)
-    setComparing(false)
-    setHistorySn(null)
-    setCurrentRecord(null)
-    setSpectrumDetails([])
-    setSingleDetail(null)
-    setNotice("")
+    const baseline = next.find((r) => r.id === baselineRecordId)
+    showSelection(next, baseline?.id)
+    if (next.length >= 2 && window.innerWidth < 1000) setLibraryOpen(false)
   }
   function viewRecord(record: DataRecord) {
-    openExact.current = false
     setSourceOpen(false)
-    setReportOpen(true)
     setNotice("")
-    if (currentRecord !== record) {
-      setDetailBusy(true)
-      setSingleDetail(null)
-      setSpectrumDetails([])
-    }
-    setLookupNote("")
-    recordRegistry.current.set(record.id, record)
     setHistorySn(null)
     setCurrentRecord(record)
     setComparing(false)
     setTab("report")
     setCurveView("metrics")
+    if (window.innerWidth < 1000) setLibraryOpen(false)
+  }
+  function showSingle() {
+    const record = comparing ? (compareTargets.find((r) => r.id === baselineRecordId) ?? compareTargets[0]) : currentRecord
+    if (record) viewRecord(record)
+  }
+  function startComparison(all = false) {
+    if (
+      !all &&
+      compareTargets.length >= 2 &&
+      (comparing || historyMode || (currentRecord && compareRecordIds.includes(currentRecord.id)))
+    ) {
+      setComparing(true)
+      setHistorySn(null)
+      setTab("report")
+    } else {
+      const available = recent.filter(canCompare)
+      const first = compareTargets.length === 1 ? compareTargets[0] : currentRecord
+      const second =
+        first && currentRecord && first.id !== currentRecord.id && canCompare(currentRecord)
+          ? currentRecord
+          : available.find((r) => r.id !== first?.id)
+      if (all && available.length >= 2) showSelection(available.slice(0, MAX_COMPARISONS))
+      else if (first && canCompare(first) && second) showSelection([first, second])
+      else {
+        if (first && canCompare(first)) showSelection([first])
+        setLibraryOpen(true)
+        return
+      }
+    }
+    setLibraryOpen(false)
+  }
+  function replaceComparison(index: number, record: DataRecord) {
+    const next = compareTargets.map((r, i) => (i === index ? record : r))
+    const base = compareTargets[index].id === baselineRecordId ? record.id : baselineRecordId
+    showSelection(next, base ?? next[0].id)
+  }
+  function openTool(view: ReportTool) {
+    setFocusMode(false)
+    setHistorySn(null)
+    if (view === "history") {
+      if (targets[0]) {
+        viewRecord(targets[0])
+        setHistorySn(targets[0].sn)
+      }
+    } else if (view === "report" || view === "points" || view === "info") setTab(view)
+    else {
+      setCurveView(view)
+      setTab("curves")
+    }
   }
   async function fileAction(record: DataRecord, locate: boolean) {
-    if (fileLock.current || !record.sourcePath) return
+    if (fileLock.current || !enabled || !record.sourcePath) return
     fileLock.current = true
     setFileBusy(true)
     setNotice("")
@@ -900,16 +677,8 @@ export const DataBrowserPage = memo(function DataBrowserPage({
         await revealItemInDir(record.sourcePath)
         setNotice("已在文件夹中显示原始 Excel")
       } else {
-        const result = await openResultFile(
-          record.sourcePath,
-          openPath,
-          revealItemInDir,
-        )
-        setNotice(
-          result.status === "revealed"
-            ? `已定位文件：${result.openError}`
-            : "已打开原始 Excel",
-        )
+        const result = await openResultFile(record.sourcePath, openPath, revealItemInDir)
+        setNotice(result.status === "revealed" ? `已定位文件：${result.openError}` : "已打开原始 Excel")
       }
     } catch (error) {
       setNotice(`原始 Excel 无法打开：${message(error)}。已存档数据仍可查看。`)
@@ -919,112 +688,77 @@ export const DataBrowserPage = memo(function DataBrowserPage({
     }
   }
   function filter(change: () => void) {
-    openExact.current = false
-    setLookupNote("")
     listGuard.current.invalidate()
     change()
     setPage(1)
   }
+  const currentKey = currentRecord ? recordKey(currentRecord) : ""
   function selectPoint(rowId: number) {
-    if (currentRecord)
-      setPointRows((previous) => ({ ...previous, [currentRecord.id]: rowId }))
+    if (currentRecord) setPointRows((previous) => ({ ...previous, [currentKey]: rowId }))
   }
 
-  const details = useMemo(
-    () =>
-      comparing
-        ? compareDetails
-        : singleDetail
-          ? [singleDetail]
-          : EMPTY_DETAILS,
-    [comparing, compareDetails, singleDetail],
-  )
-  const busy = comparing ? compareBusy : detailBusy
-  const error = comparing ? compareError : detailError
-  const detail = singleDetail
   const validPoints = useMemo(
-    () => detail?.points.filter((point) => finite(point.currentA)) ?? [],
+    () => detail?.points.filter((point) => finite(point.currentA)).sort((a, b) => a.currentA - b.currentA) ?? [],
     [detail],
   )
   const peakPoint = useMemo(() => extractSummaryMetrics(validPoints).maxPowerPoint, [validPoints])
-  const currentPoint =
-    validPoints.find(
-      (point) => point.rowId === pointRows[currentRecord?.id ?? ""],
-    ) ?? peakPoint ?? validPoints[0]
+  const currentPoint = validPoints.find((point) => point.rowId === pointRows[currentKey]) ?? peakPoint ?? validPoints[0]
   const availableMetrics = useMemo(
     () =>
       DATA_METRICS.filter((metric) =>
-        details.some((item) =>
-          item.points.some(
-            (point) => finite(point.currentA) && finite(point[metric.key]),
-          ),
-        ),
+        details.some((item) => item.points.some((point) => finite(point.currentA) && finite(point[metric.key]))),
       ),
     [details],
   )
   const requestedMetric = comparing ? compareMetric : singleMetric
-  const metric =
-    availableMetrics.find((item) => item.key === requestedMetric) ??
-    availableMetrics[0] ??
-    DATA_METRICS[0]
+  const metric = availableMetrics.find((item) => item.key === requestedMetric) ?? availableMetrics[0] ?? DATA_METRICS[0]
   const metricKey = metric.key
   const analysis = useCharacterization(detail, metricKey)
-  const changeMetric = (value: DataMetricKey) =>
-    comparing ? setCompareMetric(value) : setSingleMetric(value)
-  const labels = useMemo(
-    () => comparisonLabels(compareTargets),
-    [compareTargets],
+  const changeMetric = (value: DataMetricKey) => (comparing ? setCompareMetric(value) : setSingleMetric(value))
+  const labels = useMemo(() => comparisonLabels(compareTargets), [compareTargets])
+  const colorFor = (id: string) => recordColorMap[id] ?? "var(--db-series-0)"
+  const reportColors = useMemo(
+    () => targets.map((r) => (comparing ? recordColorMap[r.id] : "var(--db-series-0)")),
+    [targets, comparing, recordColorMap],
   )
-  const colorFor = (id: string) => recordColorMap[id] ?? SERIES_COLORS[0]
+  const reportLabels = useMemo(() => targets.map((r) => labels.get(r.id) ?? recordLabel(r)), [targets, labels])
   const comparisonChartRows = useMemo(
-    () => comparing ? metricChartRows(details, metricKey) : [],
+    () => (comparing ? metricChartRows(details, metricKey) : []),
     [details, metricKey, comparing],
   )
   const rows = comparing ? comparisonChartRows : analysis.chartRows
-  const differences = useMemo(
-    () => metricComparisonRows(details, metricKey),
-    [details, metricKey],
-  )
+  const differences = useMemo(() => metricComparisonRows(details, metricKey), [details, metricKey])
   const baselineIndex = Math.max(
     0,
     details.findIndex((item) => item.record.id === baselineRecordId),
   )
   const baseId = details[baselineIndex]?.record.id
-  const currents = useMemo(
-    () =>
-      [
-        ...new Set(
-          details.flatMap((item) =>
-            item.points
-              .filter((point) => finite(point.currentA))
-              .map((point) => Number(point.currentA.toFixed(6))),
-          ),
-        ),
-      ].sort((a, b) => a - b),
-    [details],
-  )
+  const { currents, highestCommon } = useMemo(() => reportCurrents(details), [details])
   const activeCurrent =
     compareCurrent != null && currents.includes(compareCurrent)
       ? compareCurrent
-      : currents[0]
-  const currentComparison = differences.find(
-    (row) => row.currentA === activeCurrent,
-  )
+      : (highestCommon ?? currents[currents.length - 1])
+  const selectedCurrent = comparing ? activeCurrent : currentPoint?.currentA
+  function resetCurrent() {
+    if (comparing) setCompareCurrent(null)
+    else if (peakPoint) selectPoint(peakPoint.rowId)
+  }
+  function selectMeasurement(current: number, rowId?: number) {
+    if (comparing) setCompareCurrent(Number(current.toFixed(6)))
+    else if (rowId != null) selectPoint(rowId)
+  }
+  const currentComparison = differences.find((row) => row.currentA === activeCurrent)
   const lines: ReportLine[] = details.map((item, index) => ({
     key: `series${index}`,
-    label: comparing
-      ? (labels.get(item.record.id) ?? recordLabel(item.record))
-      : metric.label,
+    label: comparing ? (labels.get(item.record.id) ?? recordLabel(item.record)) : metric.label,
     color: comparing ? colorFor(item.record.id) : "var(--app-accent)",
     showPoints: true,
     lineWidth: comparing ? 2 : 3,
   }))
-  if (!comparing && analysis.result?.fit) lines.push({ key: "fit", label: "线性拟合（计算）", color: "var(--muted-foreground)", dash: [6, 4], lineWidth: 1.5 })
+  if (!comparing && analysis.result?.fit)
+    lines.push({ key: "fit", label: "线性拟合（计算）", color: "var(--muted-foreground)", dash: [6, 4], lineWidth: 1.5 })
   const annotatedPoint = comparing
-    ? measuredCurrentMatch(
-        details[baselineIndex]?.points ?? [],
-        activeCurrent ?? NaN,
-      ).item
+    ? measuredCurrentMatch(details[baselineIndex]?.points ?? [], activeCurrent ?? NaN).item
     : currentPoint
   const annotations =
     annotatedPoint && finite(annotatedPoint[metricKey])
@@ -1032,31 +766,23 @@ export const DataBrowserPage = memo(function DataBrowserPage({
           {
             x: annotatedPoint.currentA,
             y: annotatedPoint[metricKey],
-            label: `${comparing ? "当前电流 " : ""}${numberText(annotatedPoint.currentA, 2)} A`,
+            label: `${comparing ? "当前电流 " : ""}${compactReading(annotatedPoint.currentA, 6)} A`,
             color: comparing && baseId ? colorFor(baseId) : "var(--app-accent)",
           },
         ]
       : []
   const singleSpectra = useMemo(
-    () =>
-      spectrumDetails.find((item) => item.record.id === currentRecord?.id)
-        ?.spectra ?? [],
-    [spectrumDetails, currentRecord?.id],
+    () => spectrumDetails.find((item) => recordKey(item.record) === currentKey)?.spectra ?? [],
+    [spectrumDetails, currentKey],
   )
   const selectedSpectrumIndices = useMemo(
-    () =>
-      currentRecord
-        ? (spectrumChoices[currentRecord.id] ??
-          singleSpectra.map((_, index) => index))
-        : [],
-    [currentRecord, spectrumChoices, singleSpectra],
+    () => (currentRecord ? (spectrumChoices[currentKey] ?? singleSpectra.map((_, index) => index)) : []),
+    [currentRecord, currentKey, spectrumChoices, singleSpectra],
   )
   const spectrumMatches = useMemo(
     () =>
       details.map((item) => {
-        const spectra =
-          spectrumDetails.find((loaded) => loaded.record.id === item.record.id)
-            ?.spectra ?? []
+        const spectra = spectrumDetails.find((loaded) => recordKey(loaded.record) === recordKey(item.record))?.spectra ?? []
         return measuredCurrentMatch(spectra, activeCurrent ?? NaN)
       }),
     [details, spectrumDetails, activeCurrent],
@@ -1069,78 +795,54 @@ export const DataBrowserPage = memo(function DataBrowserPage({
     () =>
       comparing
         ? spectrumMatches.map((match) => match.item)
-        : curveView === "multiSpectrum"
-          && tab !== "report" ? selectedSpectrumIndices.flatMap((index) =>
-              singleSpectra[index] ? [singleSpectra[index]] : [],
-            )
+        : curveView === "multiSpectrum" && tab !== "report"
+          ? selectedSpectrumIndices.flatMap((index) => (singleSpectra[index] ? [singleSpectra[index]] : []))
           : [singleMatch.item],
-    [
-      comparing,
-      spectrumMatches,
-      curveView,
-      selectedSpectrumIndices,
-      tab,
-      singleSpectra,
-      singleMatch.item,
-    ],
+    [comparing, spectrumMatches, curveView, selectedSpectrumIndices, tab, singleSpectra, singleMatch.item],
   )
   const spectralRows = useMemo(
-    () => spectrumChartRows(displayedSpectra),
-    [displayedSpectra],
+    () => (tab === "curves" && curveView !== "metrics" ? spectrumChartRows(displayedSpectra) : []),
+    [displayedSpectra, tab, curveView],
   )
-  const spectrumLines: ReportLine[] = displayedSpectra.map(
-    (spectrum, index) => ({
-      key: `series${index}`,
-      label: comparing
-        ? (labels.get(details[index]?.record.id) ?? "记录")
-        : `${numberText(spectrum?.currentA, 3)} A`,
-      color: comparing
-        ? colorFor(details[index]?.record.id)
-        : spectrumColor(curveView === "multiSpectrum" ? selectedSpectrumIndices[index] : index),
-      lineWidth: displayedSpectra.length === 1 ? 2.3 : 1.6,
-    }),
-  )
+  const spectrumLines: ReportLine[] = displayedSpectra.map((spectrum, index) => ({
+    key: `series${index}`,
+    label: comparing ? (labels.get(details[index]?.record.id) ?? "记录") : `${compactReading(spectrum?.currentA, 6)} A`,
+    color: comparing
+      ? colorFor(details[index]?.record.id)
+      : spectrumColor(curveView === "multiSpectrum" ? selectedSpectrumIndices[index] : index),
+    lineWidth: displayedSpectra.length === 1 ? 2.3 : 1.6,
+  }))
   const testModes = [
     ...new Set([
       "automatic",
       "manual",
-      ...(listing?.records.map((record) => record.testMode).filter(Boolean) ??
-        []),
+      ...(listing?.records.map((record) => record.testMode).filter(Boolean) ?? []),
       ...(testMode && testMode !== "unrecorded" ? [testMode] : []),
     ]),
   ]
-  const pointColumns = DATA_METRICS.filter((item) =>
-    detail?.points.some((point) => finite(point[item.key])),
-  )
-  const maximum = detail
-    ? extractSummaryMetrics(detail.points).maxPowerPoint
-    : null
+  const pointColumns = DATA_METRICS.filter((item) => detail?.points.some((point) => finite(point[item.key])))
   const warnings = details.flatMap((item) =>
-    item.warnings.map(
-      (warning) =>
-        `${comparing ? `${labels.get(item.record.id)}：` : ""}${warning}`,
-    ),
+    item.warnings.map((warning) => `${comparing ? `${labels.get(item.record.id)}：` : ""}${warning}`),
   )
-  const tabs = comparing ? [
-    ["metrics", "曲线叠加", ChartSpline],
-    ["spectrum", "同电流光谱", Waves],
-    ["points", "数值对照", Table2],
-    ["info", "记录信息", FileText],
-  ] as const : [
-    ["report", "报告概览", FileChartColumn],
-    ["metrics", "指标曲线", ChartSpline],
-    ["spectrum", "光谱分析", Waves],
-    ["points", "数据与信息", Table2],
-  ] as const
+  const tabs = comparing
+    ? ([
+        ["report", "概览", FileChartColumn],
+        ["metrics", "曲线叠加", ChartSpline],
+        ["spectrum", "同电流光谱", Waves],
+        ["points", "数值对照", Table2],
+        ["info", "记录信息", FileText],
+      ] as const)
+    : ([
+        ["report", "报告概览", FileChartColumn],
+        ["metrics", "指标曲线", ChartSpline],
+        ["spectrum", "光谱分析", Waves],
+        ["points", "原始测点", Table2],
+        ["info", "记录信息", FileText],
+      ] as const)
   const activeTab = tab === "curves" ? (curveView === "metrics" ? "metrics" : "spectrum") : tab
   const singlePointView = !comparing && (curveView === "metrics" || curveView === "spectrum")
   const deltaUnit = metric.unit === "%" ? "百分点" : metric.unit
-  function matchStatus(
-    index: number,
-    currentA: number,
-    value: number | null,
-    ambiguous: boolean,
-  ) {
+  function matchStatus(index: number, currentA: number, value: number | null, ambiguous: boolean) {
     if (ambiguous) return "重复电流点"
     if (!finite(value)) return "缺测"
     return measuredCurrentMatch(details[index].points, currentA).status
@@ -1151,113 +853,230 @@ export const DataBrowserPage = memo(function DataBrowserPage({
     return `Δ ${signed(delta)} ${deltaUnit} · ${base === 0 ? "基准为 0，相对差不可计算" : `${signed((delta / base) * 100)}%`}`
   }
 
-  return (
-    <section className="data-browser" aria-label="数据浏览">
-      {visible && toolbarHost && createPortal(
-        <div className="data-browser db-command">
-          <div className="db-filter-row">
-            <h1 data-tauri-drag-region>{reading ? comparing ? "记录对比" : "测试报告" : "数据浏览"}</h1>
-            {reading && <Button variant="outline" onClick={returnToSearch}><ArrowLeft size={16}/>返回查询</Button>}
-            <div className="archive-spacer" data-tauri-drag-region />
-            <Button
-              variant="outline"
-              size="sm"
-              title="刷新" aria-label="刷新"
-              disabled={!enabled} aria-disabled={!enabled || listBusy || importBusy}
-              onClick={() => { if (!listBusy && !importLock.current) setRefresh((value) => value + 1) }}
+  const comparisonWarnings: string[] = []
+  if (comparing) {
+    if (new Set(details.map((item) => item.record.temperature || "未记录")).size > 1) {
+      comparisonWarnings.push("测试温度不同")
+    }
+    if (details.some((item) => item.record.flowStatus !== "completed")) {
+      comparisonWarnings.push("部分测试未完成或状态未知，测点可能不完整")
+    }
+  }
+
+  const filtered = !!(sn || station || status || testMode || dateMode !== "all")
+  const showLibrary = libraryOpen || !reading
+  const overview = !historyMode && tab === "report"
+
+  function toggleLibrary() {
+    setFocusMode(false)
+    setLibraryOpen((open) => !open)
+  }
+  useEffect(() => {
+    if (!visible || !enabled) return
+    function navigate(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || isModalOpen() || sourceOpen || importLock.current) return
+      const target = event.target as HTMLElement
+      if (target.closest("[role=dialog],.native-select,[role=listbox]")) return
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault()
+        setFocusMode(false)
+        setLibraryOpen(true)
+        searchBox.current?.focus()
+        searchBox.current?.select()
+        return
+      }
+      if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+      if (event.key === "Escape") {
+        if (focusMode) setFocusMode(false)
+        else if (libraryOpen) {
+          setLibraryOpen(false)
+          searchBox.current?.blur()
+        } else if (!overview) openTool("report")
+        return
+      }
+      if (target !== searchBox.current && target.closest("input, select, textarea, [contenteditable=true]")) return
+      if (
+        (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+        !listBusy &&
+        listing?.records.length &&
+        (showLibrary || overview)
+      ) {
+        event.preventDefault()
+        const records = listing.records
+        const current = records.findIndex((r) => r.id === currentRecord?.id)
+        const i = Math.max(0, Math.min(records.length - 1, current + (event.key === "ArrowUp" ? -1 : 1)))
+        viewRecord(records[i])
+        return
+      }
+      if (!overview || target === searchBox.current || busy || error) return
+      const size = comparing ? currents.length : validPoints.length
+      if (!size || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return
+      event.preventDefault()
+      if (comparing && event.key === "End") {
+        resetCurrent()
+        return
+      }
+      const at = comparing ? currents.indexOf(activeCurrent) : currentPoint ? validPoints.indexOf(currentPoint) : 0
+      const i =
+        event.key === "Home"
+          ? 0
+          : event.key === "End"
+            ? size - 1
+            : Math.max(0, Math.min(size - 1, at + (event.key === "ArrowRight" ? 1 : -1)))
+      if (comparing) setCompareCurrent(currents[i])
+      else selectPoint(validPoints[i].rowId)
+    }
+    document.addEventListener("keydown", navigate)
+    return () => document.removeEventListener("keydown", navigate)
+  })
+
+  const toolbar = (
+    <div className="data-browser db-command">
+      <div className="db-filter-row" data-tauri-drag-region>
+        <h1 className="sr-only">数据浏览</h1>
+        {demo && (
+          <span className="db-demo" title="虚拟数据演示 · 不连接仪器，不写入正式数据库">
+            模拟数据
+          </span>
+        )}
+        <div className="db-grow" data-tauri-drag-region />
+        <div className="db-search">
+          <Search size={18} />
+          <input
+            ref={searchBox}
+            type="text"
+            aria-label="搜索 SN"
+            autoComplete="off"
+            value={sn}
+            disabled={!enabled}
+            placeholder="查找 SN"
+            aria-keyshortcuts="Control+K Meta+K"
+            onFocus={() => setLibraryOpen(true)}
+            onClick={() => setLibraryOpen(true)}
+            onChange={(e) => {
+              setLibraryOpen(true)
+              filter(() => setSn(e.target.value))
+            }}
+          />
+          {sn && (
+            <button
+              type="button"
+              aria-label="清除 SN"
+              onClick={() => {
+                filter(() => setSn(""))
+                searchBox.current?.focus()
+              }}
             >
-              <RefreshCw size={15} className={listBusy ? "animate-spin" : ""} />
-            </Button>
-            {!reading && (
-              <div className="db-source-anchor" ref={sourceAnchor}>
-                <Button variant="outline" size="sm" aria-expanded={sourceOpen}
-                  aria-controls="db-source-options" title="切换数据源"
-                  onClick={() => setSourceOpen(value => !value)}>
-                  {source === "database" ? <><Database size={16} />测试数据库</> : <><FolderOpen size={16} />Excel 文件</>}
-                  <ChevronDown size={14} />
-                </Button>
-                {sourceOpen && (
-                  <div {...busyInteraction(() => importLock.current)} aria-busy={importBusy} id="db-source-options" className="db-source-options">
-                    <div className="db-filter-row">
-                      <div
-                        className="db-view-switch"
-                        role="group"
-                        aria-label="数据来源"
-                      >
-                        <button
-                          aria-pressed={source === "database"}
-                          disabled={!enabled}
-                          onClick={() => changeSource("database")}
-                        >
-                          <Database size={15} />
-                          测试数据库
-                        </button>
-                        <button
-                          aria-pressed={source === "excel"}
-                          disabled={!enabled}
-                          onClick={() => changeSource("excel")}
-                        >
-                          <FolderOpen size={15} />
-                          Excel 文件
-                        </button>
-                      </div>
-                    </div>
-                    {source === "excel" && (
-                      <form
-                        className="db-directory"
-                        onSubmit={(event) => {
-                          event.preventDefault()
-                          applyDirectory(directoryDraft)
-                        }}
-                      >
-                        <input
-                          aria-label="数据目录"
-                          value={directoryDraft}
-                          disabled={!enabled}
-                          onChange={(event) => setDirectoryDraft(event.target.value)}
-                          placeholder="测试 Excel 所在目录"
-                        />
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          disabled={!enabled}
-                          onClick={() => void chooseDirectory()}
-                        >
-                          选择目录
-                        </Button>
-                        <Button
-                          type="submit"
-                          variant="outline"
-                          size="sm"
-                          disabled={!enabled} aria-disabled={!enabled || listBusy || importBusy}
-                        >
-                          读取目录
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="w-36 shrink-0" aria-busy={importBusy}
-                          disabled={!enabled || !root} aria-disabled={importBusy || listBusy || !enabled || !root}
-                          onClick={() => void importRecords()}
-                        >
-                          {importBusy ? "正在导入…" : "导入已完成测试"}
-                        </Button>
-                      </form>
-                    )}
-                  </div>
-                )}
+              <X size={16} />
+            </button>
+          )}
+        </div>
+        <div className="db-grow" data-tauri-drag-region />
+        <Button
+          variant="outline"
+          size="sm"
+          title="刷新"
+          aria-label="刷新"
+          disabled={!enabled}
+          aria-disabled={!enabled || listBusy || importBusy}
+          onClick={() => {
+            if (!listBusy && !importLock.current) setRefresh((value) => value + 1)
+          }}
+        >
+          <RefreshCw size={15} className={listBusy ? "animate-spin" : ""} />
+        </Button>
+        <div className="db-source-anchor" ref={sourceAnchor}>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!enabled}
+            aria-expanded={sourceOpen}
+            aria-controls="db-source-options"
+            title="切换数据源"
+            onClick={() => setSourceOpen((value) => !value)}
+          >
+            {source === "database" ? <Database size={17} /> : <FolderOpen size={17} />}
+            <span>{source === "database" ? "测试数据库" : "Excel 文件"}</span>
+            <ChevronDown size={14} />
+          </Button>
+          {sourceOpen && (
+            <div
+              {...busyInteraction(() => importLock.current)}
+              aria-busy={importBusy}
+              id="db-source-options"
+              className="db-source-options"
+            >
+              <div className="db-filter-row">
+                <div className="db-view-switch" role="group" aria-label="数据来源">
+                  <button aria-pressed={source === "database"} disabled={!enabled} onClick={() => changeSource("database")}>
+                    <Database size={15} />
+                    测试数据库
+                  </button>
+                  <button aria-pressed={source === "excel"} disabled={!enabled} onClick={() => changeSource("excel")}>
+                    <FolderOpen size={15} />
+                    Excel 文件
+                  </button>
+                </div>
               </div>
-            )}
-          </div>
-        </div>, toolbarHost)}
-      {!enabled && (
-        <div className="db-notice">{disabledReason || "数据浏览已锁定"}</div>
-      )}
+              {source === "excel" && (
+                <form
+                  className="db-directory"
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    applyDirectory(directoryDraft)
+                  }}
+                >
+                  <input
+                    aria-label="数据目录"
+                    value={directoryDraft}
+                    disabled={!enabled}
+                    onChange={(event) => setDirectoryDraft(event.target.value)}
+                    placeholder="测试 Excel 所在目录"
+                  />
+                  <Button type="button" variant="outline" size="sm" disabled={!enabled} onClick={() => void chooseDirectory()}>
+                    选择目录
+                  </Button>
+                  <Button
+                    type="submit"
+                    variant="outline"
+                    size="sm"
+                    disabled={!enabled}
+                    aria-disabled={!enabled || listBusy || importBusy}
+                  >
+                    读取目录
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="w-36 shrink-0"
+                    aria-busy={importBusy}
+                    disabled={!enabled || !root}
+                    aria-disabled={importBusy || listBusy || !enabled || !root}
+                    onClick={() => void importRecords()}
+                  >
+                    {importBusy ? "正在导入…" : "导入已完成测试"}
+                  </Button>
+                </form>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+
+  return (
+    <section className="data-browser db-root" aria-label="数据浏览" data-focus={focusMode}>
+      {visible && (toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar)}
+
+      {!enabled && <div className="db-notice">{disabledReason || "数据浏览已锁定"}</div>}
       {listError && (
         <div className="db-notice is-error" role="alert">
-          {listError}
+          {listError}{" "}
+          <Button variant="ghost" size="sm" disabled={!enabled || listBusy} onClick={() => setRefresh((v) => v + 1)}>
+            重新读取
+          </Button>
         </div>
       )}
       {notice && (
@@ -1284,999 +1103,882 @@ export const DataBrowserPage = memo(function DataBrowserPage({
           )}
         </div>
       )}
-      <div
-        className="db-workspace"
-        data-comparing={comparing}
-      >
-        <section className="db-list-panel" aria-label="测试记录列表" hidden={reading}>
-          <div className="archive-hero">
-            <SearchArtwork />
-            <h2>查找测试报告</h2>
-            <form className="archive-search" onSubmit={event => {
-              event.preventDefault()
-              if (!enabled || !sn.trim() || importLock.current) return
-              listGuard.current.invalidate()
-              setLookupNote("")
-              openExact.current = true
-              setPage(1)
-              setSn(sn.trim())
-              setSubmission(value => value + 1)
-            }}>
-              <ScanLine size={24} />
-              <input ref={searchBox} aria-label="搜索 SN" autoComplete="off" value={sn} disabled={!enabled}
-                onChange={event => filter(() => setSn(event.target.value))}
-                placeholder="输入或扫描产品 SN" />
-              {sn && <button type="button" aria-label="清除 SN" onClick={() => {
-                filter(() => setSn(""))
-                searchBox.current?.focus()
-              }}><X size={18} /></button>}
-              <button type="submit" disabled={!enabled || !sn.trim() || (source === "excel" && !root)}>查询报告 <ArrowRight size={17}/></button>
-            </form>
-            {lookupNote && <p role="status">{lookupNote}</p>}
-          </div>
-          <div className="archive-results">
-            <div className="archive-tools">
-              <h3>{sn || station || status || testMode || dateMode !== "all" ? "查询结果" : "最近测试"}</h3>
-              <span role="status">{listBusy ? "查询中…" : `${listing?.total ?? 0} 条`}</span>
-              <div className="archive-spacer" />
-              {(sn || station || status || testMode || dateMode !== "all") && (
-                <button className="archive-reset" onClick={() => filter(() => {
-                  setSn(""); setStation(""); setStatus(""); setTestMode(""); setDateMode("all"); setFrom(""); setTo("")
-                })}>清除筛选</button>
-              )}
-              <div className="archive-filters">
-                <label>
-                  <NativeSelect
-                    aria-label="日期范围"
-                    value={dateMode}
-                    disabled={!enabled}
-                    onChange={(value) =>
-                      filter(() => setDateMode(value))
+      <div className="db-workspace" inert={!enabled} data-comparing={comparing} data-library={showLibrary} data-empty={!reading}>
+        {showLibrary && (
+          <section className="db-list-panel" aria-label="选择测试记录">
+            <div className="archive-results">
+              <div className="archive-tools">
+                <h3>{filtered ? "查询结果" : "测试记录"}</h3>
+                <span role="status">{listBusy ? "查询中…" : `${listing?.total ?? 0} 条`}</span>
+                <div className="db-grow" />
+                {filtered && (
+                  <button
+                    className="archive-reset"
+                    onClick={() =>
+                      filter(() => {
+                        setSn("")
+                        setStation("")
+                        setStatus("")
+                        setTestMode("")
+                        setDateMode("all")
+                        setFrom("")
+                        setTo("")
+                      })
                     }
                   >
-                    <option value="all">全部时间</option>
-                    <option value="today">今天</option>
-                    <option value="week">最近 7 天</option>
-                    <option value="custom">自定义</option>
-                  </NativeSelect>
-                </label>
-                <label>
-                  <NativeSelect
-                    aria-label="测试类型筛选"
-                    value={testMode}
-                    disabled={!enabled}
-                    onChange={(value) =>
-                      filter(() => setTestMode(value))
-                    }
-                  >
-                    <option value="">全部类型</option>
-                    {testModes.map((mode) => (
-                      <option key={mode} value={mode}>
-                        {modeText(mode)}
-                      </option>
-                    ))}
-                    <option value="unrecorded">未记录</option>
-                  </NativeSelect>
-                </label>
-                <label>
-                  <NativeSelect
-                    aria-label="测试站别筛选"
-                    value={station}
-                    disabled={!enabled}
-                    onChange={(value) =>
-                      filter(() => setStation(value))
-                    }
-                  >
-                    <option value="">全部站别</option>
-                    {listing?.stations.map((item) => (
-                      <option key={item}>{item}</option>
-                    ))}
-                  </NativeSelect>
-                </label>
-                {source === "excel" && (
+                    清除筛选
+                  </button>
+                )}
+                <button aria-expanded={filtersOpen} className="db-head-button" onClick={() => setFiltersOpen((open) => !open)}>
+                  <SlidersHorizontal size={15} />
+                  筛选
+                </button>
+                {reading && (
+                  <button className="db-head-button" aria-label="收起列表" onClick={toggleLibrary}>
+                    <X size={17} />
+                  </button>
+                )}
+              </div>
+              {filtersOpen && (
+                <div className="archive-filters">
                   <label>
                     <NativeSelect
-                      aria-label="记录状态筛选"
-                      value={status}
+                      aria-label="日期范围"
+                      value={dateMode}
                       disabled={!enabled}
-                      onChange={(value) =>
-                        filter(() => setStatus(value))
-                      }
+                      onChange={(value) => filter(() => setDateMode(value))}
                     >
-                      <option value="">全部状态</option>
-                      {listing?.statuses.map((item) => (
-                        <option key={item} value={item}>
-                          {flowLabel(item)}
-                        </option>
-                      ))}
-                      <option value="read_error">读取失败</option>
+                      <option value="all">全部时间</option>
+                      <option value="today">今天</option>
+                      <option value="week">最近 7 天</option>
+                      <option value="custom">自定义</option>
                     </NativeSelect>
                   </label>
-                )}
-              </div>
-            </div>
-            {dateMode === "custom" && (
-              <div className="db-date-range">
-                <label>
-                  开始日期
-                  <input
-                    aria-label="开始日期"
-                    type="date"
-                    value={from}
-                    disabled={!enabled}
-                    onChange={(event) => filter(() => setFrom(event.target.value))}
-                  />
-                </label>
-                <label>
-                  结束日期
-                  <input
-                    aria-label="结束日期"
-                    type="date"
-                    value={to}
-                    disabled={!enabled}
-                    onChange={(event) => filter(() => setTo(event.target.value))}
-                  />
-                </label>
-              </div>
-            )}
-            <div className="db-diagnostic-area">
-              {!!listing?.warnings.length && (
-                <details className="db-diagnostics">
-                  <summary>扫描诊断（{listing.warnings.length}）</summary>
-                  <ul>
-                    {listing.warnings.map((warning, index) => (
-                      <li key={index}>{warning}</li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-            </div>
-            {!!listing?.errorCount && <span className="db-error-count">{listing.errorCount} 条异常</span>}
-            <div className="db-records" ref={recordsScroll} aria-busy={listBusy}>
-              <div className="archive-columns" aria-hidden="true">
-                <span>对比</span><span>产品 SN</span><span>测试时间</span><span>测试站</span><span>温度</span>
-                <span>测试类型</span><span>最大功率</span><span />
-              </div>
-              {!listing?.records.length ? (
-                <div className="db-empty">
-                  <Database size={26} />
-                  <p>{listBusy ? "正在读取测试记录…" : source === "excel" && !root ? "请选择 Excel 目录" : "未找到测试记录"}</p>
-                </div>
-              ) : (
-                listing.records.map(record => (
-                    <RecordRow key={recordKey(record)}
-                      record={record}
-                      checked={compareRecordIds.includes(record.id)}
-                      limit={compareRecordIds.length >= MAX_COMPARISONS}
-                      active={visible && enabled && !reading && !listBusy}
-                      load={loadDetail}
-                      onView={viewRecord}
-                      onToggle={toggleCompare}
-                    />
-                ))
-              )}
-            </div>
-            {!!compareRecordIds.length && (
-              <div className="db-basket" aria-label="比较篮">
-                <details>
-                  <summary>
-                    <strong>已选 {compareRecordIds.length} / {MAX_COMPARISONS}</strong>查看已选记录
-                  </summary>
-                  <div className="db-basket-records">
-                    {compareTargets.map((record) => (
-                      <div key={record.id}>
-                        <i style={{ background: colorFor(record.id) }} />
-                        <span title={recordLabel(record)}>
-                          {labels.get(record.id)}
-                        </span>
-                        <button
-                          aria-label={`移除 ${recordLabel(record)}`}
-                          onClick={() => toggleCompare(record)}
-                        >
-                          <X size={14} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-                <div className="db-basket-actions">
-                  <Button size="sm" variant="ghost" onClick={clearCompare}>
-                    清空
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={comparing || compareRecordIds.length < 2 || !enabled}
-                    onClick={() => {
-                      setComparing(true)
-                      setTab("curves")
-                      setCurveView("metrics")
-                    }}
-                  >
-                    <ArrowLeftRight size={14} />
-                    {comparing ? `比较中 ${compareRecordIds.length} 条` : compareRecordIds.length === 1 ? "再选一条" : "开始比较"}
-                  </Button>
-                </div>
-              </div>
-            )}
-            <footer className="db-pagination">
-              <span>
-                第 {listing?.page ?? 1} / {listing?.pageCount ?? 1} 页
-              </span>
-              <div>
-                <Button
-                  aria-label="上一页"
-                  variant="ghost"
-                  size="sm"
-                  disabled={!enabled || page <= 1} aria-disabled={listBusy || !enabled || page <= 1}
-                  onClick={() => { if (!listBusy) setPage((value) => value - 1) }}
-                >
-                  <ChevronLeft size={16} />
-                </Button>
-                <Button
-                  aria-label="下一页"
-                  variant="ghost"
-                  size="sm"
-                  disabled={
-                    !enabled || page >= (listing?.pageCount ?? 1)
-                  }
-                  aria-disabled={listBusy || !enabled || page >= (listing?.pageCount ?? 1)} onClick={() => { if (!listBusy) setPage((value) => value + 1) }}
-                >
-                  <ChevronRight size={16} />
-                </Button>
-              </div>
-            </footer>
-          </div>
-        </section>
-        <article hidden={!reading} className="db-detail-panel" aria-label="测试详情">
-          <div className="db-panel-heading">
-            <div className="db-record-heading">
-              <h2 title={!comparing && !historyMode ? currentRecord?.sn || currentRecord?.fileName : undefined}>{historyMode ? "产品履历" : comparing ? `${compareTargets.length} 条记录对比` : currentRecord?.sn || currentRecord?.fileName || "测试详情"}</h2>
-              {!comparing && !historyMode && currentRecord && (
-                <div className="db-identity">
-                  <time>{timeText(currentRecord.timeMs)}{currentRecord.timeSource === "modified" && "（文件修改时间）"}</time>
-                  <span>{currentRecord.station || "站别未记录"}</span>
-                  <span>{currentRecord.temperature || "温度未记录"}</span>
-                  <span>{modeText(currentRecord.testMode)}</span>
-                  <span>{currentRange(currentRecord)}</span>
-                  <span>{currentRecord.pointCount} 点</span>
-                </div>
-              )}
-            </div>
-            {!historyMode && <div className="db-actions">
-              {!comparing && currentRecord && history.records.length > 1 &&
-                history.records.some(record => record.id === currentRecord.id) && (
-                  <NativeSelect aria-label="切换同 SN 报告" value={currentRecord.id} onChange={id => {
-                    const target = history.records.find(record => record.id === id)
-                    if (target && target.id !== currentRecord.id) viewRecord(target)
-                  }}>
-                    {[...history.records].reverse().map(record => (
-                      <option key={record.id} value={record.id}>{timeText(record.timeMs)} · {record.station || modeText(record.testMode)}</option>
-                    ))}
-                  </NativeSelect>
-                )}
-              {!comparing && history.records.length > 1 && <Button size="sm" variant="ghost"
-                onClick={() => setHistorySn(currentRecord!.sn)}><History size={16} />履历 · {history.records.length} 次测试</Button>}
-              {!comparing && !history.records.length && history.busy && <span role="status">履历查询中…</span>}
-              {comparing ? (
-                reportOpen && <Button size="sm" variant="ghost" onClick={() => {
-                  setComparing(false)
-                  setTab("report")
-                  setCurveView("metrics")
-                }}><ArrowLeft size={15} />返回当前报告</Button>
-              ) : (
-                currentRecord && (
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    title={
-                      compareRecordIds.length >= MAX_COMPARISONS &&
-                      !compareRecordIds.includes(currentRecord.id)
-                        ? "最多比较 5 条记录"
-                        : "加入比较篮"
-                    }
-                    disabled={
-                      !enabled ||
-                      !currentRecord.pointCount ||
-                      currentRecord.readStatus === "error" ||
-                      (compareRecordIds.length >= MAX_COMPARISONS &&
-                        !compareRecordIds.includes(currentRecord.id))
-                    }
-                    onClick={() => toggleCompare(currentRecord)}
-                  >
-                    <ArrowLeftRight size={16} />{compareRecordIds.includes(currentRecord.id)
-                      ? "移出对比"
-                      : "加入对比"}
-                  </Button>
-                )
-              )}
-              {!comparing && compareRecordIds.length >= 2 && (
-                <Button size="sm" disabled={!enabled} onClick={() => {
-                  setComparing(true)
-                  setTab("curves")
-                  setCurveView("metrics")
-                }}>开始比较</Button>
-              )}
-              {!comparing && currentRecord && (
-                <details
-                  className="db-more"
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") event.currentTarget.open = false
-                  }}
-                >
-                  <summary aria-label="更多" title="更多"><Ellipsis size={18} /></summary>
-                  <div>
-                    <button
-                      disabled={!currentRecord.sourcePath} aria-disabled={fileBusy || !currentRecord.sourcePath}
-                      onClick={(event) => {
-                        event.currentTarget
-                          .closest("details")
-                          ?.removeAttribute("open")
-                        void fileAction(currentRecord, false)
-                      }}
+                  <label>
+                    <NativeSelect
+                      aria-label="测试类型筛选"
+                      value={testMode}
+                      disabled={!enabled}
+                      onChange={(value) => filter(() => setTestMode(value))}
                     >
-                      打开原始 Excel
-                    </button>
-                    <button
-                      disabled={!currentRecord.sourcePath} aria-disabled={fileBusy || !currentRecord.sourcePath}
-                      onClick={(event) => {
-                        event.currentTarget
-                          .closest("details")
-                          ?.removeAttribute("open")
-                        void fileAction(currentRecord, true)
-                      }}
+                      <option value="">全部类型</option>
+                      {testModes.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {modeText(mode)}
+                        </option>
+                      ))}
+                      <option value="unrecorded">未记录</option>
+                    </NativeSelect>
+                  </label>
+                  <label>
+                    <NativeSelect
+                      aria-label="测试站别筛选"
+                      value={station}
+                      disabled={!enabled}
+                      onChange={(value) => filter(() => setStation(value))}
                     >
-                      在文件夹中显示
-                    </button>
-                  </div>
-                </details>
-              )}
-            </div>}
-          </div>
-          {!historyMode && <div className="db-viewbar">
-            <div className="db-segmented-tabs" role="tablist" aria-label="详情视图">
-              {tabs.map(([id, label, Icon]) => (
-                <button key={id} role="tab" aria-selected={activeTab === id}
-                  aria-controls="db-analysis-panel" onClick={() => {
-                    if (id === "report" || id === "points" || id === "info") setTab(id)
-                    else if (activeTab !== id) { setTab("curves"); setCurveView(id) }
-                  }}>
-                  <Icon size={16} />{label}
-                </button>
-              ))}
-            </div>
-          </div>}
-          <div
-            id="db-analysis-panel"
-            role={historyMode ? "region" : "tabpanel"}
-            aria-label={historyMode ? "产品履历" : tabs.find(([id]) => id === activeTab)?.[1]}
-            className="db-detail-scroll" data-report={tab === "report" && !historyMode}
-            ref={detailScroll}
-            aria-busy={busy}
-          >
-            {historyMode ? (
-              !visible || !enabled ? <div className="db-empty">数据浏览当前不可用</div> : history.busy && !history.records.length ? <div className="db-empty">正在查询同 SN 测试摘要…</div> : history.error ? <div role="alert" className="db-notice">{history.error}</div> :
-              <ProductHistory key={historySn} records={history.records} load={loadDetail}
-                onBack={() => setHistorySn(null)} onView={viewRecord} chosen={compareRecordIds} onToggle={toggleCompare}
-                onCompare={() => { setHistorySn(null); setComparing(true); setTab("curves"); setCurveView("metrics") }} />
-            ) : busy ? (
-              <div className="db-empty">正在读取测试数据…</div>
-            ) : error ? (
-              <div className="db-notice is-error" role="alert">
-                {error}
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => { if (!listBusy && !importLock.current) setRefresh((value) => value + 1) }}
-                >
-                  重试
-                </Button>
-              </div>
-            ) : !details.length ? (
-              <div className="db-empty">
-                <BarChart3 size={28} />
-                <p>暂无测试数据</p>
-              </div>
-            ) : (
-              <>
-                {!comparing && history.error && <p role="status">履历读取失败：{history.error}</p>}
-                {comparing && (
-                  <div className="db-comparison-heading">
-                    {(tab === "points" || (tab === "curves" && curveView === "metrics")) && (
-                      <label>
-                        指标
-                        <NativeSelect
-                          aria-label="分析指标"
-                          value={metricKey}
-                          disabled={!availableMetrics.length}
-                          onChange={(value) =>
-                            changeMetric(value as DataMetricKey)
-                          }
-                        >
-                          {!availableMetrics.length && (
-                            <option value="powerW">无可用指标</option>
-                          )}
-                          {availableMetrics.map((item) => (
-                            <option key={item.key} value={item.key}>
-                              {item.label} ({item.unit})
-                            </option>
-                          ))}
-                        </NativeSelect>
-                      </label>
-                    )}
+                      <option value="">全部站别</option>
+                      {listing?.stations.map((item) => (
+                        <option key={item}>{item}</option>
+                      ))}
+                    </NativeSelect>
+                  </label>
+                  {source === "excel" && (
                     <label>
-                      基准记录
                       <NativeSelect
-                        aria-label="基准记录"
-                        value={baseId ?? ""}
-                        onChange={(value) =>
-                          setBaselineRecordId(value)
-                        }
+                        aria-label="记录状态筛选"
+                        value={status}
+                        disabled={!enabled}
+                        onChange={(value) => filter(() => setStatus(value))}
                       >
-                        {details.map((item) => (
-                          <option key={item.record.id} value={item.record.id}>
-                            {labels.get(item.record.id)}
+                        <option value="">全部状态</option>
+                        {listing?.statuses.map((item) => (
+                          <option key={item} value={item}>
+                            {flowLabel(item)}
                           </option>
                         ))}
+                        <option value="read_error">读取失败</option>
                       </NativeSelect>
                     </label>
-                  </div>
-                )}
-                {comparing && (
-                  <div className="db-chart-legend" aria-label="比较记录图例">
-                    {details.map((item) => (
-                      <span
-                        key={item.record.id}
-                        data-record-id={item.record.id}
-                        title={recordLabel(item.record)}
-                      >
-                        <i style={{ background: colorFor(item.record.id) }} />
-                        {labels.get(item.record.id)}
-                        {item.record.id === baseId && <b>基准</b>}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                {comparing &&
-                  new Set(
-                    details.map((item) => item.record.temperature || "未记录"),
-                  ).size > 1 && (
-                    <p className="db-comparison-warning" role="status"><TriangleAlert size={16} />测试温度不同</p>
                   )}
-                {comparing &&
-                  details.some(
-                    (item) => item.record.flowStatus !== "completed",
-                  ) && (
-                    <p className="db-comparison-warning" role="status"><TriangleAlert size={16} />部分测试未完成或状态未知，测点可能不完整</p>
-                  )}
-                {tab === "curves" && (
-                  <>
-                    {!comparing && activeTab === "spectrum" && (
-                      <div className="db-view-switch" role="group" aria-label="光谱分析模式">
-                        {([["spectrum", "单点光谱", Waves], ["multiSpectrum", "多电流叠加", Layers],
-                          ["evolution", "光谱演变", BarChart3]] as const).map(([mode, label, Icon]) => (
-                          <button key={mode} aria-pressed={curveView === mode} onClick={() => setCurveView(mode)}>
-                            <Icon size={15} />{label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {!comparing && detail && curveView === "metrics" && (
-                      <>
-                        <label className="db-thermal-trigger">
-                          <input type="checkbox" checked={thermalEnabled}
-                            onChange={event => setThermalEnabled(event.target.checked)} />
-                          热阻与结温
-                        </label>
-                        <ThermalAnalysis key={detail.record.id + ":" + detail.record.version} detail={detail} enabled={thermalEnabled} />
-                      </>
-                    )}
-                    <div className="db-inspector" data-side={singlePointView && !!currentPoint}>
-                      {singlePointView && currentPoint && (
-                        <div
-                          className="db-current-point"
-                          aria-label="当前测试点读数"
-                        >
-                          <div className="db-current-label">
-                            <strong>测试点</strong>
-                            <span>
-                              {curveView === "metrics" ? `测点 ${validPoints.indexOf(currentPoint) + 1} / ${validPoints.length}` : `${numberText(currentPoint.currentA)} A`}
-                            </span>
-                            <button onClick={() => setTab("points")}>
-                              查看表格
-                            </button>
-                          </div>
-                          <div className="db-channels" role="group" aria-label="分析指标">
-                            {availableMetrics.map(item => (
-                              <button key={item.key} title={`查看${item.label}随电流变化的曲线`} aria-pressed={curveView === "metrics" && metricKey === item.key}
-                                onClick={() => { changeMetric(item.key); setCurveView("metrics") }}>
-                                <span>{item.label}</span>
-                                <strong>{numberText(currentPoint[item.key])} <small>{item.unit}</small></strong>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                      )}
-                      {curveView === "metrics" ? (
-                        <div className="db-chart-section">
-                          <div className="db-chart-title">
-                            {!comparing && currentPoint ? (
-                              <div className="db-reading">
-                                <span>{metric.label}</span>
-                                <strong>{numberText(currentPoint[metricKey])}</strong>
-                                <small>{metric.unit}</small>
-                                <span>电流 {numberText(currentPoint.currentA)} A</span>
-                              </div>
-                            ) : <strong>{metric.label}—电流{comparing ? "叠加" : "曲线"}</strong>}
-                            {!comparing && analysis.result?.fit && <span className="db-fit-legend">线性拟合</span>}
-                          </div>
-                          <div className="db-chart">
-                            {rows.length ? (
-                              <ReportChart
-                                data={rows}
-                                xKey="currentA"
-                                lines={lines}
-                                power={metricKey === "powerW"}
-                                ariaLabel={`${comparing ? "多记录" : "单记录"}${metric.label}电流曲线`}
-                                yLabel={`${metric.label} (${metric.unit})`}
-                                annotations={annotations}
-                                selectedPoints={!comparing ? analysis.selectedPoints : undefined}
-                                onPointSelect={comparing ? undefined : (rowIndex) => {
-                                  const row = analysis.chartRows[rowIndex]
-                                  if (!row) return
-                                  if (analysis.state.enabled) analysis.selectChartPoint(row.rowId)
-                                  else selectPoint(row.rowId)
-                                }}
-                              />
-                            ) : (
-                              <div className="db-empty">
-                                未记录有效的{metric.label}数据
-                              </div>
-                            )}
-                            {!!rows.length && (
-                              <span className="db-axis-label">电流 (A)</span>
-                            )}
-                          </div>
-                        </div>
-                      ) : (
-                        <div
-                          className="db-spectrum-section"
-                          aria-busy={spectraBusy}
-                        >
-                          {spectraError && (
-                            <div className="db-notice is-error">
-                              光谱读取失败：{spectraError}
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                onClick={() =>
-                                  setSpectraRetry((value) => value + 1)
-                                }
-                              >
-                                重试光谱
-                              </Button>
-                            </div>
-                          )}
-                          {spectraBusy ? (
-                            <div className="db-chart db-empty">正在读取光谱…</div>
-                          ) : curveView === "evolution" && !comparing ? (
-                            <SpectralWaterfallChart
-                              spectra={singleSpectra}
-                              sn={detail?.record.sn}
-                            />
-                          ) : (
-                            <>
-                              {curveView === "multiSpectrum" && !comparing && currentRecord && (
-                                <SpectrumPicker spectra={singleSpectra} selected={selectedSpectrumIndices}
-                                  onChange={indices => setSpectrumChoices(previous => ({
-                                    ...previous, [currentRecord.id]: indices,
-                                  }))}
-                                />
-                              )}
-                              <div className="db-chart-title">
-                                <strong>
-                                  {comparing
-                                    ? "同电流光谱叠加"
-                                    : curveView === "multiSpectrum"
-                                      ? "多电流光谱叠加"
-                                      : "当前测试点光谱"}
-                                </strong>
-                                <span>
-                                  {comparing
-                                    ? `${numberText(activeCurrent, 3)} A`
-                                    : curveView === "spectrum"
-                                      ? `${numberText(currentPoint?.currentA)} A · ${singleMatch.status}`
-                                      : `${displayedSpectra.length} 条光谱`}
-                                </span>
-                              </div>
-                              <div className="db-chart">
-                                {spectralRows.length ? (
-                                  <ReportChart
-                                    data={spectralRows}
-                                    xKey="wavelengthNm"
-                                    lines={spectrumLines}
-                                    spectrumPoint={!comparing && curveView === "spectrum" ? currentPoint : undefined}
-                                    ariaLabel="原始强度光谱叠加"
-                                    yLabel="原始强度 (响应值)"
-                                  />
-                                ) : (
-                                  <div className="db-empty">
-                                    {curveView === "multiSpectrum" &&
-                                    singleSpectra.length
-                                      ? "请选择要叠加的电流"
-                                      : `此电流无可用光谱${singleMatch.status === "重复电流点" && !comparing ? "：重复电流点，请使用多电流光谱逐条核对" : ""}`}
-                                  </div>
-                                )}
-                                {!!spectralRows.length && (
-                                  <span className="db-axis-label">波长 (nm)</span>
-                                )}
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                    {(comparing || singlePointView) && <PointNavigator
-                      comparing={comparing}
-                      onPeak={!comparing && maximum && finite(maximum.currentA) ? () => {
-                        selectPoint(maximum.rowId)
-                        setCurveView("metrics")
-                        changeMetric("powerW")
-                      } : undefined}
-                      values={
-                        comparing
-                          ? currents
-                          : validPoints.map((point) => point.currentA)
-                      }
-                      index={
-                        comparing
-                          ? Math.max(0, currents.indexOf(activeCurrent))
-                          : currentPoint
-                            ? validPoints.indexOf(currentPoint)
-                            : 0
-                      }
-                      onChange={(index) =>
-                        comparing
-                          ? setCompareCurrent(currents[index])
-                          : selectPoint(validPoints[index].rowId)
-                      }
-                    />}
-                    {!comparing && detail && curveView === "metrics" && <Characterization detail={detail} metricKey={metricKey} analysis={analysis} />}
-                    {comparing && (
-                      <div className="db-current-comparison">
-                        <div className="db-table-scroll">
-                          <table className="db-data-table db-current-table">
-                            <thead>
-                              <tr>
-                                <th>
-                                  记录 · 当前 {numberText(activeCurrent, 3)} A
-                                </th>
-                                <th>
-                                  {curveView === "metrics"
-                                    ? `${metric.label} (${metric.unit})`
-                                    : "光谱"}
-                                </th>
-                                <th>
-                                  {curveView === "metrics"
-                                    ? "相对基准"
-                                    : "实测电流 (A)"}
-                                </th>
-                                <th>匹配状态</th>
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {details.map((item, index) => {
-                                const value =
-                                  currentComparison?.values[index] ?? null
-                                const base =
-                                  currentComparison?.values[baselineIndex] ??
-                                  null
-                                const match = spectrumMatches[index]
-                                return (
-                                  <tr key={item.record.id}>
-                                    <td title={labels.get(item.record.id)}>
-                                      {labels.get(item.record.id)}
-                                    </td>
-                                    <td>
-                                      {curveView === "metrics"
-                                        ? finite(value)
-                                          ? numberText(value)
-                                          : "缺测"
-                                        : match.item
-                                          ? `${match.item.wavelengthNm.length} 点`
-                                          : "缺测"}
-                                    </td>
-                                    <td>
-                                      {curveView === "metrics"
-                                        ? index === baselineIndex
-                                          ? "基准"
-                                          : deltaText(value, base)
-                                        : match.item
-                                          ? numberText(match.item.currentA, 6)
-                                          : "缺测"}
-                                    </td>
-                                    <td>
-                                      {curveView === "metrics"
-                                        ? matchStatus(
-                                            index,
-                                            activeCurrent ?? NaN,
-                                            value,
-                                            currentComparison?.ambiguous[
-                                              index
-                                            ] ?? false,
-                                          )
-                                        : spectraBusy
-                                          ? "读取中…"
-                                          : match.status}
-                                    </td>
-                                  </tr>
-                                )
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    )}
-                  </>
-                )}
-                {tab === "report" && detail && (
-                  <>
-                    <div className="report-controls">
-                      <h3>{currentPoint && currentPoint === peakPoint ? "最大功率点" : "实测点"}</h3>
-                      <NativeSelect aria-label="报告测点" value={String(currentPoint?.rowId ?? "")} disabled={!validPoints.length}
-                        onChange={id => selectPoint(Number(id))}>
-                        {validPoints.map((point, index) => <option key={point.rowId} value={point.rowId}>
-                          #{index + 1} · {numberText(point.currentA)} A
-                        </option>)}
-                      </NativeSelect>
-                      {peakPoint && currentPoint !== peakPoint && <button onClick={() => selectPoint(peakPoint.rowId)}>定位最大功率</button>}
-                      <button onClick={() => setTab("points")}>查看表格</button>
-                      <span>{flowLabel(detail.record.flowStatus)}</span>
-                    </div>
-                    <TestReport points={validPoints} point={currentPoint} spectra={spectralRows} spectrumStatus={singleMatch.status}
-                      pending={spectraBusy} error={spectraError} retry={() => setSpectraRetry(value => value + 1)}
-                      inspect={view => { setSingleMetric("powerW"); setCurveView(view); setTab("curves") }} select={selectPoint} />
-                  </>
-                )}
-                {tab === "points" &&
-                  (comparing ? (
-                    <div className="db-table-section">
-                      <div className="db-chart-title">
-                        <strong>{metric.label}逐点数值对照</strong>
-                        <span>Δ ({deltaUnit})</span>
-                      </div>
-                      <div className="db-table-scroll">
-                        <table className="db-data-table db-comparison-table">
-                          <thead>
-                            <tr>
-                              <th>电流 (A)</th>
-                              {details.map((item) => (
-                                <th key={item.record.id}>
-                                  {labels.get(item.record.id)}
-                                  {item.record.id === baseId ? " · 基准" : ""} ({metric.unit})
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {differences.map((row) => (
-                              <tr
-                                key={row.currentA}
-                                data-selected={row.currentA === activeCurrent}
-                              >
-                                <td>
-                                  <button
-                                    aria-label={`查看 ${numberText(row.currentA, 6)} A 对比曲线`}
-                                    onClick={() => {
-                                      setCompareCurrent(row.currentA)
-                                      setTab("curves")
-                                      setCurveView("metrics")
-                                    }}
-                                  >
-                                    {numberText(row.currentA, 6)}
-                                  </button>
-                                </td>
-                                {row.values.map((value, index) => (
-                                  <td key={details[index].record.id}>
-                                    {row.ambiguous[index] ? "重复电流点" : finite(value) ? (
-                                      <>
-                                        {numberText(value)}
-                                        {matchStatus(index, row.currentA, value, false) === "容差匹配" && "（容差匹配）"}
-                                        {index !== baselineIndex && (
-                                          <div>{deltaText(value, row.values[baselineIndex])}</div>
-                                        )}
-                                      </>
-                                    ) : "缺测"}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="db-table-section db-point-table">
-                      <div className="db-chart-title">
-                        <strong>原始测试点</strong>
-                        <span>
-                          当前 #
-                          {currentPoint
-                            ? validPoints.indexOf(currentPoint) + 1
-                            : "未选择"}
-                        </span>
-                        <button onClick={() => setTab("curves")}>
-                          {curveView === "metrics" ? "指标曲线" : "光谱分析"}
-                        </button>
-                      </div>
-                      <div className="db-table-scroll">
-                        <table className="db-data-table">
-                          <thead>
-                            <tr>
-                              <th>点序号</th>
-                              <th>电流 (A)</th>
-                              {pointColumns.map((item) => (
-                                <th key={item.key}>
-                                  {item.label} ({item.unit})
-                                </th>
-                              ))}
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {detail?.points.map((point, index) => (
-                              <tr
-                                key={point.rowId}
-                                data-selected={
-                                  point.rowId === currentPoint?.rowId
-                                }
-                                onClick={() =>
-                                  finite(point.currentA) &&
-                                  selectPoint(point.rowId)
-                                }
-                              >
-                                <td>
-                                  <button
-                                    disabled={!finite(point.currentA)}
-                                    aria-label={`选择测试点 ${index + 1}`}
-                                    aria-pressed={
-                                      point.rowId === currentPoint?.rowId
-                                    }
-                                    onClick={() => selectPoint(point.rowId)}
-                                  >
-                                    {index + 1}
-                                    {point.rowId === currentPoint?.rowId
-                                      ? " · 当前"
-                                      : ""}
-                                  </button>
-                                </td>
-                                <td>
-                                  {finite(point.currentA)
-                                    ? numberText(point.currentA)
-                                    : "缺测"}
-                                </td>
-                                {pointColumns.map((item) => (
-                                  <td key={item.key}>
-                                    {finite(point[item.key])
-                                      ? numberText(point[item.key])
-                                      : "缺测"}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  ))}
-                {tab === "info" && comparing && <TestConditionDiff details={details} baselineRecordId={baseId ?? null} />}
-                {(tab === "info" || (!comparing && tab === "points")) &&
-                  details.map((item) => (
-                    <section className="db-info-section" key={item.record.id}>
-                      <h3>
-                        {comparing
-                          ? labels.get(item.record.id)
-                          : "记录来源与测试条件"}
-                      </h3>
-                      <dl className="db-info">
-                        {Object.entries({
-                          SN: item.record.sn,
-                          测试时间: timeText(item.record.timeMs),
-                          时间来源:
-                            item.record.timeSource === "session"
-                              ? "会话时间"
-                              : "文件修改时间",
-                          测试模式: modeText(item.record.testMode),
-                          测试站: item.record.station,
-                          工位编号: item.record.stationId,
-                          温度: item.record.temperature,
-                          "Session ID": item.record.sessionId,
-                          数据来源:
-                            item.record.storage === "database"
-                              ? "测试数据库"
-                              : "Excel 目录",
-                          文件路径: item.record.sourcePath,
-                          流程状态: `${flowLabel(item.record.flowStatus)}（不代表产品合格判定）`,
-                          读取状态:
-                            item.record.readStatus === "readable"
-                              ? "可读取"
-                              : `读取失败：${item.record.error}`,
-                          文件版本: item.record.version,
-                          测试点数量: String(item.record.pointCount),
-                          有效点数量: String(item.record.validPointCount),
-                          最小电流: finite(item.record.minimumCurrentA)
-                            ? `${numberText(item.record.minimumCurrentA)} A`
-                            : "未记录",
-                          最大电流: finite(item.record.maximumCurrentA)
-                            ? `${numberText(item.record.maximumCurrentA)} A`
-                            : "未记录",
-                        }).map(([key, value]) => (
-                          <div className="db-info-row" key={key}>
-                            <dt>{key}</dt>
-                            <dd>{value || "未记录"}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                      <div className="db-file-actions">
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          disabled={!item.record.sourcePath} aria-disabled={fileBusy || !item.record.sourcePath}
-                          onClick={() => void fileAction(item.record, false)}
-                        >
-                          打开原始 Excel
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          disabled={!item.record.sourcePath} aria-disabled={fileBusy || !item.record.sourcePath}
-                          onClick={() => void fileAction(item.record, true)}
-                        >
-                          在文件夹中显示
-                        </Button>
-                      </div>
-                      {!!Object.keys(item.metadata).length && (
-                        <details className="db-metadata">
-                          <summary>
-                            原始元数据与设备配置（
-                            {Object.keys(item.metadata).length}）
-                          </summary>
-                          <dl className="db-info">
-                            {Object.entries(item.metadata).map(
-                              ([key, value]) => (
-                                <div className="db-info-row" key={key}>
-                                  <dt>{key}</dt>
-                                  <dd>{value || "未记录"}</dd>
-                                </div>
-                              ),
-                            )}
-                          </dl>
-                        </details>
-                      )}
-                      {!!item.warnings.length && (
-                        <div className="db-info-warnings">
-                          <strong>数据与格式警告</strong>
-                          <ul>
-                            {item.warnings.map((warning, index) => (
-                              <li key={index}>{warning}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
-                    </section>
-                  ))}
-                {comparing && tab !== "info" && !!warnings.length && (
-                  <details className="db-warning-summary">
-                    <summary>数据与格式警告（{warnings.length}）</summary>
+                </div>
+              )}
+              {filtersOpen && dateMode === "custom" && (
+                <div className="db-date-range">
+                  <label>
+                    开始日期
+                    <input
+                      aria-label="开始日期"
+                      type="date"
+                      value={from}
+                      disabled={!enabled}
+                      onChange={(event) => filter(() => setFrom(event.target.value))}
+                    />
+                  </label>
+                  <label>
+                    结束日期
+                    <input
+                      aria-label="结束日期"
+                      type="date"
+                      value={to}
+                      disabled={!enabled}
+                      onChange={(event) => filter(() => setTo(event.target.value))}
+                    />
+                  </label>
+                </div>
+              )}
+              <div className="db-diagnostic-area">
+                {!!listing?.warnings.length && (
+                  <details className="db-diagnostics">
+                    <summary>扫描诊断（{listing.warnings.length}）</summary>
                     <ul>
-                      {warnings.map((warning, index) => (
+                      {listing.warnings.map((warning, index) => (
                         <li key={index}>{warning}</li>
                       ))}
                     </ul>
                   </details>
                 )}
-              </>
+              </div>
+              {!!listing?.errorCount && <span className="db-error-count">{listing.errorCount} 条异常</span>}
+              <RecordLibrary
+                records={listing?.records ?? []}
+                active={visible && enabled && !listBusy}
+                checked={compareRecordIds}
+                colorFor={colorFor}
+                currentId={comparing ? (baselineRecordId ?? undefined) : currentRecord?.id}
+                load={loadDetail}
+                onView={viewRecord}
+                onToggle={toggleCompare}
+                emptyText={
+                  listBusy
+                    ? "正在读取测试记录…"
+                    : source === "excel" && !root
+                      ? "请选择 Excel 目录"
+                      : listError
+                        ? "测试记录读取失败"
+                        : "未找到测试记录"
+                }
+              />
+              {!!compareTargets.length && (
+                <div className="db-chosen">
+                  <span>
+                    {compareTargets.length === 1
+                      ? "已选 1 条 · 再勾 1 条立即对比"
+                      : "已选 " + compareTargets.length + " / " + MAX_COMPARISONS}
+                  </span>
+                  <div className="db-grow" />
+                  {compareTargets.map((r, i) => (
+                    <button
+                      key={r.id}
+                      style={{ color: colorFor(r.id) }}
+                      title={"移除 " + recordLabel(r)}
+                      aria-label={"移除 " + recordLabel(r)}
+                      onClick={() => toggleCompare(r)}
+                    >
+                      {i + 1}
+                      <X size={12} />
+                    </button>
+                  ))}
+                  <button onClick={() => showSelection([])}>清空</button>
+                </div>
+              )}
+              <footer className="db-pagination">
+                <span>
+                  第 {listing?.page ?? 1} / {listing?.pageCount ?? 1} 页
+                </span>
+                <div>
+                  <Button
+                    aria-label="上一页"
+                    variant="ghost"
+                    size="sm"
+                    disabled={!enabled || page <= 1}
+                    aria-disabled={listBusy || !enabled || page <= 1}
+                    onClick={() => {
+                      if (!listBusy) setPage((value) => value - 1)
+                    }}
+                  >
+                    <ChevronLeft size={16} />
+                  </Button>
+                  <Button
+                    aria-label="下一页"
+                    variant="ghost"
+                    size="sm"
+                    disabled={!enabled || page >= (listing?.pageCount ?? 1)}
+                    aria-disabled={listBusy || !enabled || page >= (listing?.pageCount ?? 1)}
+                    onClick={() => {
+                      if (!listBusy) setPage((value) => value + 1)
+                    }}
+                  >
+                    <ChevronRight size={16} />
+                  </Button>
+                </div>
+              </footer>
+            </div>
+          </section>
+        )}
+        {reading && (
+          <article className="db-detail-panel" aria-label="测试详情">
+            {visible && enabled && (
+              <ReportHeading
+                targets={targets}
+                details={details}
+                comparing={comparing}
+                baseId={baseId ?? baselineRecordId ?? undefined}
+                colors={reportColors}
+                recent={recent}
+                selected={compareRecordIds}
+                historyBusy={history.busy}
+                focusMode={focusMode}
+                toggleFocus={() => {
+                  setFocusMode((v) => !v)
+                  setLibraryOpen(false)
+                }}
+                onView={viewRecord}
+                onToggle={toggleCompare}
+                showSingle={showSingle}
+                startComparison={startComparison}
+                openLibrary={toggleLibrary}
+                setBase={setBaselineRecordId}
+                replace={replaceComparison}
+                activeTool={historyMode ? "history" : activeTab}
+                openTool={openTool}
+                resetCurrent={resetCurrent}
+                fileBusy={fileBusy}
+                fileAction={fileAction}
+              />
             )}
-          </div>
-        </article>
+            {!historyMode && !overview && (
+              <div className="db-viewbar">
+                <div className="db-segmented-tabs" role="tablist" aria-label="详情视图">
+                  {tabs.map(([id, label, Icon]) => (
+                    <button
+                      key={id}
+                      role="tab"
+                      aria-selected={activeTab === id}
+                      aria-controls="db-analysis-panel"
+                      onClick={() => openTool(id)}
+                    >
+                      <Icon size={16} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div
+              id="db-analysis-panel"
+              role={historyMode || overview ? "region" : "tabpanel"}
+              aria-label={historyMode ? "产品履历" : tabs.find(([id]) => id === activeTab)?.[1]}
+              className="db-detail-scroll"
+              data-report={overview}
+              ref={detailScroll}
+              aria-busy={busy}
+            >
+              {!enabled ? null : historyMode ? (
+                !visible || !enabled ? (
+                  <div className="db-empty">数据浏览当前不可用</div>
+                ) : history.busy && !history.records.length ? (
+                  <div className="db-empty">正在查询同 SN 测试摘要…</div>
+                ) : history.error ? (
+                  <div role="alert" className="db-notice">
+                    {history.error}
+                  </div>
+                ) : (
+                  <ProductHistory
+                    key={historySn}
+                    records={history.records}
+                    load={loadDetail}
+                    onBack={() => setHistorySn(null)}
+                    onView={viewRecord}
+                    chosen={compareRecordIds}
+                    onToggle={toggleCompare}
+                    onCompare={() => startComparison()}
+                  />
+                )
+              ) : !ready && listError ? null : busy || !ready ? (
+                <div className="db-empty">正在读取测试数据…</div>
+              ) : error ? (
+                <div className="db-notice is-error" role="alert">
+                  {error}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      if (!listBusy && !importLock.current) setRefresh((value) => value + 1)
+                    }}
+                  >
+                    重试
+                  </Button>
+                </div>
+              ) : !details.length ? (
+                <div className="db-empty">
+                  <BarChart3 size={28} />
+                  <p>暂无测试数据</p>
+                </div>
+              ) : (
+                <>
+                  {!comparing && history.error && <p role="status">履历读取失败：{history.error}</p>}
+                  {overview && (
+                    <>
+                      {comparing && highestCommon == null && (
+                        <div role="status" className="db-notice">
+                          无共同实测电流，缺测项不计算差值。
+                        </div>
+                      )}
+                      <div className="db-stage">
+                        <TestReport
+                          details={details}
+                          point={comparing ? undefined : currentPoint}
+                          current={selectedCurrent}
+                          baselineIndex={baselineIndex}
+                          metricKey={metricKey}
+                          labels={reportLabels}
+                          colors={reportColors}
+                          changeMetric={changeMetric}
+                        >
+                          <FocusedReportPlots
+                            details={details}
+                            point={comparing ? undefined : currentPoint}
+                            current={selectedCurrent}
+                            baselineIndex={baselineIndex}
+                            metricKey={metricKey}
+                            colors={reportColors}
+                            labels={reportLabels}
+                            pending={spectraBusy}
+                            error={spectraError}
+                            retry={() => setSpectraRetry((v) => v + 1)}
+                            spectra={displayedSpectra}
+                            spectrumStatus={comparing ? undefined : singleMatch.status}
+                            inspect={openTool}
+                            select={selectMeasurement}
+                          />
+                        </TestReport>
+                      </div>
+                    </>
+                  )}
+                  {comparing && !overview && (
+                    <div className="db-comparison-heading">
+                      {(tab === "points" || (tab === "curves" && curveView === "metrics")) && (
+                        <label>
+                          指标
+                          <NativeSelect
+                            aria-label="分析指标"
+                            value={metricKey}
+                            disabled={!availableMetrics.length}
+                            onChange={(value) => changeMetric(value as DataMetricKey)}
+                          >
+                            {!availableMetrics.length && <option value="powerW">无可用指标</option>}
+                            {availableMetrics.map((item) => (
+                              <option key={item.key} value={item.key}>
+                                {item.label} ({item.unit})
+                              </option>
+                            ))}
+                          </NativeSelect>
+                        </label>
+                      )}
+                      <label>
+                        基准记录
+                        <NativeSelect aria-label="基准记录" value={baseId ?? ""} onChange={(value) => setBaselineRecordId(value)}>
+                          {details.map((item) => (
+                            <option key={item.record.id} value={item.record.id}>
+                              {labels.get(item.record.id)}
+                            </option>
+                          ))}
+                        </NativeSelect>
+                      </label>
+                    </div>
+                  )}
+                  {comparing && !overview && (
+                    <div className="db-chart-legend" aria-label="比较记录图例">
+                      {details.map((item) => (
+                        <span key={item.record.id} data-record-id={item.record.id} title={recordLabel(item.record)}>
+                          <i style={{ background: colorFor(item.record.id) }} />
+                          {labels.get(item.record.id)}
+                          {item.record.id === baseId && <b>基准</b>}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {!overview && comparisonWarnings.length > 0 && (
+                    <p className="db-comparison-warning" role="status">
+                      <TriangleAlert size={16} />
+                      {comparisonWarnings.join(" · ")}
+                    </p>
+                  )}
+                  {tab === "curves" && (
+                    <>
+                      {!comparing && activeTab === "spectrum" && (
+                        <div className="db-view-switch" role="group" aria-label="光谱分析模式">
+                          {(
+                            [
+                              ["spectrum", "单点光谱", Waves],
+                              ["multiSpectrum", "多电流叠加", Layers],
+                              ["evolution", "光谱演变", BarChart3],
+                            ] as const
+                          ).map(([mode, label, Icon]) => (
+                            <button key={mode} aria-pressed={curveView === mode} onClick={() => setCurveView(mode)}>
+                              <Icon size={15} />
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {!comparing && detail && curveView === "metrics" && (
+                        <>
+                          <label className="db-thermal-trigger">
+                            <input
+                              type="checkbox"
+                              checked={thermalEnabled}
+                              onChange={(event) => setThermalEnabled(event.target.checked)}
+                            />
+                            热阻与结温
+                          </label>
+                          <ThermalAnalysis
+                            key={detail.record.id + ":" + detail.record.version}
+                            detail={detail}
+                            enabled={thermalEnabled}
+                          />
+                        </>
+                      )}
+                      <div className="db-inspector" data-side={singlePointView && !!currentPoint}>
+                        {singlePointView && currentPoint && (
+                          <div className="db-current-point" aria-label="当前测试点读数">
+                            <div className="db-current-label">
+                              <strong>测试点</strong>
+                              <span>
+                                {curveView === "metrics"
+                                  ? `测点 ${validPoints.indexOf(currentPoint) + 1} / ${validPoints.length}`
+                                  : `${compactReading(currentPoint.currentA, 6)} A`}
+                              </span>
+                              <button onClick={() => setTab("points")}>查看表格</button>
+                            </div>
+                            <div className="db-channels" role="group" aria-label="分析指标">
+                              {availableMetrics.map((item) => (
+                                <button
+                                  key={item.key}
+                                  title={`查看${item.label}随电流变化的曲线`}
+                                  aria-pressed={curveView === "metrics" && metricKey === item.key}
+                                  onClick={() => {
+                                    changeMetric(item.key)
+                                    setCurveView("metrics")
+                                  }}
+                                >
+                                  <span>{item.label}</span>
+                                  <strong>
+                                    {numberText(currentPoint[item.key])} <small>{item.unit}</small>
+                                  </strong>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                        {curveView === "metrics" ? (
+                          <div className="db-chart-section">
+                            <div className="db-chart-title">
+                              {!comparing && currentPoint ? (
+                                <div className="db-reading">
+                                  <span>{metric.label}</span>
+                                  <strong>{numberText(currentPoint[metricKey])}</strong>
+                                  <small>{metric.unit}</small>
+                                  <span>电流 {compactReading(currentPoint.currentA, 6)} A</span>
+                                </div>
+                              ) : (
+                                <strong>
+                                  {metric.label}—电流{comparing ? "叠加" : "曲线"}
+                                </strong>
+                              )}
+                              {!comparing && analysis.result?.fit && <span className="db-fit-legend">线性拟合</span>}
+                            </div>
+                            <div className="db-chart">
+                              {rows.length ? (
+                                <ReportChart
+                                  data={rows}
+                                  xKey="currentA"
+                                  lines={lines}
+                                  power={metricKey === "powerW"}
+                                  ariaLabel={`${comparing ? "多记录" : "单记录"}${metric.label}电流曲线`}
+                                  yLabel={`${metric.label} (${metric.unit})`}
+                                  annotations={annotations}
+                                  selectedPoints={!comparing ? analysis.selectedPoints : undefined}
+                                  onPointSelect={
+                                    comparing
+                                      ? (rowIndex) => {
+                                          const x = comparisonChartRows[rowIndex]?.currentA
+                                          if (finite(x)) selectMeasurement(x)
+                                        }
+                                      : (rowIndex) => {
+                                          const row = analysis.chartRows[rowIndex]
+                                          if (!row) return
+                                          if (analysis.state.enabled) analysis.selectChartPoint(row.rowId)
+                                          else selectPoint(row.rowId)
+                                        }
+                                  }
+                                />
+                              ) : (
+                                <div className="db-empty">未记录有效的{metric.label}数据</div>
+                              )}
+                              {!!rows.length && <span className="db-axis-label">电流 (A)</span>}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="db-spectrum-section" aria-busy={spectraBusy}>
+                            {spectraError && (
+                              <div className="db-notice is-error">
+                                光谱读取失败：{spectraError}
+                                <Button size="sm" variant="ghost" onClick={() => setSpectraRetry((value) => value + 1)}>
+                                  重试光谱
+                                </Button>
+                              </div>
+                            )}
+                            {spectraBusy ? (
+                              <div className="db-chart db-empty">正在读取光谱…</div>
+                            ) : curveView === "evolution" && !comparing ? (
+                              <SpectralWaterfallChart spectra={singleSpectra} sn={detail?.record.sn} />
+                            ) : (
+                              <>
+                                {curveView === "multiSpectrum" && !comparing && currentRecord && (
+                                  <SpectrumPicker
+                                    spectra={singleSpectra}
+                                    selected={selectedSpectrumIndices}
+                                    onChange={(indices) =>
+                                      setSpectrumChoices((previous) => ({
+                                        ...previous,
+                                        [currentKey]: indices,
+                                      }))
+                                    }
+                                  />
+                                )}
+                                <div className="db-chart-title">
+                                  <strong>
+                                    {comparing
+                                      ? "同电流光谱叠加"
+                                      : curveView === "multiSpectrum"
+                                        ? "多电流光谱叠加"
+                                        : "当前测试点光谱"}
+                                  </strong>
+                                  <span>
+                                    {comparing
+                                      ? `${compactReading(activeCurrent, 6)} A`
+                                      : curveView === "spectrum"
+                                        ? `${compactReading(currentPoint?.currentA, 6)} A · ${singleMatch.status}`
+                                        : `${displayedSpectra.length} 条光谱`}
+                                  </span>
+                                </div>
+                                <div className="db-chart">
+                                  {spectralRows.length ? (
+                                    <ReportChart
+                                      data={spectralRows}
+                                      xKey="wavelengthNm"
+                                      lines={spectrumLines}
+                                      spectrumPoint={!comparing && curveView === "spectrum" ? currentPoint : undefined}
+                                      ariaLabel="原始强度光谱叠加"
+                                      yLabel="原始强度 (响应值)"
+                                    />
+                                  ) : (
+                                    <div className="db-empty">
+                                      {curveView === "multiSpectrum" && singleSpectra.length
+                                        ? "请选择要叠加的电流"
+                                        : `此电流无可用光谱${singleMatch.status === "重复电流点" && !comparing ? "：重复电流点，请使用多电流光谱逐条核对" : ""}`}
+                                    </div>
+                                  )}
+                                  {!!spectralRows.length && <span className="db-axis-label">波长 (nm)</span>}
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {(comparing || singlePointView) && (
+                        <PointNavigator
+                          comparing={comparing}
+                          onPeak={
+                            !comparing && peakPoint
+                              ? () => {
+                                  selectPoint(peakPoint.rowId)
+                                  setCurveView("metrics")
+                                  changeMetric("powerW")
+                                }
+                              : undefined
+                          }
+                          values={comparing ? currents : validPoints.map((point) => point.currentA)}
+                          index={
+                            comparing
+                              ? Math.max(0, currents.indexOf(activeCurrent))
+                              : currentPoint
+                                ? validPoints.indexOf(currentPoint)
+                                : 0
+                          }
+                          onChange={(index) =>
+                            comparing ? setCompareCurrent(currents[index]) : selectPoint(validPoints[index].rowId)
+                          }
+                        />
+                      )}
+                      {!comparing && detail && curveView === "metrics" && (
+                        <Characterization detail={detail} metricKey={metricKey} analysis={analysis} />
+                      )}
+                      {comparing && (
+                        <div className="db-current-comparison">
+                          <div className="db-table-scroll">
+                            <table className="db-data-table db-current-table">
+                              <thead>
+                                <tr>
+                                  <th>记录 · 当前 {compactReading(activeCurrent, 6)} A</th>
+                                  <th>{curveView === "metrics" ? `${metric.label} (${metric.unit})` : "光谱"}</th>
+                                  <th>{curveView === "metrics" ? "相对基准" : "实测电流 (A)"}</th>
+                                  <th>匹配状态</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {details.map((item, index) => {
+                                  const value = currentComparison?.values[index] ?? null
+                                  const base = currentComparison?.values[baselineIndex] ?? null
+                                  const match = spectrumMatches[index]
+                                  return (
+                                    <tr key={item.record.id}>
+                                      <td title={labels.get(item.record.id)}>{labels.get(item.record.id)}</td>
+                                      <td>
+                                        {curveView === "metrics"
+                                          ? finite(value)
+                                            ? numberText(value)
+                                            : "缺测"
+                                          : match.item
+                                            ? `${match.item.wavelengthNm.length} 点`
+                                            : "缺测"}
+                                      </td>
+                                      <td>
+                                        {curveView === "metrics"
+                                          ? index === baselineIndex
+                                            ? "基准"
+                                            : deltaText(value, base)
+                                          : match.item
+                                            ? numberText(match.item.currentA, 6)
+                                            : "缺测"}
+                                      </td>
+                                      <td>
+                                        {curveView === "metrics"
+                                          ? matchStatus(
+                                              index,
+                                              activeCurrent ?? NaN,
+                                              value,
+                                              currentComparison?.ambiguous[index] ?? false,
+                                            )
+                                          : spectraBusy
+                                            ? "读取中…"
+                                            : match.status}
+                                      </td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {tab === "points" &&
+                    (comparing ? (
+                      <div className="db-table-section">
+                        <div className="db-chart-title">
+                          <strong>{metric.label}逐点数值对照</strong>
+                          <span>Δ ({deltaUnit})</span>
+                        </div>
+                        <div className="db-table-scroll">
+                          <table className="db-data-table db-comparison-table">
+                            <thead>
+                              <tr>
+                                <th>电流 (A)</th>
+                                {details.map((item) => (
+                                  <th key={item.record.id}>
+                                    {labels.get(item.record.id)}
+                                    {item.record.id === baseId ? " · 基准" : ""} ({metric.unit})
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {differences.map((row) => (
+                                <tr key={row.currentA} data-selected={row.currentA === activeCurrent}>
+                                  <td>
+                                    <button
+                                      aria-label={`查看 ${compactReading(row.currentA, 6)} A 对比曲线`}
+                                      onClick={() => {
+                                        setCompareCurrent(row.currentA)
+                                        setTab("report")
+                                        setCurveView("metrics")
+                                      }}
+                                    >
+                                      {compactReading(row.currentA, 6)}
+                                    </button>
+                                  </td>
+                                  {row.values.map((value, index) => (
+                                    <td key={details[index].record.id}>
+                                      {row.ambiguous[index] ? (
+                                        "重复电流点"
+                                      ) : finite(value) ? (
+                                        <>
+                                          {numberText(value)}
+                                          {matchStatus(index, row.currentA, value, false) === "容差匹配" && "（容差匹配）"}
+                                          {index !== baselineIndex && <div>{deltaText(value, row.values[baselineIndex])}</div>}
+                                        </>
+                                      ) : (
+                                        "缺测"
+                                      )}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="db-table-section db-point-table">
+                        <div className="db-chart-title">
+                          <strong>原始测试点</strong>
+                          <span>当前 #{currentPoint ? validPoints.indexOf(currentPoint) + 1 : "未选择"}</span>
+                          <button onClick={() => setTab("curves")}>{curveView === "metrics" ? "指标曲线" : "光谱分析"}</button>
+                        </div>
+                        <div className="db-table-scroll">
+                          <table className="db-data-table">
+                            <thead>
+                              <tr>
+                                <th>点序号</th>
+                                <th>电流 (A)</th>
+                                {pointColumns.map((item) => (
+                                  <th key={item.key}>
+                                    {item.label} ({item.unit})
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {detail?.points.map((point, index) => (
+                                <tr
+                                  key={point.rowId}
+                                  data-selected={point.rowId === currentPoint?.rowId}
+                                  onClick={() => finite(point.currentA) && selectPoint(point.rowId)}
+                                >
+                                  <td>
+                                    <button
+                                      disabled={!finite(point.currentA)}
+                                      aria-label={`选择测试点 ${index + 1}`}
+                                      aria-pressed={point.rowId === currentPoint?.rowId}
+                                      onClick={() => selectPoint(point.rowId)}
+                                    >
+                                      {index + 1}
+                                      {point.rowId === currentPoint?.rowId ? " · 当前" : ""}
+                                    </button>
+                                  </td>
+                                  <td>{finite(point.currentA) ? compactReading(point.currentA, 6) : "缺测"}</td>
+                                  {pointColumns.map((item) => (
+                                    <td key={item.key}>{finite(point[item.key]) ? numberText(point[item.key]) : "缺测"}</td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
+                  {tab === "info" && comparing && <TestConditionDiff details={details} baselineRecordId={baseId ?? null} />}
+                  {tab === "info" &&
+                    details.map((item) => (
+                      <section className="db-info-section" key={item.record.id}>
+                        <h3>{comparing ? labels.get(item.record.id) : "记录来源与测试条件"}</h3>
+                        <dl className="db-info">
+                          {Object.entries({
+                            SN: item.record.sn,
+                            测试时间: timeText(item.record.timeMs),
+                            时间来源: item.record.timeSource === "session" ? "会话时间" : "文件修改时间",
+                            测试模式: modeText(item.record.testMode),
+                            测试站: item.record.station,
+                            工位编号: item.record.stationId,
+                            温度: item.record.temperature,
+                            "Session ID": item.record.sessionId,
+                            数据来源: item.record.storage === "database" ? "测试数据库" : "Excel 目录",
+                            文件路径: item.record.sourcePath,
+                            流程状态: `${flowLabel(item.record.flowStatus)}（不代表产品合格判定）`,
+                            读取状态: item.record.readStatus === "readable" ? "可读取" : `读取失败：${item.record.error}`,
+                            文件版本: item.record.version,
+                            测试点数量: String(item.record.pointCount),
+                            有效点数量: String(item.record.validPointCount),
+                            最小电流: finite(item.record.minimumCurrentA)
+                              ? `${compactReading(item.record.minimumCurrentA, 6)} A`
+                              : "未记录",
+                            最大电流: finite(item.record.maximumCurrentA)
+                              ? `${compactReading(item.record.maximumCurrentA, 6)} A`
+                              : "未记录",
+                          }).map(([key, value]) => (
+                            <div className="db-info-row" key={key}>
+                              <dt>{key}</dt>
+                              <dd>{value || "未记录"}</dd>
+                            </div>
+                          ))}
+                        </dl>
+                        <div className="db-file-actions">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!item.record.sourcePath}
+                            aria-disabled={fileBusy || !item.record.sourcePath}
+                            onClick={() => void fileAction(item.record, false)}
+                          >
+                            打开原始 Excel
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={!item.record.sourcePath}
+                            aria-disabled={fileBusy || !item.record.sourcePath}
+                            onClick={() => void fileAction(item.record, true)}
+                          >
+                            在文件夹中显示
+                          </Button>
+                        </div>
+                        {!!Object.keys(item.metadata).length && (
+                          <details className="db-metadata">
+                            <summary>
+                              原始元数据与设备配置（
+                              {Object.keys(item.metadata).length}）
+                            </summary>
+                            <dl className="db-info">
+                              {Object.entries(item.metadata).map(([key, value]) => (
+                                <div className="db-info-row" key={key}>
+                                  <dt>{key}</dt>
+                                  <dd>{value || "未记录"}</dd>
+                                </div>
+                              ))}
+                            </dl>
+                          </details>
+                        )}
+                        {!!item.warnings.length && (
+                          <div className="db-info-warnings">
+                            <strong>数据与格式警告</strong>
+                            <ul>
+                              {item.warnings.map((warning, index) => (
+                                <li key={index}>{warning}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </section>
+                    ))}
+                  {tab !== "info" && !!warnings.length && !demo && (
+                    <details className="db-warning-summary">
+                      <summary>数据与格式警告（{warnings.length}）</summary>
+                      <ul>
+                        {warnings.map((warning, index) => (
+                          <li key={index}>{warning}</li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
+                </>
+              )}
+            </div>
+          </article>
+        )}
       </div>
     </section>
   )

@@ -35,7 +35,9 @@
   padding: 14px;
 }
 .sw-metric-value {
-  font-size: 24px;
+  font-family: var(--font-din);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--db-font-metric, 1.5rem);
   line-height: 1.5;
 }
 @container (min-width: 960px) {

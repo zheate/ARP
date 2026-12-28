@@ -11,7 +11,7 @@ await mkdir(out, { recursive: true });
 const browser = await chromium.launch({ headless: true });
 const results = { browserOnly: true, nativeWindowsVerified: false, captures: [], interactions: [], errors: [] };
 const configurations = [[1920,1080,1],[1366,768,1],[2560,1440,1],[1536,864,1.25],[1280,720,1.5],[960,540,2]];
-const pages = [['automatic','自动测试'],['manual','手动配置'],['pd','PD 采集'],['data','数据浏览'],['shipping','出货报告'],['settings','系统设置']];
+const pages = [['automatic','自动测试'],['manual','手动配置'],['aging','老化测试'],['pd','PD 采集'],['data','数据浏览'],['shipping','出货报告'],['settings','系统设置']];
 const check = (name, passed, details) => results.interactions.push({name, passed: Boolean(passed), ...(details === undefined ? {} : {details})});
 async function capture(page, name) {
   await page.evaluate(() => document.fonts.ready);
@@ -51,8 +51,16 @@ try {
   const idle=new URL(url);idle.searchParams.set('run','1');
   await page.goto(idle.href,{waitUntil:'networkidle'});
   const key=`${width}x${height}-dpr${dpr}`;
+  const menu=page.getByRole('button',{name:'应用导航',exact:true});
+  const nav=label=>page.locator('.app-nav-item').filter({hasText:label});
   for(const [id,label] of pages){
-   await page.getByRole('button',{name:label,exact:true}).click();
+   const previous = await menu.innerText();
+   await menu.click();
+   check(`${key}-${id}-menu-current`,await nav(previous).getAttribute('aria-current')==='page');
+   await nav(label).click();
+   await nav(label).waitFor({state:'hidden'});
+   const workspace=await page.locator('main').boundingBox();
+   check(`${key}-${id}-full-width`,await menu.innerText()===label && workspace && workspace.x===0 && Math.abs(workspace.width-width)<1,workspace);
    await page.waitForTimeout(250);
    await capture(page,`${key}-${id}-idle`);
    if(id==='pd'){
@@ -69,7 +77,10 @@ try {
   // The unchanged mid-run fixture deliberately locks manual/report navigation.
   await page.goto(url.href,{waitUntil:'networkidle'});
   const live=await capture(page,`${key}-automatic-running`);
-  check(`${key}-running-lock`,await page.getByRole('button',{name:'手动配置',exact:true}).isDisabled() && await page.getByRole('button',{name:'出货报告',exact:true}).isDisabled());
+  await menu.click();
+  check(`${key}-running-lock`,await nav('手动配置').isDisabled() && await nav('出货报告').isDisabled());
+  await page.keyboard.press('Escape');
+  await nav('手动配置').waitFor({state:'hidden'});
   check(`${key}-readouts-no-overflow`,live.readouts.every(r=>!r.overflow),live.readouts);
   if(dpr===1){
    const spectrum=live.charts.find(c=>c.text==='实时光谱曲线');

@@ -1,3 +1,4 @@
+import { Popover } from "radix-ui"
 import { deferredPage } from "@/components/deferred-page"
 import { isModalOpen } from "@/components/dialog-portal"
 import { ActivationView } from "@/components/license/ActivationView"
@@ -30,10 +31,12 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog"
 import {
   BarChart3,
   CircleGauge,
+  Database,
   FileText,
   Hand,
   LoaderCircle,
   Maximize2,
+  Menu,
   OctagonAlert,
   Timer,
   Pause,
@@ -66,7 +69,7 @@ const navigation = [
   { id: "manual" as const, label: "手动配置", icon: Hand, shortcut: 2 },
   { id: "aging" as const, label: "老化测试", icon: Timer },
   { id: "pd" as const, label: "PD 采集", icon: BarChart3, shortcut: 3 },
-  { id: "data" as const, label: "数据浏览", icon: FileText, shortcut: 4 },
+  { id: "data" as const, label: "数据浏览", icon: Database, shortcut: 4 },
   { id: "shipping" as const, label: "出货报告", icon: FileText, shortcut: 5 },
   { id: "settings" as const, label: "系统设置", icon: Settings },
 ]
@@ -76,6 +79,8 @@ const pageShortcuts: Page[] = ["automatic", "manual", "pd", "data", "shipping"]
 const INFO_TOAST_DURATION_MS = 3000
 
 const TAURI_RUNTIME_AVAILABLE = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+
+const IS_MAC = typeof navigator !== "undefined" && navigator.userAgent.includes("Macintosh")
 
 const DEMO_PREVIEW_ENABLED = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("demo") === "1"
 
@@ -216,6 +221,7 @@ const TitlebarActions = memo(function TitlebarActions({ active, canPause, comman
 })
 
 function AppTitlebar({
+  pageMenu,
   dataControls,
   agingControls,
   automaticControls,
@@ -227,6 +233,7 @@ function AppTitlebar({
   run,
   coupling,
 }: {
+  pageMenu: ReactNode
   dataControls?: ReactNode
   agingControls?: ReactNode
   automaticControls?: ReactNode
@@ -242,7 +249,7 @@ function AppTitlebar({
   return (
     <header className="app-titlebar" data-automatic-controls={Boolean(automaticControls)} data-manual-controls={Boolean(manualControls)} data-tauri-drag-region>
       <div className="app-titlebar__brand" data-tauri-drag-region>
-        <span data-tauri-drag-region>Power Test</span>
+        {pageMenu}
         <span aria-hidden={!showPending} className="app-titlebar__pending" style={{ visibility: showPending ? "visible" : "hidden" }}>
           <LoaderCircle className="size-3.5 animate-spin text-primary" />
           {pendingCommandLabel(pendingCommand)}
@@ -256,42 +263,69 @@ function AppTitlebar({
   )
 }
 
-const NavigationSidebar = memo(function NavigationSidebar({ page, manualLocked, pageIsBlocked, pageBlockedReason, changePage }: {
+const PageMenu = memo(function PageMenu({ page, manualLocked, pageIsBlocked, pageBlockedReason, changePage }: {
   page: Page
   manualLocked: boolean
   pageIsBlocked: (page: Page, includePending?: boolean) => boolean
   pageBlockedReason: (page: Page) => string
   changePage: (page: Page) => void
 }) {
+  const [open, setOpen] = useState(false)
+  const current = navigation.find(item => item.id === page)
+  // Keyboard shortcuts can also change the page while the menu is open.
+  useEffect(() => setOpen(false), [page])
+
   return (
-    <aside className="app-shell__sidebar shell-sidebar-enter flex h-full min-h-0 flex-col border-r border-border bg-[var(--app-sidebar)] px-3 py-4 text-[var(--app-text)]">
-          <nav className="space-y-1.5">
-            {navigation.map((item) => (
-              <button
-                aria-current={page === item.id ? "page" : undefined}
-                aria-disabled={"unavailable" in item || pageIsBlocked(item.id)}
-                aria-keyshortcuts={"shortcut" in item ? `Meta+${item.shortcut} Control+${item.shortcut}` : undefined}
-                className={`app-nav-item relative flex w-full items-center gap-3 rounded-lg px-3 py-3 text-[15px] outline-none transition-[color,background-color,box-shadow] duration-200 focus-visible:ring-2 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:text-[var(--app-text-tertiary)] ${page === item.id ? "bg-[var(--app-selected-soft)] font-medium text-[var(--app-text)]" : "text-[var(--app-text-tertiary)] hover:bg-[var(--app-hover-soft)] hover:text-[var(--app-text-secondary)] disabled:hover:bg-transparent"}`}
-                disabled={"unavailable" in item || pageIsBlocked(item.id, false)}
-                key={item.id}
-                onClick={() => { if (!("unavailable" in item)) changePage(item.id) }}
-                onPointerEnter={() => { if (!pageIsBlocked(item.id)) preloadPage(item.id) }}
-                onFocus={() => { if (!pageIsBlocked(item.id)) preloadPage(item.id) }}
-                title={
-                  "unavailable" in item
-                    ? `${item.label}功能尚未接入`
-                    : pageBlockedReason(item.id) || ("shortcut" in item ? `${item.label}（⌘/Ctrl + ${item.shortcut}）` : item.label)
-                }
-                type="button"
-              >
-                <item.icon className="app-nav-icon size-5 shrink-0" /><span className="whitespace-nowrap font-medium">{item.label}</span>
-                {item.id === "manual" && manualLocked ? (
-                  <span aria-label="手动加电已锁定" className="ml-auto size-2 shrink-0 rounded-full bg-[var(--app-success)]" role="img" title="手动加电已锁定" />
-                ) : null}
-              </button>
-            ))}
-          </nav>
-        </aside>
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Trigger className="app-page-switcher" aria-label="应用导航" aria-description={current?.label} title="切换页面">
+        <Menu size={20} aria-hidden />
+        {current?.label ?? "Power Test"}
+      </Popover.Trigger>
+      <Popover.Content
+        className="app-page-menu"
+        align="start"
+        sideOffset={6}
+        collisionPadding={10}
+        aria-label="切换页面"
+        onKeyDown={event => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return
+          event.preventDefault()
+          const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"))
+          const index = items.findIndex(item => item === document.activeElement)
+          const step = event.key === "ArrowDown" ? 1 : -1
+          items[(index + step + items.length) % items.length]?.focus()
+        }}
+      >
+        <nav aria-label="工作区">
+          {navigation.map(item => (
+            <button
+              aria-current={page === item.id ? "page" : undefined}
+              aria-disabled={pageIsBlocked(item.id)}
+              aria-keyshortcuts={item.shortcut ? `Meta+${item.shortcut} Control+${item.shortcut}` : undefined}
+              className="app-nav-item"
+              disabled={pageIsBlocked(item.id, false)}
+              key={item.id}
+              onClick={() => {
+                if (pageIsBlocked(item.id)) return
+                setOpen(false)
+                changePage(item.id)
+              }}
+              onPointerEnter={() => { if (!pageIsBlocked(item.id)) preloadPage(item.id) }}
+              onFocus={() => { if (!pageIsBlocked(item.id)) preloadPage(item.id) }}
+              title={pageBlockedReason(item.id) || undefined}
+              type="button"
+            >
+              <item.icon className="app-nav-icon" size={18} aria-hidden />
+              <span>{item.label}</span>
+              {item.id === "manual" && manualLocked && (
+                <span aria-label="手动加电已锁定" className="size-2 rounded-full bg-[var(--app-success)]" role="img" title="手动加电已锁定" />
+              )}
+              {item.shortcut && <kbd aria-hidden>{IS_MAC ? "⌘" : "Ctrl + "}{item.shortcut}</kbd>}
+            </button>
+          ))}
+        </nav>
+      </Popover.Content>
+    </Popover.Root>
   )
 })
 
@@ -684,14 +718,16 @@ function LicensedApp({
     (message) => notify({ title: "功率耦合全屏切换失败", message }),
     Boolean(activeAlertNotification || closeRequestPending || closeFailure || automaticCompletion || snapshot?.automaticTest.state === "paused" || !licenseStatus.valid || couplingBlockingError),
   )
+  const pageMenu = <PageMenu page={page} manualLocked={snapshot?.safety.workflowOwner === "manual" && automaticPageBlocked} pageIsBlocked={pageIsBlocked} pageBlockedReason={pageBlockedReason} changePage={changePage} />
   return (
-    <div className="app-shell flex h-screen flex-col overflow-hidden bg-background text-foreground" data-native={TAURI_RUNTIME_AVAILABLE}>
+    <div className="app-shell flex h-screen flex-col overflow-hidden bg-background text-foreground" data-macos={TAURI_RUNTIME_AVAILABLE && IS_MAC}>
       <AppTitlebar
         coupling={page === "manual" || page === "automatic" ? {
           available: operational && snapshot?.devices.powerMeter.running === true && !(page === "manual" ? manualPageBlocked : automaticPageBlocked),
           busy: coupling.busy,
           enter: coupling.enter,
         } : undefined}
+        pageMenu={pageMenu}
         dataControls={page === "data" ? <div className="db-toolbar-host" ref={setDataHost} /> : undefined}
         agingControls={page === "aging" ? <div className="aging-toolbar" ref={setAgingHost} /> : undefined}
         automaticControls={page === "automatic" ? <div className="automatic-titlebar-controls" ref={setAutomaticToolbarHost} /> : undefined}
@@ -711,14 +747,12 @@ function LicensedApp({
           </div>
         </div>
       )}
-      {DEMO_PREVIEW_ENABLED && (
+      {DEMO_PREVIEW_ENABLED && page !== "data" && (
         <div className="border-b border-border bg-primary/5 px-5 py-2 text-sm text-muted-foreground" role="status">
           虚拟数据演示 · 不连接仪器，不写入正式数据库
         </div>
       )}
-      <div className="app-shell__body grid min-h-0 flex-1 overflow-hidden">
-        <NavigationSidebar page={page} manualLocked={snapshot?.safety.workflowOwner === "manual" && automaticPageBlocked} pageIsBlocked={pageIsBlocked} pageBlockedReason={pageBlockedReason} changePage={changePage} />
-
+      <div className="app-shell__body min-h-0 flex-1 overflow-hidden">
         <main className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {toastNotifications.length > 0 && (
             <AnimatedToastStack
@@ -782,6 +816,7 @@ function LicensedApp({
           <div className="db-page-host min-h-0 flex-1" style={{ display: page === "data" ? "flex" : "none", flexDirection: "column" }}>
             {dataBrowserVisited && <DataBrowserPage
               toolbarHost={dataHost}
+              demo={DEMO_PREVIEW_ENABLED}
               visible={page === "data"}
               defaultDirectory={config.outputDir}
               enabled={operational && !automaticInteractionLocked}
