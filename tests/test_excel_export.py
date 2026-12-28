@@ -1,6 +1,9 @@
 import csv
+import math
 import tempfile
 import unittest
+import zipfile
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -133,8 +136,11 @@ class ExcelExportTests(unittest.TestCase):
                 save_test_records(path, [self._record(2.0)])
 
             writer.assert_called_once()
+            options = dict(writer.call_args.args[1])
+            self.assertFalse(Path(options.pop("tmpdir")).exists())
+            self.assertTrue(writer.call_args.args[0].closed)
             self.assertEqual(
-                writer.call_args.args[1],
+                options,
                 {"constant_memory": True, "strings_to_urls": False, "strings_to_formulas": False},
             )
 
@@ -473,10 +479,115 @@ class ExcelExportTests(unittest.TestCase):
                 finally:
                     workbook.close()
 
+    def test_dense_and_mixed_rows_match_stock_xlsxwriter_xml(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample_path = root / "samples.csv"
+            self._write_second_samples(sample_path, 4)
+            # Exercise a comment on the last mixed LIV row, a non-finite
+            # interruption, resumed numeric rows and a shorter final spectrum.
+            values = [2.5, 7.0, -0.0, float("nan"), 5e-324, 1.2345678901234567, 1e105]
+            records = [
+                replace(self._record(3), current_source="电源", wavelength=list(range(7)), intensity=values),
+                replace(self._record(2), wavelength=list(range(6)), intensity=values[:6]),
+            ]
+            target, reference = root / "fast.xlsx", root / "reference.xlsx"
+            with patch("combined_test.excel_export.xlsxwriter.__version__", "unverified"):
+                save_test_records(reference, records, automatic_samples_path=sample_path)
+            save_test_records(target, records, automatic_samples_path=sample_path)
+            with zipfile.ZipFile(target) as actual, zipfile.ZipFile(reference) as expected:
+                self.assertEqual(actual.namelist(), expected.namelist())
+                for name in expected.namelist():
+                    if name != "docProps/core.xml":
+                        self.assertEqual(actual.read(name), expected.read(name), name)
+
+    def test_shared_grid_never_reuses_intensities_or_a_changed_axis(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            x = [970., 971., -0., 973., 974., 975., 976., 977.]
+            y = [1., 2., -0., 5e-324, 9.345678901234567, 1e112, 7., 8.]
+            for k in range(5):
+                axis = x.copy()
+                if k == 2:
+                    axis[2] = 0.
+                if k == 3:
+                    axis[3] = math.nextafter(axis[3], math.inf)
+                if k == 4:
+                    axis[-1] = math.nan
+                records = [
+                    replace(self._record(2), wavelength=x.copy(), intensity=y.copy()),
+                    replace(self._record(1), wavelength=axis, intensity=[*y[:-1], float(k)]),
+                ]
+                if k == 2:
+                    records[0].wavelength[2] = 0.
+                target = save_test_records(root / "actual.xlsx", records)
+                with patch("combined_test.excel_export.xlsxwriter.__version__", "unverified"):
+                    reference = save_test_records(root / "reference.xlsx", records)
+                with zipfile.ZipFile(target) as actual, zipfile.ZipFile(reference) as expected:
+                    self.assertIsNone(actual.testzip())
+                    self.assertEqual(actual.namelist(), expected.namelist())
+                    for name in expected.namelist():
+                        if name != "docProps/core.xml":
+                            self.assertEqual(actual.read(name), expected.read(name), (k, name))
+
+    def test_zip_failure_preserves_previous_workbook_and_allows_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "previous.xlsx"
+            target.write_bytes(b"previous")
+            with patch("tempfile.tempdir", directory), \
+                 patch.object(zipfile.ZipFile, "write", side_effect=OSError("disk full")) as write:
+                with self.assertRaisesRegex(Exception, "disk full"):
+                    save_test_records(target, [self._record(2)])
+                write.assert_called_once()
+                self.assertEqual(list(target.parent.iterdir()), [target])
+            self.assertEqual(target.read_bytes(), b"previous")
+            self.assertFalse((target.parent / ".previous.tmp.xlsx").exists())
+            save_test_records(target, [self._record(3)])
+            with zipfile.ZipFile(target) as archive:
+                self.assertIsNone(archive.testzip())
+
+    def test_incomplete_dense_row_does_not_replace_existing_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "save.xlsx"
+            target.write_bytes(b"existing workbook")
+            samples = root / "samples.csv"
+            self._write_second_samples(samples, 2)
+            original_csv = samples.read_bytes()
+            original_row = XlsxWriterWorksheet._write_row
+
+            def short_write(sheet, row, *args, **kwargs):
+                original_row(sheet, row, *args, **kwargs)
+                if sheet.name == "测试数据" and row == 3:
+                    write = sheet.fh.write
+                    sheet.fh.write = lambda text: 0 if text.startswith('<c r="J4"') else write(text)
+
+            with patch.object(XlsxWriterWorksheet, "_write_row", short_write):
+                with self.assertRaisesRegex(OSError, "光谱行写入不完整"):
+                    save_test_records(target, [self._record(3)], automatic_samples_path=samples)
+            self.assertEqual(target.read_bytes(), b"existing workbook")
+            self.assertEqual(samples.read_bytes(), original_csv)
+            self.assertFalse((root / ".save.tmp.xlsx").exists())
+
+    def test_mixed_length_spectra_keep_blanks_and_column_alignment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "mixed.xlsx"
+            a = replace(self._record(1), wavelength=[970, float("nan")], intensity=[float("inf"), 52])
+            b = self._record(3)
+            save_test_records(target, [b, a])
+            workbook = load_workbook(target)
+            try:
+                rows = list(workbook["测试数据"].iter_rows(min_row=3, min_col=10, max_col=13, values_only=True))
+                self.assertEqual(rows, [(970, None, 974, 10), (None, 52, 976, 100), (None, None, 978, 20)])
+            finally:
+                workbook.close()
+
     def test_xlsx_write_errors_keep_previous_workbook_and_source_csv(self) -> None:
-        for method_name, sheet_name in (
-            ("write_number", "3A逐秒数据"),
-            ("write_row", "3A光谱数据"),
+        for method_name, sheet_name, cell in (
+            ("write_number", "测试数据", (2, 9)),
+            ("write_number", "测试数据", (2, 10)),
+            ("write_number", "3A逐秒数据", (1, 0)),
+            ("write_row", "3A光谱数据", (1, 0)),
         ):
             with self.subTest(method=method_name), tempfile.TemporaryDirectory() as temp_dir:
                 directory = Path(temp_dir)
@@ -489,7 +600,7 @@ class ExcelExportTests(unittest.TestCase):
                 original_write = getattr(XlsxWriterWorksheet, method_name)
 
                 def rejected_write(sheet, row, column, *args, **kwargs):
-                    if sheet.name == sheet_name and row == 1:
+                    if sheet.name == sheet_name and (row, column) == cell:
                         return -1
                     return original_write(sheet, row, column, *args, **kwargs)
 

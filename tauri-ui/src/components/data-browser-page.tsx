@@ -30,6 +30,7 @@ import { SpectralWaterfallChart } from "@/components/spectral-waterfall-chart"
 import { Characterization, useCharacterization } from "@/components/data-browser-characterization"
 import { ProductHistory, useSnHistory } from "@/components/data-browser-history"
 import { TestConditionDiff } from "@/components/data-browser-conditions"
+import { SpectrumCache } from "@/lib/spectrum-cache"
 import { sendBackendRequest } from "@/lib/backend"
 import { openResultFile } from "@/lib/result-file"
 import {
@@ -67,7 +68,7 @@ const DIRECTORY_KEY = "power-test.data-browser.directory.v1"
 const PAGE_SIZE = 50
 const EMPTY_DETAILS: DataDetail[] = []
 type CurveView = "metrics" | "spectrum" | "multiSpectrum" | "evolution"
-type DetailLoader = (record: DataRecord, spectra?: boolean) => Promise<DataDetail>
+type DetailLoader = (record: DataRecord, spectra?: boolean, current?: number) => Promise<DataDetail>
 function storedDirectory() {
   try {
     return localStorage.getItem(DIRECTORY_KEY) ?? ""
@@ -195,35 +196,51 @@ function PointNavigator({
 function useDetailLoader(refresh: number): DetailLoader {
   const cache = useMemo(
     () => ({
+      generation: 0,
       points: new Map<string, DataDetail>(),
-      spectra: new Map<string, DataDetail>(),
+      spectra: new SpectrumCache(),
       pending: new Map<string, Promise<DataDetail>>(),
     }),
     [refresh],
   )
+  useEffect(() => () => {
+    // A slow IPC read can retain this closure beyond a refresh or page exit.
+    // Release the other records now and prevent late reads from refilling it.
+    cache.generation++
+    cache.points.clear()
+    cache.spectra.clear()
+    cache.pending.clear()
+  }, [cache])
   return useCallback(
-    (record: DataRecord, spectra = false) => {
+    (record: DataRecord, spectra = false, current?: number) => {
+      const generation = cache.generation
       const key = recordKey(record)
-      const cached = cache.spectra.get(key) ?? (!spectra ? cache.points.get(key) : undefined)
+      const fullKey = JSON.stringify([key, "all"])
+      const requestKey = JSON.stringify([key, spectra ? current?.toFixed(6) ?? "all" : "points"])
+      const cached = spectra
+        ? cache.spectra.get(fullKey) ?? cache.spectra.get(requestKey)
+        : cache.points.get(key)
       if (cached) return Promise.resolve(cached)
-      const requestKey = `${key}:${spectra}`
-      const pending = cache.pending.get(`${key}:true`) ?? cache.pending.get(requestKey)
+      const pending = (spectra && cache.pending.get(fullKey)) || cache.pending.get(requestKey)
       if (pending) return pending
       const request = sendBackendRequest("dataBrowser.inspect", {
         ...(record.storage === "database" ? { recordId: record.id } : { path: record.sourcePath, version: record.version }),
         includeSpectra: spectra,
+        ...(current != null ? { spectrumCurrent: current } : {}),
       })
         .then((detail) => {
           if (recordKey(detail.record) !== key) throw new Error("记录已更新，请刷新后重试")
+          if (generation !== cache.generation) return detail
           // Keep arrays in a small separate cache; list summaries never retain spectra.
           const { spectra: _spectra, ...plain } = detail
           cache.points.set(key, plain)
-          if (spectra) cache.spectra.set(key, detail)
+          if (spectra) cache.spectra.set(requestKey, detail)
           while (cache.points.size > 120) cache.points.delete(cache.points.keys().next().value!)
-          while (cache.spectra.size > 10) cache.spectra.delete(cache.spectra.keys().next().value!)
           return detail
         })
-        .finally(() => cache.pending.delete(requestKey))
+        .finally(() => {
+          if (generation === cache.generation) cache.pending.delete(requestKey)
+        })
       cache.pending.set(requestKey, request)
       return request
     },
@@ -233,10 +250,10 @@ function useDetailLoader(refresh: number): DetailLoader {
 
 // Key the published result to the exact ordered targets and cache generation.
 // A render between selection and the next effect must never show the previous data.
-function useRecordSet(targets: DataRecord[], load: DetailLoader, active: boolean, spectra = false, retry = 0) {
+function useRecordSet(targets: DataRecord[], load: DetailLoader, active: boolean, spectra = false, retry = 0, currentA?: number) {
   const request = useMemo(
-    () => (active && targets.length ? { targets, load, spectra, retry } : null),
-    [targets, load, active, spectra, retry],
+    () => (active && targets.length ? { targets, load, spectra, retry, currentA } : null),
+    [targets, load, active, spectra, retry, currentA],
   )
   const [result, publish] = useState<{ request: typeof request; details: DataDetail[]; error: string }>()
   useEffect(() => {
@@ -245,7 +262,7 @@ function useRecordSet(targets: DataRecord[], load: DetailLoader, active: boolean
       return
     }
     let cancelled = false
-    void Promise.allSettled(request.targets.map((record) => request.load(record, request.spectra))).then((results) => {
+    void Promise.allSettled(request.targets.map((record) => request.load(record, request.spectra, request.currentA))).then((results) => {
       if (cancelled) return
       const details: DataDetail[] = []
       const failures: string[] = []
@@ -375,7 +392,12 @@ export const DataBrowserPage = memo(function DataBrowserPage({
     }
   }, [root, defaultDirectory])
   useEffect(() => {
-    if (visible) setRefresh((value) => value + 1)
+    if (visible) return
+    // The next visit always rescans. Drop the old index and detail generation
+    // now, without losing the filters, comparison targets or selected points.
+    scanStamp.current = ""
+    filteredIndex.current = null
+    setRefresh((value) => value + 1)
   }, [visible])
   useEffect(() => {
     const guard = listGuard.current,
@@ -495,13 +517,6 @@ export const DataBrowserPage = memo(function DataBrowserPage({
       detailScroll.current?.querySelector('.db-point-table tr[data-selected="true"]')?.scrollIntoView({ block: "nearest" })
     }
   }, [currentRecord?.id, comparing, tab, historyMode, curveView, busy])
-  const needsSpectra = ready && !historyMode && (tab === "report" || (tab === "curves" && curveView !== "metrics"))
-  const {
-    details: spectrumDetails,
-    busy: spectraBusy,
-    error: spectraError,
-  } = useRecordSet(targets, loadDetail, needsSpectra, true, spectraRetry)
-
   function resetSelection() {
     setLibraryOpen(true)
     setFocusMode(false)
@@ -739,6 +754,14 @@ export const DataBrowserPage = memo(function DataBrowserPage({
       ? compareCurrent
       : (highestCommon ?? currents[currents.length - 1])
   const selectedCurrent = comparing ? activeCurrent : currentPoint?.currentA
+  const allSpectra = tab === "curves" && (curveView === "multiSpectrum" || curveView === "evolution")
+  const needsSpectra = ready && !historyMode && (allSpectra ||
+    ((tab === "report" || (tab === "curves" && curveView === "spectrum")) && finite(selectedCurrent)))
+  const {
+    details: spectrumDetails,
+    busy: spectraBusy,
+    error: spectraError,
+  } = useRecordSet(targets, loadDetail, needsSpectra, true, spectraRetry, allSpectra ? undefined : selectedCurrent ?? undefined)
   function resetCurrent() {
     if (comparing) setCompareCurrent(null)
     else if (peakPoint) selectPoint(peakPoint.rowId)
@@ -930,6 +953,8 @@ export const DataBrowserPage = memo(function DataBrowserPage({
     return () => document.removeEventListener("keydown", navigate)
   })
 
+  if (!visible) return null
+
   const toolbar = (
     <div className="data-browser db-command">
       <div className="db-filter-row" data-tauri-drag-region>
@@ -1068,7 +1093,7 @@ export const DataBrowserPage = memo(function DataBrowserPage({
 
   return (
     <section className="data-browser db-root" aria-label="数据浏览" data-focus={focusMode}>
-      {visible && (toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar)}
+      {toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar}
 
       {!enabled && <div className="db-notice">{disabledReason || "数据浏览已锁定"}</div>}
       {listError && (
@@ -1242,7 +1267,7 @@ export const DataBrowserPage = memo(function DataBrowserPage({
               {!!listing?.errorCount && <span className="db-error-count">{listing.errorCount} 条异常</span>}
               <RecordLibrary
                 records={listing?.records ?? []}
-                active={visible && enabled && !listBusy}
+                active={enabled && !listBusy && scanStamp.current === stamp}
                 checked={compareRecordIds}
                 colorFor={colorFor}
                 currentId={comparing ? (baselineRecordId ?? undefined) : currentRecord?.id}
@@ -1318,7 +1343,7 @@ export const DataBrowserPage = memo(function DataBrowserPage({
         )}
         {reading && (
           <article className="db-detail-panel" aria-label="测试详情">
-            {visible && enabled && (
+            {enabled && (
               <ReportHeading
                 targets={targets}
                 details={details}
@@ -1375,9 +1400,7 @@ export const DataBrowserPage = memo(function DataBrowserPage({
               aria-busy={busy}
             >
               {!enabled ? null : historyMode ? (
-                !visible || !enabled ? (
-                  <div className="db-empty">数据浏览当前不可用</div>
-                ) : history.busy && !history.records.length ? (
+                history.busy && !history.records.length ? (
                   <div className="db-empty">正在查询同 SN 测试摘要…</div>
                 ) : history.error ? (
                   <div role="alert" className="db-notice">

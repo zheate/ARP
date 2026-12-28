@@ -179,6 +179,7 @@ class StationRuntime(StationAutomaticMixin):
         self.latest_spectrum_sampled_at_utc: str | None = None
         self.spectrum_revision = 0
         self.spectrum_grid_revision = 0
+        self._last_spectrum_owner: str | None = None
         self._last_spectrum_grid: list[float] = []
         self.spectrum_center_candidate_nm: float | None = None
         self.spectrum_center_candidate_count = 0
@@ -244,6 +245,7 @@ class StationRuntime(StationAutomaticMixin):
         self.automatic_sample_path = ""
         self.automatic_sample_recorder: AutomaticSampleRecorder | None = None
         self._diagnostic_export_lock = threading.Lock()
+        self._manual_save_lock = threading.Lock()
         journal_root = (
             self.backend.settings.path.parent
             / "test-records"
@@ -1675,6 +1677,11 @@ class StationRuntime(StationAutomaticMixin):
         tec_temperature = self.backend.tec.snapshot()["testTemperatureC"]
         settings = self._recording_configuration()
         session = self.record_store.current_session
+        if (session is not None and session.mode == "manual" and session.ended_at_utc is not None
+                and self.record_store.unsaved_records()):
+            # Completion is journalled before the file is replaced. Starting a
+            # new session now would clear the only pending copy on a failed save.
+            raise ValueError("上一批手动测试点尚未保存成功，请先完成保存再记录新点")
         if session is not None and session.mode == "manual" and session.ended_at_utc is None:
             recorded_tec_temperature = (
                 session.settings.get("testTemperatureC")
@@ -1816,6 +1823,14 @@ class StationRuntime(StationAutomaticMixin):
         self.notify("info", "手动测试点", f"已暂存 {current_a:g} A 测试点，可保存 Excel")
 
     def save_manual_records(self) -> dict[str, Any]:
+        if not self._manual_save_lock.acquire(blocking=False):
+            raise ValueError("手动测试记录正在保存，请勿重复操作")
+        try:
+            return self._save_manual_records_once()
+        finally:
+            self._manual_save_lock.release()
+
+    def _save_manual_records_once(self) -> dict[str, Any]:
         session = self.record_store.current_session
         if session is None or session.mode != "manual" or not self.record_store.unsaved_records():
             raise ValueError("没有尚未保存的手动测试点")
@@ -1841,11 +1856,15 @@ class StationRuntime(StationAutomaticMixin):
             test_station,
             settings=settings,
         )
-        self.record_store.complete_session(
-            SessionStatus.COMPLETED,
-            "手动单点保存完成",
-            shutdown_confirmed=None,
-        )
+        # A failed materialization leaves a durable completion and pending
+        # records. Retry the file, not the journal and database ingestion.
+        if not (self.export_status == "failed" and session.status == SessionStatus.COMPLETED
+                and session.ended_at_utc and session == self.record_store.current_session):
+            self.record_store.complete_session(
+                SessionStatus.COMPLETED,
+                "手动单点保存完成",
+                shutdown_confirmed=None,
+            )
         self.export_status = "exporting"
         try:
             saved_path = self._save_record_store()
@@ -2416,8 +2435,12 @@ class StationRuntime(StationAutomaticMixin):
             frame = self.latest_spectrum
             wavelength = [] if frame is None else [float(v) for v in frame.wavelength]
             intensity = [] if frame is None else [float(v) for v in frame.intensity]
-            grid_changed = wavelength != self._last_spectrum_grid
+            # A workflow switch clears the WebView's cached measurements,
+            # even when the same instrument keeps the same wavelength axis.
+            owner = self.workflow_access.owner
+            grid_changed = owner != self._last_spectrum_owner or wavelength != self._last_spectrum_grid
             if grid_changed:
+                self._last_spectrum_owner = owner
                 self._last_spectrum_grid = wavelength
                 self.spectrum_grid_revision += 1
 
@@ -2425,7 +2448,7 @@ class StationRuntime(StationAutomaticMixin):
                 "gridRevision": self.spectrum_grid_revision,
                 "intensity": intensity,
             }
-            if not allow_cached_grid or grid_changed:
+            if not allow_cached_grid or grid_changed or len(wavelength) != len(intensity):
                 spectrum["wavelengthNm"] = wavelength
             peaks = [
                 {

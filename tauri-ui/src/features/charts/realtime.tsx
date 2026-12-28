@@ -298,9 +298,36 @@ export const ChartPanel = memo(function ChartPanel({ keepAxesOnEmpty, title, sub
     && sameRows(previous.annotationLegend, next.annotationLegend, ["label", "color", "value"])
 })
 
-export const PowerRealtimeChart = memo(function PowerRealtimeChart({ snapshot, smoothing = true, curveLineStyle = "solid", latestPointMarkerStyle = "point", stretch = false, heightClassName, readout, lineWidth, empty, displayScale }: { snapshot: BackendSnapshot | null; smoothing?: boolean; curveLineStyle?: CurveLineStyle; latestPointMarkerStyle?: LatestPointMarkerStyle; stretch?: boolean; heightClassName?: string; readout?: ReactNode; lineWidth?: number; empty?: string; displayScale?: number }) {
+type PowerPlotProps = {
+  smoothing?: boolean
+  curveLineStyle?: CurveLineStyle
+  latestPointMarkerStyle?: LatestPointMarkerStyle
+  stretch?: boolean
+  heightClassName?: string
+  lineWidth?: number
+  empty?: string
+  displayScale?: number
+}
+
+// The live readout is a fresh React element on most snapshots. Keep it out
+// of the plot's props so a new voltage/readout cannot invalidate the axes.
+export function PowerRealtimeChart({ snapshot, readout, ...props }: PowerPlotProps & {
+  snapshot: BackendSnapshot | null
+  readout?: ReactNode
+}) {
+  return (
+    <div className={`automatic-power-chart ${props.stretch ? "h-full" : ""}`}>
+      <PowerPlot {...props} powerData={snapshot?.measurements?.power ?? EMPTY_CHART_ROWS} />
+      {readout}
+    </div>
+  )
+}
+
+const PowerPlot = memo(function PowerPlot({
+  powerData, smoothing = true, curveLineStyle = "solid", latestPointMarkerStyle = "point",
+  stretch = false, heightClassName, lineWidth, empty, displayScale,
+}: PowerPlotProps & { powerData: typeof EMPTY_CHART_ROWS }) {
   const { appearance } = useAppearance()
-  const powerData = snapshot?.measurements?.power ?? EMPTY_CHART_ROWS
   const displayRows = useMemo(() => powerDisplayRows(powerData, smoothing), [powerData, smoothing])
   const latestElapsedS = powerData[powerData.length - 1]?.elapsedS
   const powerTimeDomain: [number, number] = typeof latestElapsedS === "number"
@@ -320,44 +347,35 @@ export const PowerRealtimeChart = memo(function PowerRealtimeChart({ snapshot, s
   const lines: CanvasChartLine[] = [{ key: smoothing ? "displayPowerW" : "powerW", tooltipKey: "powerW", label: "实时功率", color: powerStabilityColor, interpolation: smoothing ? "monotone" : "linear", dash: curveLineDash(curveLineStyle), showLatestPoint: true, latestPointStyle: latestPointMarkerStyle, trail: true, animateLatestPoint: true, lineWidth }]
 
   return (
-    <div className={`automatic-power-chart ${stretch ? "h-full" : ""}`}>
-      <ChartPanel
-        title="功率实时"
-        subtitle={`最近 60 s${appearance.trailEnabled ? ` · 尾迹 ${appearance.trailSeconds} s` : ""}`}
-        compactHeader
-        data={displayRows}
-        preserveAllPoints
-        hideHeader
-        empty={empty}
-        displayScale={displayScale}
-        xKey="elapsedS"
-        lines={lines}
-        stretch={stretch}
-        heightClassName={heightClassName}
-        xDomain={powerTimeDomain}
-        xValueFormatter={formatElapsedMinutesSeconds}
-        xTicks={powerTimeTicks}
-        yDomain={powerYDomain}
-      />
-      {readout}
-    </div>
+    <ChartPanel
+      title="功率实时"
+      subtitle={`最近 60 s${appearance.trailEnabled ? ` · 尾迹 ${appearance.trailSeconds} s` : ""}`}
+      compactHeader
+      data={displayRows}
+      preserveAllPoints
+      hideHeader
+      empty={empty}
+      displayScale={displayScale}
+      xKey="elapsedS"
+      lines={lines}
+      stretch={stretch}
+      heightClassName={heightClassName}
+      xDomain={powerTimeDomain}
+      xValueFormatter={formatElapsedMinutesSeconds}
+      xTicks={powerTimeTicks}
+      yDomain={powerYDomain}
+    />
   )
-}, (previous, next) => {
-  const previousPower = previous.snapshot?.measurements?.power
-  const nextPower = next.snapshot?.measurements?.power
-  return previous.stretch === next.stretch
-    && previous.displayScale === next.displayScale
-    && previous.lineWidth === next.lineWidth
-    && previous.empty === next.empty
-    && previous.readout === next.readout
-    && previous.smoothing === next.smoothing
-    && previous.curveLineStyle === next.curveLineStyle
-    && previous.heightClassName === next.heightClassName
-    && previous.latestPointMarkerStyle === next.latestPointMarkerStyle
-    && previous.snapshot?.automaticTest.currentA === next.snapshot?.automaticTest.currentA
-    && previous.snapshot?.devices.powerMeter.powerW === next.snapshot?.devices.powerMeter.powerW
-    && sameRows(previousPower, nextPower, ["elapsedS", "powerW"])
-})
+}, (previous, next) =>
+  previous.stretch === next.stretch
+  && previous.displayScale === next.displayScale
+  && previous.lineWidth === next.lineWidth
+  && previous.empty === next.empty
+  && previous.smoothing === next.smoothing
+  && previous.curveLineStyle === next.curveLineStyle
+  && previous.heightClassName === next.heightClassName
+  && previous.latestPointMarkerStyle === next.latestPointMarkerStyle
+  && sameRows(previous.powerData, next.powerData, ["elapsedS", "powerW"]))
 
 export const agingPowerLines: CanvasChartLine[] = [
   { key: "powerW", label: "功率 (W)", color: PLM_CHART_SERIES.accent, axisColor: PLM_CHART_SERIES.accent, showPoints: true, pointShape: "circle", pointStyle: "hollow", pointSize: 7, lineWidth: 2.4 },

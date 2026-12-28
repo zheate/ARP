@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import copy
+import threading
+import time
 from typing import Any, Callable
 
 from .errors import CommandRejected
@@ -18,6 +20,9 @@ from .station_support import (
 class BackendDispatcher:
     def __init__(self, backend: Any) -> None:
         self._backend = backend
+        self._recovery_lock = threading.Lock()
+        self._last_recovery = None
+        self._recover_after = 0.0
 
     def dispatch(self, method: str, params: dict[str, Any], *, command_generation: int | None = None) -> dict[str, Any]:
         self._backend.validate_runtime_target(params)
@@ -143,18 +148,37 @@ class BackendDispatcher:
         from combined_test.data_browser import list_data_records
         if params.get("source") != "database":
             return list_data_records(params)
+        from combined_test.session_journal import SessionJournal
+
         library = self._data_library()
         warnings = []
-        for journal_root in sorted(library.path.parent.glob("station-*")):
-            warnings.extend(library.recover(journal_root))
+        # Completed sessions sync directly. Only explicit non-refresh requests
+        # (paging and filtering) can reuse a successful recovery, never its SQL
+        # results. Periodically pick up journals copied from outside the app.
+        with self._recovery_lock:
+            try:
+                identity = (library.path, library.path.stat().st_ino, SessionJournal.sync_failure_token)
+            except FileNotFoundError:
+                identity = None
+            if (params.get("refresh") is not False or identity is None
+                    or identity != self._last_recovery or time.monotonic() >= self._recover_after):
+                self._last_recovery = None
+                for journal_root in sorted(library.path.parent.glob("station-*")):
+                    warnings.extend(library.recover(journal_root))
+                if not warnings:
+                    self._last_recovery = identity
+                    self._recover_after = time.monotonic() + 30
         result = library.list(params)
         result["warnings"] = warnings
         return result
 
     def _inspect_data_record(self, params: dict[str, Any]) -> dict[str, Any]:
-        from combined_test.data_browser import inspect_data_record
+        from combined_test.data_browser import inspect_data_record, spectrum_current
         if params.get("recordId"):
-            return self._data_library().inspect(str(params["recordId"]), include_spectra=bool(params.get("includeSpectra", False)))
+            return self._data_library().inspect(
+                str(params["recordId"]), include_spectra=bool(params.get("includeSpectra", False)),
+                current=spectrum_current(params),
+            )
         return inspect_data_record(params)
 
     def _data_library(self):

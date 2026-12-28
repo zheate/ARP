@@ -8,7 +8,6 @@ from statistics import median
 from typing import Iterable
 
 import numpy as np
-from scipy.signal import find_peaks, medfilt
 
 from .native_realtime import NativeRealtimeUnavailable, get_native_realtime_core, report_native_fallback
 
@@ -45,6 +44,11 @@ class SmsrResult:
     side_wavelength_nm: float
     side_intensity: float
     peaks: tuple[SpectrumModePeak, ...] = ()
+
+
+def prepare_spectrum_analysis() -> None:
+    """Resolve SciPy before automatic startup or standalone reader initialization."""
+    from scipy.signal import find_peaks, medfilt  # noqa: F401
 
 
 def _as_float_lists(x: Iterable[float], y: Iterable[float]) -> tuple[list[float], list[float]]:
@@ -91,12 +95,16 @@ def _calculate_centroid_values(x_values: list[float], y_values: list[float]) -> 
         return math.nan
     x_array = np.asarray(x_values, dtype=float)
     y_array = np.asarray(y_values, dtype=float)
+    return _centroid_from_arrays(x_array, y_array)
+
+
+def _centroid_from_arrays(x_array: np.ndarray, y_array: np.ndarray) -> float:
     peak_index = int(y_array.argmax())
     move_length = 7
 
     left_index = 0
-    right_index = len(y_values) - 1
-    if len(y_values) >= move_length:
+    right_index = len(y_array) - 1
+    if len(y_array) >= move_length:
         window_deviations = np.lib.stride_tricks.sliding_window_view(
             y_array,
             move_length,
@@ -117,12 +125,12 @@ def _calculate_centroid_values(x_values: list[float], y_values: list[float]) -> 
             # The compiled scripts_runner implementation keeps the final
             # quiet-window sample, one position before the scan cursor.
             right_index = (
-                min(len(y_values) - 1, right_start + int(right_noisy[-1]) + move_length)
+                min(len(y_array) - 1, right_start + int(right_noisy[-1]) + move_length)
                 if right_noisy.size
                 else peak_index + move_length
             )
 
-    if not (0 <= left_index <= peak_index <= right_index < len(y_values)):
+    if not (0 <= left_index <= peak_index <= right_index < len(y_array)):
         return math.nan
     noise = (y_array[left_index] + y_array[right_index]) / 2.0
     centroid_x = x_array[left_index : right_index + 1]
@@ -213,20 +221,16 @@ def calculate_stats(wavelength: Iterable[float], intensity: Iterable[float]) -> 
     native_core = get_native_realtime_core()
     if native_core is not None:
         try:
-            native = native_core.calculate_spectrum_stats(
-                wavelength_values,
-                intensity_values,
-            )
+            x_array = np.asarray(wavelength_values, dtype=np.float64)
+            y_array = np.asarray(intensity_values, dtype=np.float64)
+            native = native_core.calculate_spectrum_stats(x_array, y_array)
             return SpectrumStats(
                 peak_wavelength_nm=native.peak_wavelength_nm,
                 peak_intensity=native.peak_intensity,
                 # NumPy uses a pairwise reduction for these sums. Keep the
                 # established bitwise result while the native path handles
                 # the remaining per-spectrum statistics.
-                centroid_nm=_calculate_centroid_values(
-                    wavelength_values,
-                    intensity_values,
-                ),
+                centroid_nm=_centroid_from_arrays(x_array, y_array),
                 fwhm_nm=native.fwhm_nm,
             )
         except (NativeRealtimeUnavailable, OSError) as exc:
@@ -309,6 +313,8 @@ def _calculate_pib_values(
             )
         except (NativeRealtimeUnavailable, OSError) as exc:
             report_native_fallback("pib", type(exc).__name__)
+
+    from scipy.signal import medfilt
 
     x_array = np.asarray(wavelength_values, dtype=float)
     y_array = np.asarray(medfilt(np.asarray(intensity_values, dtype=float)), dtype=float)
@@ -450,6 +456,8 @@ def _calculate_smsr_values(
         1,
         round(minimum_peak_distance_nm / sample_spacing_nm) if sample_spacing_nm > 0 else 1,
     )
+    from scipy.signal import find_peaks
+
     peak_indices, _ = find_peaks(
         corrected_intensity,
         distance=minimum_distance_samples,

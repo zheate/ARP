@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .data_browser import filter_power_metadata, _empty_summary, _timestamp, _number, inspect_data_record, list_data_records
+from .data_browser import matches_current, filter_power_metadata, _empty_summary, _timestamp, _number, inspect_data_record, list_data_records
 
 FIELDS = {
     "current_a": "currentA", "voltage_v": "voltageV", "power_w": "powerW",
@@ -21,6 +21,122 @@ FIELDS = {
     "centroid_nm": "centroidNm", "fwhm_nm": "fwhmNm", "pib": "pibPercent", "smsr_db": "smsrDb",
 }
 LABELS = dict(zip(FIELDS.values(), ("电流", "电压", "功率", "效率 (%)", "峰值波长", "质心波长", "FWHM", "PIB (%)", "SMSR")))
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _archive_detail(detail: dict[str, Any]) -> tuple[str, tuple[str, str] | None]:
+    """Keep the original JSON archive and locate curves by UTF-8 byte range.
+
+    Encode each large curve only once, with the same JSON encoder, member
+    order and separators as the original whole-object serialization.
+    """
+    spectra = detail.get("spectra")
+    if (not hasattr(sqlite3.Connection, "blobopen") or not isinstance(spectra, list)
+            or not all(isinstance(s, dict) and type(s.get("currentA")) in (float, int)
+                       and isinstance(s.get("intensity"), (list, tuple)) for s in spectra)
+            or sum(len(s["intensity"]) for s in spectra) < 8192):
+        return _json(detail), None
+    parts = ["{"]
+    ranges = []
+    for key, value in detail.items():
+        if len(parts) > 1:
+            parts.append(", ")
+        if key != "spectra":
+            parts.append(_json({key: value})[1:-1])
+            continue
+        parts.append('"spectra": [')
+        offset = sum(len(part.encode("utf-8")) for part in parts)
+        for curve in spectra:
+            if ranges:
+                parts.append(", ")
+                offset += 2
+            raw = _json(curve)
+            size = len(raw.encode("utf-8"))
+            parts.append(raw)
+            ranges.append((curve["currentA"], offset, size))
+            offset += size
+        parts.append("]")
+    parts.append("}")
+    scalar = {k: v for k, v in detail.items() if k not in {"spectra", "attempts", "session"}}
+    return "".join(parts), (_json(scalar), _json(ranges))
+
+
+def _indexed_detail(db: sqlite3.Connection, record_id: str, current: float | None) -> dict[str, Any] | None:
+    if not hasattr(sqlite3.Connection, "blobopen"):
+        return None
+    row = db.execute("""SELECT r.rowid, i.scalar, i.ranges FROM records r
+                        JOIN record_views i ON r.id=i.id WHERE r.id=?""", (record_id,)).fetchone()
+    if row is None:
+        return None
+    detail = json.loads(row[1])
+    if current is not None:
+        curves = []
+        with db.blobopen("records", "detail", row[0], readonly=True) as archive:
+            for value, offset, size in json.loads(row[2]):
+                if matches_current(value, current):
+                    archive.seek(offset)
+                    curve = json.loads(archive.read(size))
+                    if curve["currentA"] != value:
+                        raise ValueError("光谱索引与原始记录不一致")
+                    curves.append(curve)
+        detail["spectra"] = curves
+    filter_power_metadata(detail)
+    return detail
+
+
+def _decode_detail(raw: str) -> dict[str, Any]:
+    if len(raw) >= 1_000_000 and raw.startswith("{"):
+        try:
+            detail = _decode_by_spectrum(raw)
+            if detail is not None:
+                return detail
+        except json.JSONDecodeError:
+            # raw_decode skips no whitespace. Recheck with the normal decoder
+            # so custom formatting works and malformed JSON still raises.
+            pass
+    return json.loads(raw)
+
+
+def _decode_by_spectrum(raw: str) -> dict[str, Any] | None:
+    """Give other Python threads a scheduling point between large spectrum rows.
+
+    Only split the outer containers emitted by save(). All values, including
+    complete curves, still use the standard JSON decoder and its float semantics.
+    Older formatting or unexpected shapes use the original full decoder.
+    """
+    decode = json.JSONDecoder().raw_decode
+    detail: dict[str, Any] = {}
+    pos = 1
+    while raw.startswith('"', pos):
+        key, pos = decode(raw, pos)
+        if not raw.startswith(": ", pos):
+            break
+        pos += 2
+        if key == "spectra" and raw.startswith("[", pos):
+            rows = []
+            pos += 1
+            if not raw.startswith("]", pos):
+                while True:
+                    row, pos = decode(raw, pos)
+                    rows.append(row)
+                    if not raw.startswith(", ", pos):
+                        break
+                    pos += 2
+            if not raw.startswith("]", pos):
+                break
+            detail[key] = rows
+            pos += 1
+        else:
+            detail[key], pos = decode(raw, pos)
+        if pos == len(raw) - 1 and raw[pos] == "}":
+            return detail
+        if not raw.startswith(", ", pos):
+            break
+        pos += 2
+    return None
 
 
 class DataLibrary:
@@ -42,6 +158,15 @@ class DataLibrary:
             CREATE INDEX IF NOT EXISTS records_time ON records(time_ms DESC);
             CREATE INDEX IF NOT EXISTS records_sn ON records(sn);
             CREATE TABLE IF NOT EXISTS journals (path TEXT PRIMARY KEY, version TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS record_views (
+                id TEXT PRIMARY KEY, scalar TEXT NOT NULL, ranges TEXT NOT NULL
+            );
+            CREATE TRIGGER IF NOT EXISTS invalidate_view_update AFTER UPDATE OF id,detail ON records
+                BEGIN DELETE FROM record_views WHERE id=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS invalidate_view_delete AFTER DELETE ON records
+                BEGIN DELETE FROM record_views WHERE id=OLD.id; END;
+            CREATE TRIGGER IF NOT EXISTS invalidate_view_replace AFTER INSERT ON records
+                BEGIN DELETE FROM record_views WHERE id=NEW.id; END;
         ''')
         try:
             with db:
@@ -53,13 +178,15 @@ class DataLibrary:
         record = detail["record"]
         if record["flowStatus"] != "completed" or record["validPointCount"] == 0:
             return False
+        archive, view = _archive_detail(detail)
         with self._connect() as db:
             result = db.execute(
                 "INSERT OR IGNORE INTO records VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (record["id"], record["sn"], record["station"], record["timeMs"],
-                 json.dumps(record, ensure_ascii=False, allow_nan=False),
-                 json.dumps(detail, ensure_ascii=False, allow_nan=False), source),
+                 _json(record), archive, source),
             )
+            if result.rowcount and view is not None and db.execute("PRAGMA encoding").fetchone()[0] == "UTF-8":
+                db.execute("INSERT INTO record_views VALUES (?, ?, ?)", (record["id"], *view))
             return result.rowcount == 1
 
     def ingest_journal(self, path: Path) -> bool:
@@ -173,25 +300,45 @@ class DataLibrary:
                     warnings.append(f'{record["fileName"]}：{exc}')
         return {"imported": imported, "skipped": skipped, "warnings": warnings}
 
-    def inspect(self, record_id: str, *, include_spectra: bool = False) -> dict[str, Any]:
+    def inspect(self, record_id: str, *, include_spectra: bool = False,
+                current: float | None = None) -> dict[str, Any]:
+        selected = include_spectra and current is not None
+        curves = None
         with self._connect() as db:
+            # Hold one read snapshot across the index and the source bytes.
+            db.execute("BEGIN")
+            if not include_spectra or selected:
+                indexed = _indexed_detail(db, record_id, current if selected else None)
+                if indexed is not None:
+                    return indexed
             # Scalar charts do not use the full-resolution spectra or raw
             # attempts. Drop those fields before crossing into Python to avoid
             # allocating millions of floats only to discard them immediately.
             projection = "json_remove(detail, '$.spectra', '$.attempts', '$.session')"
-            if include_spectra:
+            if include_spectra and not selected:
                 projection = "detail"
             try:
                 row = db.execute(f"SELECT {projection} FROM records WHERE id=?", (record_id,)).fetchone()
+                if selected and row is not None:
+                    # Narrow candidates in SQLite. Apply exact six-place grouping
+                    # in Python after decoding the original, unrounded values.
+                    curves = [json.loads(item[0]) for item in db.execute(
+                        """SELECT j.value FROM records r, json_each(r.detail, '$.spectra') j
+                           WHERE r.id=? AND j.type='object'
+                           AND abs(json_extract(j.value, '$.currentA') - ?) <= 0.000002
+                           ORDER BY j.key""", (record_id, current))]
             except sqlite3.OperationalError as exc:
                 # Retain compatibility with Python distributions built without
                 # SQLite's optional JSON functions. Other database errors matter.
-                if include_spectra or "no such function: json_remove" not in str(exc):
+                if not any(msg in str(exc) for msg in ("no such function: json_remove", "no such table: json_each", "no such function: json_extract")):
                     raise
                 row = db.execute("SELECT detail FROM records WHERE id=?", (record_id,)).fetchone()
         if row is None:
             raise ValueError("数据库中未找到此测试记录，请刷新")
-        detail = json.loads(row[0])
+        detail = _decode_detail(row[0]) if include_spectra else json.loads(row[0])
+        if selected:
+            candidates = curves if curves is not None else detail.get("spectra") or []
+            detail["spectra"] = [s for s in candidates if matches_current(s["currentA"], current)]
         filter_power_metadata(detail)
         # Spectra and raw attempts are retained in the database, not sent with scalar charts.
         return {key: value for key, value in detail.items() if key not in ({"attempts", "session"} if include_spectra else {"spectra", "attempts", "session"})}
@@ -221,6 +368,7 @@ class DataLibrary:
             clauses.append("0")
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
         with self._connect() as db:
+            db.execute("BEGIN")
             total = db.execute("SELECT COUNT(*) FROM records" + where, values).fetchone()[0]
             pages = max(1, (total + page_size - 1) // page_size)
             page = min(page, pages)

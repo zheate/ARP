@@ -24,7 +24,7 @@ from openpyxl.worksheet import _reader
 from combined_test import data_browser as browser
 
 
-def original_rows(sheet, *, min_row, max_col):
+def original_rows(sheet, *, min_row, max_col, project_columns=None):
     return sheet.iter_rows(min_row=min_row, max_col=max_col, values_only=True)
 
 
@@ -72,6 +72,69 @@ class NumericCoordinateRegression(unittest.TestCase):
 
 
 class XlsxReaderCompatibility(unittest.TestCase):
+    def test_native_projection_crosses_block_boundaries_and_wide_headers(self):
+        from combined_test.excel_export import ExcelTestRecord, save_test_records
+        from tests.test_shipping_report import ShippingReportTests
+        session = ShippingReportTests()._session()
+        for width, length in ((1, 4096), (100, 131)):
+            path = self.root / f"wide-{width}.xlsx"
+            records = [ExcelTestRecord(i, 10, 3.25, .25, 976, 976, .1, .85,
+                          [970.0 + j * .001 for j in range(length)],
+                          [-0.0, 5e-324, 1.2345678901234567e200] + [i + j / 7 for j in range(length - 3)])
+                       for i in range(1, width + 1)]
+            save_test_records(path, records, session=session)
+            with patch.object(browser, "iter_browser_rows", original_rows):
+                reference = browser._read_workbook(path, "test", 0, True)
+            self.assertEqual(len(reference["spectra"]), width)
+            expected = {k: v for k, v in reference.items() if k != "spectra"}
+            self.assertEqual(exact(browser._read_workbook(path, "test", 0)), exact(expected))
+            for current in (1, width // 2, width, width + 1):
+                wanted = [s for s in reference["spectra"] if s["currentA"] == current]
+                actual = browser._read_workbook(path, "test", 0, True, current)
+                self.assertEqual(exact(actual), exact({**expected, "spectra": wanted}))
+            params = {"path": str(path), "includeSpectra": True}
+            for current in (1, width, width + 1):
+                result = browser.inspect_data_record({**params, "spectrumCurrent": current})
+                self.assertEqual(exact(result["spectra"]), exact([s for s in reference["spectra"] if s["currentA"] == current]))
+            self.assertEqual(exact(browser.inspect_data_record(params)["spectra"]), exact(reference["spectra"]))
+
+    def test_projection_passes_through_unexpected_and_invalid_cells(self):
+        from combined_test.excel_export import save_test_records
+        from tests.test_shipping_report import ShippingReportTests
+        case = ShippingReportTests()
+        save_test_records(self.base, [case._record(1), case._record(2)], session=case._session())
+        # Even the unrequested second curve must report malformed data.
+        damaged = self.mutated("broken-unused", lambda xml: re.sub(
+            r'(<c r="M6"[^>]*><v>)[^<]+', r'\g<1>bad-value', xml))
+        for request in ((), (True, 1)):
+            with self.assertRaisesRegex(ValueError, "bad-value"):
+                browser._read_workbook(damaged, "test", 0, *request)
+        sparse = self.mutated("sparse", lambda xml: re.sub(r'<c r="M6"[^>]*><v>[^<]+</v></c>', '', xml))
+        for request in ((), (True, 1), (True, 2)):
+            with patch.object(browser, "iter_browser_rows", original_rows):
+                expected = browser._read_workbook(sparse, "test", 0, *request)
+            self.assertEqual(exact(browser._read_workbook(sparse, "test", 0, *request)), exact(expected))
+
+    def test_equal_current_labels_keep_independent_samples_across_cache_promotion(self):
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "测试数据"
+        sheet.append(["LIV"])
+        sheet.append(["电流(A)", "功率(W)", "2 A", None, "2 A", None, "3 A", None])
+        sheet.append([2, 5, 975, 11, 976, 23, 977, 31])
+        sheet.append([3, 6, 976, 12, 977, 22, 978, 32])
+        workbook.save(self.base)
+        workbook.close()
+        params = {"path": str(self.base), "includeSpectra": True}
+        with patch.object(browser, "_read_workbook", wraps=browser._read_workbook) as read:
+            for current, expected in [(2, [[11, 12], [23, 22]]), (3, [[31, 32]]), (2, [[11, 12], [23, 22]])]:
+                detail = browser.inspect_data_record({**params, "spectrumCurrent": current})
+                self.assertNotIn("_allCurrents", detail)
+                self.assertEqual([s["intensity"] for s in detail["spectra"]], expected)
+                detail["spectra"][0]["intensity"].clear()
+            self.assertEqual(len(browser.inspect_data_record(params)["spectra"]), 3)
+            self.assertEqual(read.call_count, 2)
+
     def setUp(self):
         from combined_test.xlsx_reader import iter_browser_rows
         self.read_rows = iter_browser_rows

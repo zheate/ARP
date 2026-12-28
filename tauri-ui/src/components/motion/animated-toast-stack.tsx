@@ -1,9 +1,13 @@
 "use client"
 
 import { AlertCircle, Check, Info, TriangleAlert, X, type LucideIcon } from "lucide-react"
-import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import { useLayoutEffect, useRef, type ReactNode } from "react"
+import { AnimatePresence, domAnimation, LazyMotion, m, useReducedMotion } from "motion/react"
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import { createPortal } from "react-dom"
+
+// The notice text, dismissal button and basic transitions remain available
+// even if the optional gesture bundle cannot be loaded.
+let toastFeatures = domAnimation
 
 export type ToastStatus = "info" | "success" | "warning" | "error"
 
@@ -99,6 +103,16 @@ function useToastPlacement(avoidAgingActions: boolean) {
  */
 export function AnimatedToastStack({ toasts, disabled = false, avoidAgingActions = false, onDismiss }: AnimatedToastStackProps) {
   const reduce = useReducedMotion()
+  const [features, setFeatures] = useState(() => toastFeatures)
+  useEffect(() => {
+    if (features !== domAnimation) return
+    let active = true
+    void import("./toast-features").then(module => {
+      toastFeatures = module.default
+      if (active) setFeatures(toastFeatures)
+    }, () => { /* Basic transitions still work offline. */ })
+    return () => { active = false }
+  }, [features])
 
   const stack = useToastPlacement(avoidAgingActions)
 
@@ -106,45 +120,47 @@ export function AnimatedToastStack({ toasts, disabled = false, avoidAgingActions
   // fullscreen coupling view (1000), without making them another modal.
   return createPortal(
     <ol ref={stack} aria-atomic="false" aria-live="polite" className="pointer-events-none fixed bottom-4 right-4 z-[1100] flex w-[min(420px,calc(100vw-2rem))] flex-col gap-2">
-      <AnimatePresence initial={false} mode="popLayout">
-        {toasts.slice(-4).map((toast) => {
-          const Icon = statusIcons[toast.status]
-          const styles = statusClasses[toast.status]
-          const canDismiss = !disabled
-          return (
-            <motion.li
-              animate={reduce ? { opacity: 1 } : { opacity: 1, x: 0, scale: 1, filter: "blur(0px)" }}
-              className="pointer-events-auto relative will-change-transform"
-              drag={canDismiss && !reduce ? "x" : false}
-              dragConstraints={{ left: 0, right: 0 }}
-              dragElastic={0.18}
-              exit={reduce
-                ? { opacity: 0, transition: { type: "tween", duration: 0.1, ease: "easeOut" } }
-                : { opacity: 0, x: 8, scale: 1, filter: "blur(0px)", transition: { type: "tween", duration: 0.18, ease: "easeOut" } }}
-              initial={reduce ? { opacity: 0 } : { opacity: 0, x: 20, scale: 0.96, filter: "blur(10px)" }}
-              key={toast.id}
-              layout
-              onDragEnd={(_, info) => {
-                if (canDismiss && (Math.abs(info.offset.x) > 72 || Math.abs(info.velocity.x) > 520)) onDismiss(toast.id)
-              }}
-              transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.75 }}
-            >
-              <div className={`flex items-start gap-3 overflow-hidden rounded-2xl border bg-[color-mix(in_srgb,var(--app-surface-muted)_95%,transparent)] p-3 text-[var(--app-text)] shadow-2xl shadow-black/25 backdrop-blur-xl ${styles.border}`} role={toast.status === "error" ? "alert" : "status"}>
-                <span className={`mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-full ${styles.icon}`}>
-                  <Icon className="size-3.5" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium leading-5">{toast.title}</p>
-                  {toast.description && <p className="mt-0.5 line-clamp-2 text-xs leading-4 text-muted-foreground">{toast.description}</p>}
+      <LazyMotion features={features}>
+        <AnimatePresence initial={false} mode="popLayout">
+          {toasts.slice(-4).map((toast) => {
+            const Icon = statusIcons[toast.status]
+            const styles = statusClasses[toast.status]
+            const canDismiss = !disabled
+            return (
+              <m.li
+                animate={reduce ? { opacity: 1 } : { opacity: 1, x: 0, scale: 1, filter: "blur(0px)" }}
+                className="pointer-events-auto relative will-change-transform"
+                drag={canDismiss && !reduce ? "x" : false}
+                dragConstraints={{ left: 0, right: 0 }}
+                dragElastic={0.18}
+                exit={reduce
+                  ? { opacity: 0, transition: { type: "tween", duration: 0.1, ease: "easeOut" } }
+                  : { opacity: 0, x: 8, scale: 1, filter: "blur(0px)", transition: { type: "tween", duration: 0.18, ease: "easeOut" } }}
+                initial={reduce ? { opacity: 0 } : { opacity: 0, x: 20, scale: 0.96, filter: "blur(10px)" }}
+                key={toast.id}
+                layout
+                onDragEnd={(_, info) => {
+                  if (canDismiss && (Math.abs(info.offset.x) > 72 || Math.abs(info.velocity.x) > 520)) onDismiss(toast.id)
+                }}
+                transition={{ type: "spring", stiffness: 420, damping: 34, mass: 0.75 }}
+              >
+                <div className={`flex items-start gap-3 overflow-hidden rounded-2xl border bg-[color-mix(in_srgb,var(--app-surface-muted)_95%,transparent)] p-3 text-[var(--app-text)] shadow-2xl shadow-black/25 backdrop-blur-xl ${styles.border}`} role={toast.status === "error" ? "alert" : "status"}>
+                  <span className={`mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-full ${styles.icon}`}>
+                    <Icon className="size-3.5" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-medium leading-5">{toast.title}</p>
+                    {toast.description && <p className="mt-0.5 line-clamp-2 text-xs leading-4 text-muted-foreground">{toast.description}</p>}
+                  </div>
+                  <button aria-label="关闭提示" className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[var(--app-hover-soft)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground" disabled={!canDismiss} onClick={() => onDismiss(toast.id)} type="button">
+                    <X className="size-3.5" />
+                  </button>
                 </div>
-                <button aria-label="关闭提示" className="inline-flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[var(--app-hover-soft)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground" disabled={!canDismiss} onClick={() => onDismiss(toast.id)} type="button">
-                  <X className="size-3.5" />
-                </button>
-              </div>
-            </motion.li>
-          )
-        })}
-      </AnimatePresence>
+              </m.li>
+            )
+          })}
+        </AnimatePresence>
+      </LazyMotion>
     </ol>,
     document.body,
   )

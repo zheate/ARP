@@ -1,5 +1,6 @@
 mod license;
 mod snapshot_stream;
+mod spectrum_transport;
 
 #[cfg(test)]
 mod realtime_transport_benchmark;
@@ -58,6 +59,7 @@ struct PythonBridge {
 enum PythonBridgeError {
     Remote { code: String, message: String, runtime_id: Option<String> },
     Contextual { source: Box<PythonBridgeError>, request_id: String },
+    InvalidSpectrum(String),
     Timeout(String),
     Transport(String),
 }
@@ -65,7 +67,7 @@ enum PythonBridgeError {
 impl PythonBridgeError {
     fn message(self) -> String {
         match self {
-            Self::Timeout(message) | Self::Transport(message) => message,
+            Self::InvalidSpectrum(message) | Self::Timeout(message) | Self::Transport(message) => message,
             Self::Remote { message, .. } => message,
             Self::Contextual { source, .. } => source.message(),
         }
@@ -102,13 +104,16 @@ impl PythonBridgeError {
                 return failure;
             }
             Self::Remote { code, runtime_id, .. } => ("backend", code.as_str(), runtime_id.clone()),
+            // A complete but invalid sample leaves the pipe synchronized.
+            // Keep the device-owning sidecar alive for stop and shutdown.
+            Self::InvalidSpectrum(_) => ("data", "invalid_spectrum", None),
             Self::Timeout(_) => ("timeout", "request_timeout", None),
             Self::Transport(_) => ("transport", "transport_failed", None),
         };
         BridgeFailure {
             kind: kind.into(), code: code.into(), message: self.clone().message(),
             method: method.into(), request_id: None, runtime_id,
-            outcome_unknown: kind == "timeout" || kind == "transport",
+            outcome_unknown: kind == "timeout" || kind == "transport" || kind == "data",
         }
     }
 }
@@ -199,6 +204,12 @@ impl PythonBridge {
                             break;
                         }
                     };
+                    if let Err(error) = spectrum_transport::read_columns(&mut stdout, &mut response) {
+                        Self::fail_pending(&pending, PythonBridgeError::Transport(
+                            format!("读取二进制光谱失败：{error}"),
+                        ));
+                        break;
+                    }
                     let Some(request_id) = response
                         .get("id")
                         .and_then(Value::as_str)
@@ -652,41 +663,41 @@ fn validate_columnar_spectrum(snapshot: &Value) -> Result<(), PythonBridgeError>
         return Ok(());
     };
     let Some(spectrum) = spectrum.as_object() else {
-        return Err(PythonBridgeError::Transport(
+        return Err(PythonBridgeError::InvalidSpectrum(
             "Python 快照中的 measurements.spectrum 必须是列式对象".to_string(),
         ));
     };
     for key in spectrum.keys() {
         if !matches!(key.as_str(), "wavelengthNm" | "intensity" | "gridRevision") {
-            return Err(PythonBridgeError::Transport(
+            return Err(PythonBridgeError::InvalidSpectrum(
                 "Python 快照中的 measurements.spectrum 包含未知字段".to_string(),
             ));
         }
     }
     let Some(intensities) = spectrum.get("intensity").and_then(Value::as_array) else {
-        return Err(PythonBridgeError::Transport(
+        return Err(PythonBridgeError::InvalidSpectrum(
             "Python 快照中的 measurements.spectrum.intensity 必须是数组".to_string(),
         ));
     };
     if intensities.iter().any(|value| !value.is_number()) {
-        return Err(PythonBridgeError::Transport(
+        return Err(PythonBridgeError::InvalidSpectrum(
             "Python 快照中的 measurements.spectrum 数组只能包含数值".to_string(),
         ));
     }
     match spectrum.get("wavelengthNm") {
         Some(wavelengths) => {
             let Some(wavelengths) = wavelengths.as_array() else {
-                return Err(PythonBridgeError::Transport(
+                return Err(PythonBridgeError::InvalidSpectrum(
                     "Python 快照中的 measurements.spectrum.wavelengthNm 必须是数组".to_string(),
                 ));
             };
             if wavelengths.len() != intensities.len() {
-                return Err(PythonBridgeError::Transport(
+                return Err(PythonBridgeError::InvalidSpectrum(
                     "Python 快照中的 measurements.spectrum 两轴长度不一致".to_string(),
                 ));
             }
             if wavelengths.iter().any(|value| !value.is_number()) {
-                return Err(PythonBridgeError::Transport(
+                return Err(PythonBridgeError::InvalidSpectrum(
                     "Python 快照中的 measurements.spectrum 数组只能包含数值".to_string(),
                 ));
             }
@@ -699,7 +710,7 @@ fn validate_columnar_spectrum(snapshot: &Value) -> Result<(), PythonBridgeError>
                 .and_then(Value::as_u64)
                 .is_none()
             {
-                return Err(PythonBridgeError::Transport(
+                return Err(PythonBridgeError::InvalidSpectrum(
                     "省略 wavelengthNm 时必须携带整数 gridRevision".to_string(),
                 ));
             }
@@ -707,7 +718,7 @@ fn validate_columnar_spectrum(snapshot: &Value) -> Result<(), PythonBridgeError>
     }
     if let Some(grid_revision) = spectrum.get("gridRevision") {
         if !grid_revision.is_u64() {
-            return Err(PythonBridgeError::Transport(
+            return Err(PythonBridgeError::InvalidSpectrum(
                 "Python 快照中的 measurements.spectrum.gridRevision 必须是整数".to_string(),
             ));
         }
@@ -842,10 +853,15 @@ fn start_bridge_stream(view: String, sender: StreamSender, state: &BridgeState) 
         run_snapshot_stream(
             &view,
             Duration::from_millis(interval),
-            |params| {
+            |mut params| {
+                if matches!(view.as_str(), "automatic" | "manual") {
+                    params["spectrumTransport"] = json!("f64le");
+                }
                 request_shared_bridge_result(&shared_bridge, "app.snapshot", params).map_err(
                     |error| match error {
                         error if error.failure("app.snapshot").kind == "timeout" => StreamRequestError::Timeout(error.message()),
+                        error if error.failure("app.snapshot").code == "invalid_spectrum" =>
+                            StreamRequestError::InvalidFrame(error.message()),
                         other => StreamRequestError::Fatal(other.message()),
                     },
                 )
@@ -1292,7 +1308,9 @@ mod tests {
         assert!(validate_columnar_spectrum(&grid_cached).is_ok());
         assert!(validate_columnar_spectrum(&legacy_rows).is_err());
         assert!(validate_columnar_spectrum(&mismatched).is_err());
-        assert!(validate_columnar_spectrum(&non_numeric).is_err());
+        let invalid = validate_columnar_spectrum(&non_numeric).unwrap_err();
+        assert_eq!(invalid.failure("app.snapshot").code, "invalid_spectrum");
+        assert!(!should_reset_bridge(&Err(invalid)));
         assert!(validate_columnar_spectrum(&grid_cached_without_revision).is_err());
         assert!(validate_columnar_spectrum(&grid_cached_mismatched).is_err());
         assert!(validate_columnar_spectrum(&unknown_key).is_err());

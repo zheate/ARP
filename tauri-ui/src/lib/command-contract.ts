@@ -69,7 +69,7 @@ export interface CommandMap {
   "pd.stop": Entry<{}>
   "charts.reset": Entry<{}>
   "dataBrowser.list": Entry<{ source?: string; rootPath?: string; page?: number; pageSize?: number; refresh?: boolean; search?: string; sn?: string; station?: string; status?: string; sort?: string; sortBy?: string; sortOrder?: string; fromMs?: number; toMs?: number }, DataList>
-  "dataBrowser.inspect": Entry<{ recordId?: string; path?: string; version?: string; includeSpectra?: boolean }, DataDetail>
+  "dataBrowser.inspect": Entry<{ recordId?: string; path?: string; version?: string; includeSpectra?: boolean; spectrumCurrent?: number }, DataDetail>
   "dataBrowser.import": Entry<{ rootPath: string }, { imported: number; skipped: number; warnings: string[] }>
   "shippingReport.inspect": Entry<{ path: string }, ShippingWorkbookInspection>
   "shippingReport.batchInspect": Entry<{ rootPath: string }, ShippingReportBatchInspection>

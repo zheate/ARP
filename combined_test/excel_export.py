@@ -7,13 +7,20 @@ import math
 import os
 import re
 import time
+from array import array
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import FunctionType
+from zipfile import ZipFile
 from typing import Any, Iterable
 
 import numpy as np
+import xlsxwriter
 
 from openpyxl import Workbook as OpenpyxlWorkbook, load_workbook
 from openpyxl.comments import Comment
@@ -21,6 +28,7 @@ from openpyxl.styles import Alignment, Font
 from openpyxl.worksheet.worksheet import Worksheet as OpenpyxlWorksheet
 from xlsxwriter import Workbook as XlsxWriterWorkbook
 from xlsxwriter.format import Format as XlsxWriterFormat
+from xlsxwriter.utility import xl_col_to_name
 from xlsxwriter.worksheet import Worksheet as XlsxWriterWorksheet
 
 from .automatic_samples import AGING_UNIT_MINUTES, aging_result_header, aging_result_row
@@ -401,6 +409,80 @@ def _write_xlsx_number(
     _require_xlsx_write(result, sheet, row, column)
 
 
+@lru_cache(maxsize=1)
+def _formatted_grid(raw: bytes) -> tuple[str, ...] | None:
+    """Keep one bounded wavelength grid, never readings or workbook data."""
+    values = memoryview(raw).cast("d")
+    if not all(map(math.isfinite, values)):
+        return None
+    return tuple(f"{value:.16G}" for value in values)
+
+
+def _shared_grid(spectra: list[tuple[float, list[float], list[float]]]) -> tuple[str, ...] | None:
+    if not spectra or len(spectra[0][1]) > 16_384:
+        return None
+    # Compare actual double bytes, not a device ID, a digest or rounded values.
+    # Even a signed zero or a one-bit calibration change must invalidate reuse.
+    raw = array("d", spectra[0][1]).tobytes()
+    for _, axis, _ in spectra[1:]:
+        if len(axis) != len(spectra[0][1]) or array("d", axis).tobytes() != raw:
+            return None
+    return _formatted_grid(raw)
+
+
+class _SpectrumRows:
+    """Stream complete numeric rows to XlsxWriter's constant-memory row file.
+
+    The fast path uses XlsxWriter 3.2.9's row internals. Other
+    versions and sparse/mixed rows use the regular checked cell writers.
+    """
+
+    def __init__(self, sheet: XlsxWriterWorksheet, start: int, width: int, cell_format: XlsxWriterFormat):
+        self.sheet = sheet
+        self.cell_format = cell_format
+        self.last_column = start + width - 1
+        self.names = (
+            [xl_col_to_name(i) for i in range(start, start + width)]
+            if xlsxwriter.__version__ == "3.2.9" and sheet.constant_memory and width > 0
+            else []
+        )
+
+        self.pairs = list(zip(self.names[::2], self.names[1::2]))
+
+    def try_write(self, row: int, values: list[Any], *, wavelength: str | None = None) -> bool:
+        sheet = self.sheet
+        width = len(values) if wavelength is None else 2 * len(values)
+        if not self.names or width != len(self.names) or row <= sheet.previous_row:
+            return False
+        if not all(type(v) is float and math.isfinite(v) for v in values):
+            return False
+
+        # Headers already set the left edge. Check the furthest cell before
+        # flushing. From this point on any failure must abort the whole save.
+        _require_xlsx_write(sheet._check_dimensions(row, self.last_column), sheet, row, self.last_column)
+        sheet._write_single_row(row)
+        sheet._write_row(row, None)
+        style = self.cell_format._get_xf_index()
+        # Match _xml_number_element exactly, including signed zero and exponents.
+        # All XML fields here are generated coordinates, integers or finite floats.
+        r = row + 1
+        if wavelength is not None:
+            cells = "".join(
+                f'<c r="{x}{r}" s="{style}"><v>{wavelength}</v></c>'
+                f'<c r="{y}{r}" s="{style}"><v>{value:.16G}</v></c>'
+                for (x, y), value in zip(self.pairs, values)
+            )
+        else:
+            cells = "".join(
+                f'<c r="{name}{r}" s="{style}"><v>{value:.16G}</v></c>'
+                for name, value in zip(self.names, values)
+            )
+        if sheet.fh.write(cells) != len(cells):
+            raise OSError(f"Excel 光谱行写入不完整：{sheet.name} 第 {row + 1} 行")
+        sheet._xml_end_tag("row")
+        return True
+
+
 def _write_xlsx_test_data_sheet(
     workbook: XlsxWriterWorkbook,
     formats: dict[str, XlsxWriterFormat],
@@ -449,7 +531,19 @@ def _write_xlsx_test_data_sheet(
         formats["percent_2"],
         formats["number_2"],
     )
-    maximum_spectrum_points = max((len(wavelengths) for _, wavelengths, _ in spectra), default=0)
+    # save_test_records already normalized every sample to float. Bind the
+    # column offsets, format and writer once for the full-resolution grid.
+    columns = [(9 + 2 * i, x, y) for i, (_, x, y) in enumerate(spectra)]
+    sample_format = formats["number_6"]
+    series = [axis for _, x, y in columns for axis in (x, y)]
+    dense_rows = _SpectrumRows(sheet, 9, len(series), sample_format)
+    grid = _shared_grid(spectra) if dense_rows.names else None
+    if grid is not None:
+        series = series[1::2]  # Only intensities vary across this row.
+    common_length = min(map(len, series), default=0)
+    write_number = sheet.write_number
+    isfinite = math.isfinite
+    maximum_spectrum_points = max((len(x) for _, x, _ in columns), default=0)
     for data_index in range(max(len(record_items), maximum_spectrum_points)):
         row = data_index + 2
         if data_index < len(record_items):
@@ -469,24 +563,25 @@ def _write_xlsx_test_data_sheet(
                 _write_xlsx_number(sheet, row, column, value, cell_format)
             if record.current_source:
                 sheet.write_comment(row, 0, f"电流来源：{record.current_source}")
-        for spectrum_index, (_current, wavelengths, intensities) in enumerate(spectra):
+        elif data_index < common_length and dense_rows.try_write(
+            row, [axis[data_index] for axis in series],
+            wavelength=grid[data_index] if grid is not None else None,
+        ):
+            continue
+        for column, wavelengths, intensities in columns:
             if data_index >= len(wavelengths):
                 continue
-            spectrum_column = 9 + spectrum_index * 2
-            _write_xlsx_number(
-                sheet,
-                row,
-                spectrum_column,
-                wavelengths[data_index],
-                formats["number_6"],
-            )
-            _write_xlsx_number(
-                sheet,
-                row,
-                spectrum_column + 1,
-                intensities[data_index],
-                formats["number_6"],
-            )
+            x, y = wavelengths[data_index], intensities[data_index]
+            if isfinite(x) and isfinite(y):
+                status = write_number(row, column, x, sample_format)
+                if status != 0:
+                    _require_xlsx_write(status, sheet, row, column)
+                status = write_number(row, column + 1, y, sample_format)
+                if status != 0:
+                    _require_xlsx_write(status, sheet, row, column + 1)
+            else:
+                _write_xlsx_number(sheet, row, column, x, sample_format)
+                _write_xlsx_number(sheet, row, column + 1, y, sample_format)
 
 
 def _write_xlsx_session_information(
@@ -704,6 +799,7 @@ def _write_xlsx_second_spectrum_sheet(
         (len(sample["wavelengths_nm"]) for sample in samples),
         default=0,
     )
+    dense_rows = _SpectrumRows(spectrum_sheet, 0, 2 * len(samples), formats["number_3"])
     for point_index in range(maximum_spectrum_points):
         row = point_index + 1
         row_values: list[Any] = []
@@ -715,6 +811,9 @@ def _write_xlsx_second_spectrum_sheet(
             else:
                 row_values.append(None)
                 row_values.append(None)
+        # Keep the first data row on the regular path to establish formats.
+        if point_index and dense_rows.try_write(row, row_values):
+            continue
         # One batched row across every sample's wavelength/intensity
         # column pair. None cells retain the number format and column alignment.
         _require_xlsx_write(
@@ -723,18 +822,58 @@ def _write_xlsx_second_spectrum_sheet(
         )
 
 
-def _discard_xlsxwriter_workbook(
-    workbook: XlsxWriterWorkbook,
-    temporary: Path,
-) -> None:
-    try:
+def _close_test_workbook(workbook: XlsxWriterWorkbook) -> None:
+    """Use fast lossless DEFLATE without changing other ZIP users in this process."""
+    # XlsxWriter 3.2.9 has no compression option. Bind only this workbook's
+    # packager to a private ZipFile factory, keeping the library's assembly,
+    # ZIP64 handling and error checks. Never patch module globals across threads.
+    if xlsxwriter.__version__ != "3.2.9":
         workbook.close()
-    except Exception:
-        pass
+        return
+    store = getattr(workbook._store_workbook, "__func__", None)
+    if not isinstance(store, FunctionType) or store.__globals__.get("ZipFile") is not ZipFile:
+        workbook.close()
+        return
+    with ExitStack() as stack:
+        def archive(*args, **kwargs):
+            return stack.enter_context(ZipFile(*args, compresslevel=2, **kwargs))
+
+        namespace = {**store.__globals__, "ZipFile": archive}
+        local_store = FunctionType(store.__code__, namespace, store.__name__, store.__defaults__, store.__closure__)
+        workbook._store_workbook = local_store.__get__(workbook)
+        try:
+            workbook.close()
+        finally:
+            del workbook._store_workbook
+
+
+@contextmanager
+def _test_workbook(temporary: Path):
+    # Own the output descriptor even when zipfile fails part way through
+    # packaging. XlsxWriter otherwise leaves unzipped worksheet files behind.
     try:
-        temporary.unlink(missing_ok=True)
-    except OSError:
-        pass
+        with TemporaryDirectory(prefix="arp-xlsx-") as scratch, temporary.open("wb") as output:
+            workbook = XlsxWriterWorkbook(output, {
+                "constant_memory": True,
+                "strings_to_urls": False,
+                "strings_to_formulas": False,
+                "tmpdir": scratch,
+            })
+            try:
+                yield workbook
+                _close_test_workbook(workbook)
+            except Exception:
+                # Don't call close() again: it would re-run the failed packager.
+                for sheet in workbook.worksheets():
+                    handle = getattr(sheet, "row_data_fh", None)
+                    if handle is not None:
+                        with suppress(OSError):
+                            handle.close()
+                raise
+    except Exception:
+        with suppress(OSError):
+            temporary.unlink(missing_ok=True)
+        raise
 
 
 def save_test_records(
@@ -774,15 +913,7 @@ def save_test_records(
     )
     temporary = target.with_name(f".{target.stem}.tmp.xlsx")
     temporary.unlink(missing_ok=True)
-    workbook = XlsxWriterWorkbook(
-        str(temporary),
-        {
-            "constant_memory": True,
-            "strings_to_urls": False,
-            "strings_to_formulas": False,
-        },
-    )
-    try:
+    with _test_workbook(temporary) as workbook:
         formats = _create_xlsxwriter_formats(workbook)
         _write_xlsx_test_data_sheet(
             workbook,
@@ -796,10 +927,6 @@ def save_test_records(
         if attempt_values:
             _write_xlsx_measurement_attempts(workbook, formats, attempt_values)
         _write_xlsx_designated_second_sheets(workbook, formats, samples_by_current)
-        workbook.close()
-    except Exception:
-        _discard_xlsxwriter_workbook(workbook, temporary)
-        raise
 
     try:
         _replace_file_with_retry(temporary, target)

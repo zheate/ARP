@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 pub enum StreamRequestError {
+    InvalidFrame(String),
     Timeout(String),
     Fatal(String),
 }
@@ -125,7 +126,7 @@ pub fn run_snapshot_stream(
                     break;
                 }
             }
-            Err(StreamRequestError::Timeout(message)) => {
+            Err(StreamRequestError::Timeout(message) | StreamRequestError::InvalidFrame(message)) => {
                 if send(json!({ "error": message })).is_err() {
                     break;
                 }
@@ -201,7 +202,20 @@ mod tests {
     }
 
     #[test]
+    fn invalid_frame_recovers_with_full_snapshot() {
+        assert_full_recovery(StreamRequestError::InvalidFrame("bad sample".to_string()));
+    }
+
+    #[test]
     fn timeout_recovers_with_full_snapshot_even_when_state_has_not_changed() {
+        assert_full_recovery(StreamRequestError::Timeout("busy".to_string()));
+    }
+
+    fn assert_full_recovery(error: StreamRequestError) {
+        let message = match &error {
+            StreamRequestError::Timeout(s) | StreamRequestError::InvalidFrame(s) => s.clone(),
+            _ => unreachable!(),
+        };
         let snapshot = json!({
             "seriesRevisions": { "power": 2, "spectrum": 1, "pd": 1 },
             "measurements": { "power": [{ "elapsedS": 10.0, "powerW": 1.0 }],
@@ -210,7 +224,7 @@ mod tests {
         });
         let mut responses = VecDeque::from([
             Ok(snapshot.clone()),
-            Err(StreamRequestError::Timeout("busy".to_string())),
+            Err(error),
             Ok(snapshot.clone()),
         ]);
         let mut params = Vec::new();
@@ -244,7 +258,7 @@ mod tests {
             messages,
             vec![
                 json!({ "snapshot": snapshot }),
-                json!({ "error": "busy" }),
+                json!({ "error": message }),
                 json!({ "snapshot": snapshot })
             ]
         );

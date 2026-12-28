@@ -1,5 +1,6 @@
 """Manual current/shutdown contracts, using fake controllers only."""
 
+import json
 import tempfile
 import threading
 import time
@@ -213,6 +214,85 @@ class ManualControlFlowTests(unittest.TestCase):
         self.station._on_power_reading(self.reading(stable=False))
         self.assertIsNone(self.station.pending_manual_stable_current_a)
         self.assertEqual(self.station.build_stable_snapshot(), [])
+
+    def test_manual_failed_retry_preserves_pending_and_only_finishes_once(self):
+        from openpyxl import load_workbook
+
+        self.arm_capture()
+        self.station._record_manual_voltage_point(8.0)
+        store = self.station.record_store
+        with patch.object(self.station, "_save_record_store", side_effect=OSError("locked")):
+            with self.assertRaisesRegex(OSError, "locked"):
+                self.station.save_manual_records()
+        pending = store.unsaved_records()
+        ended = store.current_session.ended_at_utc
+        with self.assertRaisesRegex(ValueError, "尚未保存成功"):
+            self.station._ensure_manual_recording_session()
+        self.assertEqual(store.unsaved_records(), pending)
+        target = Path(self.station.save_manual_records()["outputPath"])
+        self.assertEqual(store.current_session.ended_at_utc, ended)
+        events = [json.loads(line)["type"] for line in store.journal_path.read_text().splitlines()]
+        self.assertEqual(events.count("session_completed"), 1)
+        self.assertEqual(events.count("excel_materialized"), 1)
+        book = load_workbook(target)
+        try:
+            self.assertEqual(book["测试数据"]["A3"].value, 2.0)
+        finally:
+            book.close()
+        with self.assertRaisesRegex(ValueError, "没有尚未保存"):
+            self.station.save_manual_records()
+
+    def test_manual_duplicate_save_does_not_submit_or_mark_twice(self):
+        self.arm_capture()
+        self.station._record_manual_voltage_point(8.0)
+        original = self.station._save_record_store
+
+        def overlapping_save():
+            with self.assertRaisesRegex(ValueError, "正在保存"):
+                self.station.save_manual_records()
+            return original()
+
+        with patch.object(self.station, "_save_record_store", side_effect=overlapping_save) as save:
+            self.station.save_manual_records()
+        save.assert_called_once()
+        self.assertFalse(self.station.record_store.unsaved_records())
+
+    def test_manual_retry_retargets_and_later_retest_gets_separate_file(self):
+        from openpyxl import load_workbook
+
+        self.arm_capture()
+        self.station._record_manual_voltage_point(8.0)
+        with patch.object(self.station, "_save_record_store", side_effect=OSError("locked")):
+            with self.assertRaises(OSError):
+                self.station.save_manual_records()
+        old = self.station.record_store.workbook_path
+        self.station.configuration.update(sn="CHANGED", station="A2")
+        first = Path(self.station.save_manual_records()["outputPath"])
+        self.assertFalse(old.exists())
+        self.assertIn("CHANGED", first.parts)
+        book = load_workbook(first)
+        try:
+            self.assertEqual(book["会话信息"]["B3"].value, "CHANGED")
+            self.assertEqual(book["测试数据"]["C1"].value, "A2")
+        finally:
+            book.close()
+        # A later manual session must never use the prior workbook as its data source.
+        first.write_bytes(b"externally changed")
+        self.station._queue_manual_point(2.0, 4.0, None, None, 9.0, 9.0)
+        self.station._queue_manual_point(2.0, 5.0, None, None, 10.0, 10.0)
+        self.station._queue_manual_point(1.0, 3.0, None, None, 8.0, 8.0)
+        second = Path(self.station.save_manual_records()["outputPath"])
+        self.assertNotEqual(second, first)
+        self.assertEqual(first.read_bytes(), b"externally changed")
+        book = load_workbook(second)
+        try:
+            sheet = book["测试数据"]
+            self.assertEqual([sheet["A3"].value, sheet["A4"].value], [1, 2])
+            self.assertEqual([sheet["B4"].value, sheet["C4"].value], [10, 5])
+            self.assertEqual(len(self.station.record_store.list_attempts(
+                self.station.record_store.current_session.session_id)), 3)
+        finally:
+            book.close()
 
     def test_manual_save_during_repeat_capture_prevents_rollback_to_saved_power(self):
         self.arm_capture()

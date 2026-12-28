@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import platform
 import time
+from bisect import bisect_left, bisect_right
 from datetime import datetime, timezone
 from itertools import islice
 from typing import Any
@@ -221,6 +222,8 @@ class SnapshotBuilder:
                 return False
             if since_revisions is None:
                 return True
+            if name == "spectrum" and since_revisions.get("spectrumGrid") != active_st.spectrum_grid_revision:
+                return True
             previous = since_revisions.get(name)
             return not isinstance(previous, (int, float)) or int(previous) != merged_revisions[name]
 
@@ -232,11 +235,20 @@ class SnapshotBuilder:
             cursor = finite(series_cursors.get(name))
             if since_revisions is None or cursor is None or not points:
                 return None
+            # PD times are generated from increasing sample indices. Search the
+            # tolerance window, retaining the first matching timestamp on ties.
+            start, end = 0, len(points)
+            if name == "pd":
+                def timestamp(point: dict[str, Any]) -> float:
+                    return float(point[x_key])
+
+                start = bisect_left(points, math.nextafter(cursor - 1e-9, -math.inf), key=timestamp)
+                end = bisect_right(points, math.nextafter(cursor + 1e-9, math.inf), lo=start, key=timestamp)
             cursor_index = next(
                 (
                     index
-                    for index, point in enumerate(points)
-                    if math.isclose(float(point[x_key]), cursor, rel_tol=0.0, abs_tol=1e-9)
+                    for index in range(start, end)
+                    if math.isclose(float(points[index][x_key]), cursor, rel_tol=0.0, abs_tol=1e-9)
                 ),
                 None,
             )
@@ -297,10 +309,16 @@ class SnapshotBuilder:
             measurements["agingPower"] = active_st.build_aging_power_snapshot()
         if include_series("spectrum", include_live):
             spectrum, spectrum_peaks = active_st.build_spectrum_snapshot(
-                allow_cached_grid=since_revisions is not None,
+                # A concurrent full snapshot may already have advanced the
+                # station grid. Only reuse the grid this consumer received.
+                allow_cached_grid=(since_revisions is not None and
+                                   since_revisions.get("spectrumGrid") == active_st.spectrum_grid_revision),
             )
             measurements["spectrum"] = spectrum
             measurements["spectrumPeaks"] = spectrum_peaks
+
+        if include_live and active_st.workflow_access.allows_series("spectrum", view):
+            merged_revisions["spectrumGrid"] = active_st.spectrum_grid_revision
 
         pd_snapshot = {key: value for key, value in pd_state.items() if key != "points"}
         if include_series("pd", include_pd):

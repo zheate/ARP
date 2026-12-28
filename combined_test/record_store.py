@@ -265,10 +265,6 @@ class SessionRecordStore:
             str(test_station),
         )
         workbook_path = reserve_test_workbook_path(workbook_path, session.session_id)
-        self.pending_records = {
-            current: replace(record, test_station=str(test_station))
-            for current, record in self.pending_records.items()
-        }
         updated_session = replace(
             session,
             sn=str(sn),
@@ -276,7 +272,12 @@ class SessionRecordStore:
             settings=dict(settings if settings is not None else session.settings),
             workbook_path=workbook_path,
         )
-        if self._journal is not None:
+        destination_changed = (
+            session.sn != updated_session.sn
+            or session.station != updated_session.station
+            or session.workbook_path != workbook_path
+        )
+        if self._journal is not None and destination_changed:
             self._journal.append(
                 {
                     "type": "manual_destination_updated",
@@ -285,6 +286,9 @@ class SessionRecordStore:
                     "workbookPath": workbook_path,
                 }
             )
+        for current, record in self.pending_records.items():
+            if record.test_station != updated_session.station:
+                self.pending_records[current] = replace(record, test_station=updated_session.station)
         self.current_session = updated_session
         self.workbook_path = workbook_path
         return workbook_path

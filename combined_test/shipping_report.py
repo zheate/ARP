@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-import math
+import hashlib
+import io
 import json
+import math
 import os
 import re
 import sys
+import threading
 from dataclasses import dataclass, replace
 from enum import Enum
 from pathlib import Path
@@ -709,17 +712,54 @@ def _compatibility(
     )
 
 
+# Keep only the last interactive workbook. Bound both the compressed input
+# and the retained Python objects (a sample pair holds two boxed floats).
+_MAX_PREVIEW_BYTES = 16 * 1024 * 1024
+_MAX_PREVIEW_SAMPLES = 524_288
+_inspection_lock = threading.Lock()
+_last_inspection: tuple[bytes, WorkbookInspection] | None = None
+
+
 def inspect_shipping_workbook(path: Path | str) -> WorkbookInspection:
+    global _last_inspection
     source = Path(path).expanduser().resolve()
     if source.suffix.lower() != ".xlsx":
         raise ValueError("请选择 .xlsx 测试文件")
     if not source.is_file():
         raise ValueError("所选 Excel 文件不存在")
+    before = source.stat()
+    if before.st_size <= _MAX_PREVIEW_BYTES:
+        # Hash the exact snapshot we parse. Replacing a file can preserve its
+        # name, size and modification time, including its completion status.
+        data = source.read_bytes()
+        digest = hashlib.sha256(data).digest()
+        with _inspection_lock:
+            cached = _last_inspection
+        if cached and cached[0] == digest and cached[1].source_path == source:
+            inspection = cached[1]
+        else:
+            inspection = _parse_shipping_workbook(source, io.BytesIO(data))
+    else:
+        digest = None
+        inspection = _parse_shipping_workbook(source, source)
+    after = source.stat()
+    if (before.st_ino, before.st_size, before.st_mtime_ns) != (after.st_ino, after.st_size, after.st_mtime_ns):
+        raise ValueError("Excel 文件正在更新，请稍后重试")
+    if (digest is not None and len(inspection.points) <= 8192
+            and sum(len(p.wavelength) for p in inspection.points) <= _MAX_PREVIEW_SAMPLES):
+        with _inspection_lock:
+            _last_inspection = (digest, inspection)
+        # All other fields are immutable. Do not expose cached session metadata.
+        return replace(inspection, session=dict(inspection.session))
+    return inspection
+
+
+def _parse_shipping_workbook(source: Path, workbook_input: Path | io.BytesIO) -> WorkbookInspection:
     try:
         # Random access is required to pair result rows with many spectrum
         # columns. Normal mode avoids repeatedly re-streaming the worksheet for
         # every cell, which becomes prohibitively slow for real spectrometers.
-        workbook = load_workbook(source, read_only=False, data_only=True)
+        workbook = load_workbook(workbook_input, read_only=False, data_only=True)
     except Exception as exc:
         raise ValueError(f"无法读取 Excel：{exc}") from exc
     try:
@@ -1092,7 +1132,7 @@ def generate_shipping_report_batch_item(
     inspection = inspect_shipping_workbook(source_path)
     request = build_batch_shipping_report_request(inspection, values)
     target = next_shipping_report_output_path(output_directory, request.sn)
-    return generate_shipping_report(source_path, target, request), request
+    return _write_shipping_report(inspection, target, request), request
 
 
 def load_shipping_report_preferences(settings: Any) -> dict[str, Any]:
@@ -1216,7 +1256,12 @@ def generate_shipping_report(
     output_path: Path | str,
     request: ShippingReportRequest,
 ) -> Path:
-    inspection = inspect_shipping_workbook(source_path)
+    return _write_shipping_report(inspect_shipping_workbook(source_path), output_path, request)
+
+
+def _write_shipping_report(
+    inspection: WorkbookInspection, output_path: Path | str, request: ShippingReportRequest,
+) -> Path:
     validate_shipping_report_request(inspection, request)
     target = Path(output_path).expanduser()
     if target.suffix.lower() != ".pdf":

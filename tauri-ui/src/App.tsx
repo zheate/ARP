@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom"
 import { Popover } from "radix-ui"
 import { deferredPage } from "@/components/deferred-page"
 import { isModalOpen } from "@/components/dialog-portal"
@@ -6,13 +7,9 @@ import { AnimatedToastStack, type ToastStatus } from "@/components/motion/animat
 import { Button } from "@/components/ui/button"
 import { PowerCouplingView } from "@/components/power-coupling-view"
 import { AutomaticCompletionDialog, AutomaticPauseDialog, PowerProtectionDialog, ShutdownFailureDialog } from "@/features/automatic/lifecycle-dialogs"
-import { AgingPage } from "@/features/aging/page"
 import { AutomaticPage } from "@/features/automatic/page"
 import { BUILTIN_TEST_SCRIPT_OPTIONS, configurationPayload } from "@/features/configuration/model"
-import { ManualPage } from "@/features/manual/page"
 import { ManualSampleControls } from "@/features/manual/sample-controls"
-import { PdPage } from "@/features/pd/page"
-import { SystemSettingsPage } from "@/features/settings/page"
 import { RunCommand } from "@/features/shared/controls"
 import { AppearanceProvider } from "@/hooks/use-appearance"
 import { useBackendSnapshot } from "@/hooks/use-backend-snapshot"
@@ -44,14 +41,42 @@ import {
 } from "lucide-react"
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react"
 
-const loadDataBrowser = () => import("@/components/data-browser-page").then(({ DataBrowserPage }) => ({ default: DataBrowserPage }))
-const loadShippingReport = () => import("@/features/shipping/report").then(({ ShippingReportPage }) => ({ default: ShippingReportPage }))
-const DataBrowserPage = deferredPage(loadDataBrowser, { source: "src/components/data-browser-page.tsx", exportName: "DataBrowserPage" })
-const ShippingReportPage = deferredPage(loadShippingReport, { source: "src/features/shipping/report.tsx", exportName: "ShippingReportPage" })
+const DataBrowserPage = deferredPage(
+  async () => ({ default: (await import("@/components/data-browser-page")).DataBrowserPage }),
+  { source: "src/components/data-browser-page.tsx", exportName: "DataBrowserPage" },
+)
+const ShippingReportPage = deferredPage(
+  async () => ({ default: (await import("@/features/shipping/report")).ShippingReportPage }),
+  { source: "src/features/shipping/report.tsx", exportName: "ShippingReportPage" },
+)
+const AgingPage = deferredPage(
+  async () => ({ default: (await import("@/features/aging/page")).AgingPage }),
+  { source: "src/features/aging/page.tsx", exportName: "AgingPage" },
+  // The aging toolbar normally owns this command. Keep it reachable even
+  // when the workspace chunk has not arrived or failed to load.
+  ({ host, stopAll, visible }) => {
+    if (!visible) return null
+    const emergency = <Button className="aging-emergency" variant="outline" onClick={() => void stopAll()}><OctagonAlert />全部急停</Button>
+    return host ? createPortal(emergency, host) : emergency
+  },
+)
+const ManualPage = deferredPage(
+  async () => ({ default: (await import("@/features/manual/page")).ManualPage }),
+  { source: "src/features/manual/page.tsx", exportName: "ManualPage" },
+)
+const PdPage = deferredPage(
+  async () => ({ default: (await import("@/features/pd/page")).PdPage }),
+  { source: "src/features/pd/page.tsx", exportName: "PdPage" },
+)
+const SystemSettingsPage = deferredPage(
+  async () => ({ default: (await import("@/features/settings/page")).SystemSettingsPage }),
+  { source: "src/features/settings/page.tsx", exportName: "SystemSettingsPage" },
+)
+
+const deferredPages = { aging: AgingPage, manual: ManualPage, pd: PdPage, settings: SystemSettingsPage, data: DataBrowserPage, shipping: ShippingReportPage }
 
 function preloadPage(page: Page) {
-  const load = page === "data" ? loadDataBrowser : page === "shipping" ? loadShippingReport : null
-  if (load) void load().catch(() => undefined)
+  if (page !== "automatic") void deferredPages[page].preload()
 }
 
 type Page = "aging" | "automatic" | "manual" | "pd" | "data" | "shipping" | "settings"
@@ -223,7 +248,8 @@ const TitlebarActions = memo(function TitlebarActions({ active, canPause, comman
 function AppTitlebar({
   pageMenu,
   dataControls,
-  agingControls,
+  aging,
+  agingHostRef,
   automaticControls,
   manualControls,
   active,
@@ -235,7 +261,8 @@ function AppTitlebar({
 }: {
   pageMenu: ReactNode
   dataControls?: ReactNode
-  agingControls?: ReactNode
+  aging: boolean
+  agingHostRef?: (host: HTMLDivElement | null) => void
   automaticControls?: ReactNode
   manualControls?: ReactNode
   active: boolean
@@ -258,7 +285,8 @@ function AppTitlebar({
       {automaticControls}
       {manualControls}
       {dataControls}
-      {agingControls ?? <TitlebarActions active={active} canPause={canPause} commandPending={commandPending} run={run} coupling={coupling} />}
+      {agingHostRef && <div className="aging-toolbar" ref={agingHostRef} style={aging ? undefined : { display: "none" }} />}
+      {!aging && <TitlebarActions active={active} canPause={canPause} commandPending={commandPending} run={run} coupling={coupling} />}
     </header>
   )
 }
@@ -337,6 +365,7 @@ function LicensedApp({
   onImportLicense: () => Promise<void>
 }) {
   const [page, setPage] = useState<Page>(() => (typeof window !== "undefined" && (new URLSearchParams(window.location.search).get("page") as Page)) || "automatic")
+  const [agingVisited, setAgingVisited] = useState(page === "aging")
   const [dataBrowserVisited, setDataBrowserVisited] = useState(page === "data")
   const [automaticToolbarHost, setAutomaticToolbarHost] = useState<HTMLDivElement | null>(null)
   const [theme, setTheme] = useState<Theme>(getStoredTheme)
@@ -369,7 +398,10 @@ function LicensedApp({
     if (snapshot?.safety.agingLocked != null) setAgingActive(snapshot.safety.agingLocked)
   }, [snapshot])
   useLayoutEffect(() => {
-    if (agingLocked && page !== "aging" && page !== "settings") setPage("aging")
+    if (agingLocked && page !== "aging" && page !== "settings") {
+      setAgingVisited(true)
+      setPage("aging")
+    }
   }, [agingLocked, page])
   const beginAgingStart = useCallback(() => {
     if (closeRequestInFlightRef.current) throw new Error("正在退出，无法开启老化输出")
@@ -380,22 +412,26 @@ function LicensedApp({
     }
   }, [])
 
-  const [customNotices, setCustomNotices] = useState<Array<{ key: string; level: "error" | "info" | "warning"; title: string; message: string }>>([])
+  const [customNotices, setCustomNotices] = useState<Array<{ expiresAt: number; key: string; level: "error" | "info" | "warning"; title: string; message: string }>>([])
   const notify = useCallback((notice: { level?: "error" | "info" | "warning"; title: string; message: string; durationMs?: number }) => {
     const key = `custom-notice:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`
     const level = notice.level ?? "error"
+    const duration = notice.durationMs ?? (level === "info" ? INFO_TOAST_DURATION_MS : 5000)
+    const expiresAt = duration > 0 ? performance.now() + duration : Infinity
     setCustomNotices((current) => {
       const filtered = current.filter((item) => !(item.title === notice.title && item.message === notice.message))
-      return [...filtered, { key, level, title: notice.title, message: notice.message }]
+      return [...filtered, { key, level, title: notice.title, message: notice.message, expiresAt }]
     })
-    const duration = notice.durationMs ?? (level === "info" ? INFO_TOAST_DURATION_MS : 5000)
-    if (duration > 0) {
-      window.setTimeout(() => {
-        setDismissedNotifications((current) => new Set(current).add(key))
-        setCustomNotices((current) => current.filter((item) => item.key !== key))
-      }, duration)
-    }
   }, [])
+  useEffect(() => {
+    const next = customNotices.reduce((time, item) => Math.min(time, item.expiresAt), Infinity)
+    if (!Number.isFinite(next)) return
+    const timer = window.setTimeout(() => {
+      const now = performance.now()
+      setCustomNotices((current) => current.filter((item) => item.expiresAt > now))
+    }, Math.max(0, Math.ceil(next - performance.now())))
+    return () => window.clearTimeout(timer)
+  }, [customNotices])
 
   const blockAgingClose = useCallback(() => {
     setCloseFailure(null)
@@ -560,6 +596,8 @@ function LicensedApp({
   const changePage = useCallback((nextPage: Page) => {
     if (pageIsBlocked(nextPage)) return
     pageScrollPositionsRef.current[page] = window.scrollY
+    preloadPage(nextPage)
+    if (nextPage === "aging") setAgingVisited(true)
     if (nextPage === "data") setDataBrowserVisited(true)
     setPage(nextPage)
   }, [page, pageIsBlocked])
@@ -718,6 +756,7 @@ function LicensedApp({
     (message) => notify({ title: "功率耦合全屏切换失败", message }),
     Boolean(activeAlertNotification || closeRequestPending || closeFailure || automaticCompletion || snapshot?.automaticTest.state === "paused" || !licenseStatus.valid || couplingBlockingError),
   )
+  const stopAllStations = useCallback(() => run("app.stopAll"), [run])
   const pageMenu = <PageMenu page={page} manualLocked={snapshot?.safety.workflowOwner === "manual" && automaticPageBlocked} pageIsBlocked={pageIsBlocked} pageBlockedReason={pageBlockedReason} changePage={changePage} />
   return (
     <div className="app-shell flex h-screen flex-col overflow-hidden bg-background text-foreground" data-macos={TAURI_RUNTIME_AVAILABLE && IS_MAC}>
@@ -729,7 +768,8 @@ function LicensedApp({
         } : undefined}
         pageMenu={pageMenu}
         dataControls={page === "data" ? <div className="db-toolbar-host" ref={setDataHost} /> : undefined}
-        agingControls={page === "aging" ? <div className="aging-toolbar" ref={setAgingHost} /> : undefined}
+        aging={page === "aging"}
+        agingHostRef={agingVisited ? setAgingHost : undefined}
         automaticControls={page === "automatic" ? <div className="automatic-titlebar-controls" ref={setAutomaticToolbarHost} /> : undefined}
         manualControls={page === "manual" ? <ManualSampleControls config={config} tecTemperature={snapshot?.tec?.testTemperatureC} update={update} active={operational} controlsAllowed={snapshot?.safety.manualControlsAllowed === true} pending={commandPending} pendingPointCount={snapshot?.manualTest?.pendingCount ?? 0} run={run} /> : undefined}
         active={active}
@@ -810,9 +850,11 @@ function LicensedApp({
             {page === "shipping" && <ShippingReportPage active={operational} controlsLocked={automaticInteractionLocked || !licenseStatus.valid} />}
             {page === "settings" && <SystemSettingsPage curveLineStyle={curveLineStyle} latestPointMarkerStyle={latestPointMarkerStyle} licenseStatus={licenseStatus} onCurveLineStyleChange={setCurveLineStyle} onImportLicense={onImportLicense} onLatestPointMarkerStyleChange={setLatestPointMarkerStyle} theme={theme} onThemeChange={setTheme} accentTheme={accentTheme} onAccentThemeChange={setAccentTheme} />}
           </div>
-          <AgingPage visible={page === "aging"} host={agingHost} active={operational && !closeRequestPending} demo={DEMO_PREVIEW_ENABLED}
-            beginStart={beginAgingStart}
-            stopAll={() => run("app.stopAll")} lineStyle={curveLineStyle} />
+          {agingVisited && <div className="contents" hidden={page !== "aging"} style={page === "aging" ? undefined : { display: "none" }}>
+            <AgingPage visible={page === "aging"} host={agingHost} active={operational && !closeRequestPending} demo={DEMO_PREVIEW_ENABLED}
+              beginStart={beginAgingStart}
+              stopAll={stopAllStations} lineStyle={curveLineStyle} />
+          </div>}
           <div className="db-page-host min-h-0 flex-1" style={{ display: page === "data" ? "flex" : "none", flexDirection: "column" }}>
             {dataBrowserVisited && <DataBrowserPage
               toolbarHost={dataHost}

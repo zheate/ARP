@@ -16,11 +16,13 @@ import time
 from array import array
 from collections import OrderedDict
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
 from openpyxl import load_workbook
 
+from .excel_export import RESULT_HEADERS
 from .shipping_report import (
     REPORT_WORKBOOK_SCHEMA_VERSION, _parse_session_information, _result_column_key,
     has_percent_header, workbook_ratio,
@@ -33,8 +35,9 @@ MAX_DETAIL_CACHE_BYTES = 64 * 1024 * 1024
 MAX_INDEX_FILES = 20000
 _LOCK = threading.RLock()
 _INDEXES: OrderedDict[str, dict[str, Any]] = OrderedDict()
-_DETAILS: OrderedDict[tuple[str, str, bool], dict[str, Any]] = OrderedDict()
-_DETAIL_SIZES: dict[tuple[str, str, bool], int] = {}
+_DetailKey = tuple[str, str, bool, float | None]
+_DETAILS: OrderedDict[_DetailKey, dict[str, Any]] = OrderedDict()
+_DETAIL_SIZES: dict[_DetailKey, int] = {}
 _DETAIL_CACHE_BYTES = 0
 _FIELDS = {
     "current": "currentA", "voltage": "voltageV", "power": "powerW",
@@ -80,14 +83,33 @@ def _detail_size(value: Any, seen: set[int] | None = None) -> int:
     return size
 
 
-def _remove_cached_detail(key: tuple[str, str, bool]) -> None:
+def _remove_cached_detail(key: _DetailKey) -> None:
     """Caller holds _LOCK."""
     global _DETAIL_CACHE_BYTES
     _DETAILS.pop(key)
     _DETAIL_CACHE_BYTES -= _DETAIL_SIZES.pop(key)
 
 
-def _copy_public_detail(detail: dict[str, Any]) -> dict[str, Any]:
+def spectrum_current(params: dict[str, Any]) -> float | None:
+    value = params.get("spectrumCurrent")
+    if value is None:
+        return None
+    if type(value) not in (int, float) or abs(value) >= 1e21 or not math.isfinite(value):
+        raise ValueError("光谱电流必须为有效数值")
+    return float(value)
+
+
+def matches_current(value: float, target: float) -> bool:
+    # Match JS Number.toFixed(6), including halfway cases and duplicate rows.
+    def key(n: float) -> str:
+        if n == 0:
+            return "0.000000"
+        return str(Decimal.from_float(float(n)).quantize(Decimal("0.000001"), rounding=ROUND_HALF_UP))
+
+    return abs(value - target) <= 1e-6 and key(value) == key(target)
+
+
+def _copy_public_detail(detail: dict[str, Any], current: float | None = None) -> dict[str, Any]:
     output = copy.deepcopy({key: value for key, value in detail.items() if key != "spectra"})
     if "spectra" in detail:
         spectra = detail["spectra"]
@@ -97,6 +119,7 @@ def _copy_public_detail(detail: dict[str, Any]) -> dict[str, Any]:
                 for key, value in spectrum.items()
             }
             for spectrum in spectra
+            if current is None or matches_current(spectrum["currentA"], current)
         ]
     return output
 
@@ -107,7 +130,7 @@ def _key(path: Path) -> str:
 
 def _version(path: Path) -> tuple[str, float]:
     stat = path.stat()
-    return f"{stat.st_mtime_ns}:{stat.st_size}", stat.st_mtime * 1000
+    return f"{stat.st_mtime_ns}:{stat.st_size}:{stat.st_ino}:{stat.st_ctime_ns}", stat.st_mtime * 1000
 
 
 def _number(value: Any) -> float | None:
@@ -139,7 +162,8 @@ def _empty_summary(path: Path, version: str, modified: float) -> dict[str, Any]:
     }
 
 
-def _read_workbook(path: Path, version: str, modified: float, include_spectra: bool = False) -> dict[str, Any]:
+def _read_workbook(path: Path, version: str, modified: float, include_spectra: bool = False,
+                   selected_current: float | None = None, *, allow_full_cache: bool = False) -> dict[str, Any]:
     workbook = load_workbook(path, read_only=True, data_only=True)
     try:
         session = _parse_session_information(workbook)
@@ -168,8 +192,10 @@ def _read_workbook(path: Path, version: str, modified: float, include_spectra: b
         for sheet in sheets:
             if sheet.title in {"会话信息", "测量尝试"}:
                 continue
+            # Read-only sheets without a declared dimension infer each row's
+            # width. The old 200-column cap silently lost currents after #96.
             rows = sheet.iter_rows(min_row=1, max_row=min(sheet.max_row or 100, 100),
-                                   max_col=min(sheet.max_column or 200, 200), values_only=True)
+                                   max_col=sheet.max_column, values_only=True)
             first_rows = []
             for row_index, row in enumerate(rows, 1):
                 first_rows.append(row)
@@ -209,21 +235,36 @@ def _read_workbook(path: Path, version: str, modified: float, include_spectra: b
                         except ValueError:
                             pass
             spectrum_cols.sort(key=lambda item: item[0])
+        has_spectrum_columns = bool(spectrum_cols)
+        # Browsing another current would otherwise decompress the entire ZIP
+        # on every step. Limit promotion to modest, dimensioned matrices.
+        promote = (allow_full_cache and sheet.max_row is not None
+                   and 0 < len(spectrum_cols) * sheet.max_row * 16 <= MAX_DETAIL_CACHE_BYTES // 8)
+        if promote:
+            selected_current = None
+        if selected_current is not None:
+            spectrum_cols = [(cur, col) for cur, col in spectrum_cols if matches_current(cur, selected_current)]
 
         max_col_to_read = max(columns.values()) + 1
         if spectrum_cols:
             max_col_to_read = max(max_col_to_read, max(c + 2 for _, c in spectrum_cols))
 
-        spectra_map: dict[float, dict[str, list[float]]] = {
-            cur: {"wavelengthNm": [], "intensity": []} for cur, _ in spectrum_cols
-        }
+        # Separate buffers per source column, even for repeated current labels.
+        spectra_map = {col: ([], []) for _, col in spectrum_cols}
 
         points = []
         # Only ambiguous percent-labelled imports need cell format metadata.
         styled = schema != REPORT_WORKBOOK_SCHEMA_VERSION and any(has_percent_header(headers[col]) for key, col in columns.items()
                      if key in {"efficiency", "pib"})
         bounds = dict(min_row=header_row + 1, max_col=max_col_to_read)
-        rows = sheet.iter_rows(**bounds) if styled else iter_browser_rows(sheet, **bounds)
+        if styled:
+            rows = sheet.iter_rows(**bounds)
+        elif (sheet.title == "测试数据" and header_row == 2 and headers[:9] == RESULT_HEADERS
+              and max(columns.values()) < 9):
+            keep = frozenset(c for _, col in spectrum_cols for c in (col + 1, col + 2))
+            rows = iter_browser_rows(sheet, **bounds, project_columns=keep)
+        else:
+            rows = iter_browser_rows(sheet, **bounds)
         for row_index, cells in enumerate(rows, header_row + 1):
             row = tuple(cell.value for cell in cells) if styled else cells
             current = _number(row[columns["current"]]) if columns["current"] < len(row) else None
@@ -239,20 +280,19 @@ def _read_workbook(path: Path, version: str, modified: float, include_spectra: b
                 points.append(point)
 
             if include_spectra:
-                for cur, col in spectrum_cols:
+                for _, col in spectrum_cols:
                     if col < len(row) and (col + 1) < len(row):
                         wl = _number(row[col])
                         val = _number(row[col + 1])
                         if wl is not None and val is not None:
-                            spectra_map[cur]["wavelengthNm"].append(wl)
-                            spectra_map[cur]["intensity"].append(val)
+                            spectra_map[col][0].append(wl)
+                            spectra_map[col][1].append(val)
 
         spectra_list: list[dict[str, Any]] | None = None
-        if include_spectra and spectrum_cols:
+        if has_spectrum_columns:
             spectra_list = []
-            for cur in sorted(spectra_map):
-                wls = spectra_map[cur]["wavelengthNm"]
-                ints = spectra_map[cur]["intensity"]
+            for cur, col in spectrum_cols:
+                wls, ints = spectra_map[col]
                 if wls and ints:
                     max_int = max(ints)
                     max_idx = ints.index(max_int)
@@ -281,6 +321,8 @@ def _read_workbook(path: Path, version: str, modified: float, include_spectra: b
         res: dict[str, Any] = {"record": summary, "points": points, "metadata": session, "warnings": warnings, "columnLabels": labels}
         if include_spectra:
             res["spectra"] = spectra_list
+        if promote:
+            res["_allCurrents"] = True
         return res
     finally:
         workbook.close()
@@ -301,7 +343,8 @@ def _describe_read_error(exc: Exception) -> str:
     return f"无法读取 Excel：{exc}"
 
 
-def _read_detail(path: Path, version: str, modified: float, include_spectra: bool = False) -> dict[str, Any]:
+def _read_detail(path: Path, version: str, modified: float, include_spectra: bool = False,
+                 selected_current: float | None = None) -> dict[str, Any]:
     """Read a workbook through the shared detail cache.
 
     Returns the cached entry itself rather than a copy, so the directory scan
@@ -310,20 +353,34 @@ def _read_detail(path: Path, version: str, modified: float, include_spectra: boo
     buffers internally; callers must never mutate the cache in place.
     """
     global _DETAIL_CACHE_BYTES
-    cache_key = (_key(path), version, include_spectra)
+    cache_key = (_key(path), version, include_spectra, selected_current)
     with _LOCK:
+        full_key = (cache_key[0], version, True, None)
+        if selected_current is not None and full_key in _DETAILS:
+            _DETAILS.move_to_end(full_key)
+            return _DETAILS[full_key]
         cached = _DETAILS.get(cache_key)
         if cached is not None:
             _DETAILS.move_to_end(cache_key)
             return cached
-    result = _read_workbook(path, version, modified, include_spectra=include_spectra)
+        switching = selected_current is not None and any(
+            key[:3] == cache_key[:3] and entry.get("spectra") for key, entry in _DETAILS.items()
+        )
+    result = _read_workbook(path, version, modified, include_spectra=include_spectra,
+                            selected_current=selected_current, allow_full_cache=switching)
+    if result.pop("_allCurrents", False):
+        cache_key = full_key
     if _version(path)[0] != version:
         raise ValueError("文件正在更新，请稍后刷新重试")
     _compact_spectrum_cache(result)
     size = _detail_size(result)
     with _LOCK:
-        for old in [key for key in _DETAILS if key[0] == cache_key[0] and key[2] == include_spectra]:
-            _remove_cached_detail(old)
+        replaces_partial = cache_key == full_key and size <= MAX_DETAIL_CACHE_BYTES
+        for old in list(_DETAILS):
+            if old[0] != cache_key[0]:
+                continue
+            if old[1] != version or old == cache_key or (replaces_partial and old[2]):
+                _remove_cached_detail(old)
         # An oversized workbook must remain readable without displacing every
         # recent cache entry. Eviction only affects re-readable cached data.
         if size <= MAX_DETAIL_CACHE_BYTES:
@@ -362,7 +419,11 @@ def inspect_data_record(params: dict[str, Any]) -> dict[str, Any]:
     include_spectra = bool(params.get("includeSpectra", False))
     try:
         version, modified = _version(path)
-        detail = _copy_public_detail(_read_detail(path, version, modified, include_spectra=include_spectra))
+        current = spectrum_current(params) if include_spectra else None
+        detail = _copy_public_detail(
+            _read_detail(path, version, modified, include_spectra=include_spectra, selected_current=current),
+            current,
+        )
         filter_power_metadata(detail)
         return detail
     except Exception as exc:

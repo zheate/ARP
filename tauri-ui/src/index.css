@@ -2849,6 +2849,13 @@ html.dark {
 }
 .control-row > [data-slot="button"] { width: 100%; }
 
+/* The emergency stop must be usable even while the aging page CSS is loading. */
+.aging-toolbar { display: flex; align-items: center; gap: .75rem; flex: 1; min-width: 0; white-space: nowrap; }
+.aging-toolbar button { -webkit-app-region: no-drag; height: 2.5rem; font-size: 1rem; padding-inline: 1rem; }
+.aging-toolbar button:first-of-type { margin-left: auto; }
+button.aging-emergency { background: var(--app-danger-soft); color: var(--app-danger); border-color: color-mix(in srgb, var(--app-danger) 35%, transparent); }
+button.aging-emergency:hover { color: white; background: var(--app-danger); }
+
 .page-load-state {
   display: flex;
   min-height: 8rem;

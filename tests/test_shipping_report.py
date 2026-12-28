@@ -6,6 +6,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from openpyxl import Workbook, load_workbook
 
@@ -47,6 +48,47 @@ from tauri_bridge.settings import JsonSettings
 
 
 class ShippingReportTests(unittest.TestCase):
+    def test_preview_and_batch_reuse_only_identical_workbook_content(self):
+        from combined_test import shipping_report as report
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "preview.xlsx"
+            self._write(source)
+            original = source.read_bytes()
+            stat = source.stat()
+            request = self._request(ShippingReportType.POLE)
+            with patch.object(report, "load_workbook", wraps=load_workbook) as load:
+                inspection = inspect_shipping_workbook(source)
+                inspection.session["SN"] = "changed by caller"
+                self.assertEqual(inspect_shipping_workbook(source).session["SN"], "HEA000001")
+                with patch("combined_test.shipping_report_headless.render_preview_pages", return_value=["page"]):
+                    self.assertEqual(render_shipping_report_preview(source, request), ["page"])
+                generate_shipping_report_batch_item(source, Path(directory), self._request_payload(request))
+                self.assertEqual(load.call_count, 1)
+                # Even a same-size overwrite with restored mtime must invalidate.
+                source.write_bytes(b"x" * len(original))
+                os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+                with self.assertRaisesRegex(ValueError, "无法读取"):
+                    render_shipping_report_preview(source, request)
+                self._write(source, status=SessionStatus.STOPPED_BY_OPERATOR)
+                with self.assertRaises(ValueError):
+                    render_shipping_report_preview(source, request)
+
+    def test_batch_single_parse_without_cache_and_changed_source_rejected(self):
+        from combined_test import shipping_report as report
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "batch.xlsx"
+            self._write(source)
+            with patch.object(report, "_MAX_PREVIEW_BYTES", 0), patch.object(report, "load_workbook", wraps=load_workbook) as load:
+                generate_shipping_report_batch_item(source, Path(directory), self._request_payload(self._request(ShippingReportType.POLE)))
+                self.assertEqual(load.call_count, 1)
+            def changing(*args, **kwargs):
+                workbook = load_workbook(*args, **kwargs)
+                source.write_bytes(b"replaced")
+                return workbook
+            with patch.object(report, "load_workbook", side_effect=changing):
+                with self.assertRaisesRegex(ValueError, "更新"):
+                    inspect_shipping_workbook(source)
+
     def _record(self, current_a: float, *, spectrum: bool = True) -> ExcelTestRecord:
         return ExcelTestRecord(
             current_a=current_a,

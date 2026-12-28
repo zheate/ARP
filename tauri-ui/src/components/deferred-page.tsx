@@ -1,7 +1,7 @@
-import { Component, lazy, memo, Suspense, useState, type ComponentType, type ReactNode } from "react"
+import { Component, memo, useEffect, useState, type ComponentType, type ReactNode } from "react"
 import { Button } from "@/components/ui/button"
 
-class PageBoundary extends Component<{ children: ReactNode; onRetry: () => void }, { failed: boolean }> {
+class PageBoundary extends Component<{ children: ReactNode; onRetry: () => void; actions?: ReactNode }, { failed: boolean }> {
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
   render() {
@@ -9,6 +9,7 @@ class PageBoundary extends Component<{ children: ReactNode; onRetry: () => void 
       <div className="page-load-state" role="alert">
         <p>页面暂时无法显示，请重试。</p>
         <Button onClick={this.props.onRetry} variant="outline">重试加载</Button>
+        {this.props.actions}
       </div>
     ) : this.props.children
   }
@@ -52,19 +53,62 @@ async function retryPage<Props extends object>({ source, exportName }: PageModul
   const url = new URL(file, document.baseURI)
   url.searchParams.set("pageRetry", crypto.randomUUID())
   const module = await import(/* @vite-ignore */ url.href)
+  if (!module[exportName]) throw new Error("页面资源版本不匹配")
   return { default: module[exportName] as ComponentType<Props> }
 }
 
-export function deferredPage<Props extends object>(load: () => Promise<{ default: ComponentType<Props> }>, module: PageModule) {
-  const InitialPage = lazy(load)
-  return memo(function DeferredPage(props: Props) {
-    const [{ Page, attempt }, setAttempt] = useState({ Page: InitialPage, attempt: 0 })
-    return (
-      <PageBoundary key={attempt} onRetry={() => setAttempt({ Page: lazy(() => retryPage<Props>(module)), attempt: attempt + 1 })}>
-        <Suspense fallback={<div className="page-load-state" role="status">正在打开页面…</div>}>
-          <Page {...props} />
-        </Suspense>
-      </PageBoundary>
+// Navigation intent and rendering share one import (including its CSS).
+// A resolved module mounts synchronously, even on its first visit. Do not
+// suspend the surrounding workbench or hold a stale page during navigation.
+export function deferredPage<Props extends object>(
+  load: () => Promise<{ default: ComponentType<Props> }>,
+  module: PageModule,
+  pendingActions?: (props: Props) => ReactNode,
+) {
+  let ready: ComponentType<Props> | undefined
+  let pending: ReturnType<typeof load> | undefined
+
+  function preload(retry = false) {
+    if (!pending || retry) {
+      const task = retry ? retryPage<Props>(module) : load()
+      pending = task
+      void task.then(result => {
+        if (pending === task) ready = result.default
+      }, () => { /* Report failure only when the operator opens this page. */ })
+    }
+    return pending
+  }
+
+  const Page = memo(function DeferredPage(props: Props) {
+    const [component, setComponent] = useState(() => ready)
+    const [failed, setFailed] = useState(false)
+    const [attempt, setAttempt] = useState(0)
+    useEffect(() => {
+      if (component) return
+      let active = true
+      void preload().then(
+        result => { if (active) setComponent(() => result.default) },
+        () => { if (active) setFailed(true) },
+      )
+      return () => { active = false }
+    }, [component, attempt])
+
+    const retry = () => {
+      ready = undefined
+      void preload(true)
+      setComponent(undefined)
+      setFailed(false)
+      setAttempt(n => n + 1)
+    }
+    const Loaded = component
+    if (!Loaded) return (
+      <div className="page-load-state" role={failed ? "alert" : "status"}>
+        {failed ? <><p>页面暂时无法显示，请重试。</p><Button onClick={retry} variant="outline">重试加载</Button></> : "正在打开页面…"}
+        {pendingActions?.(props)}
+      </div>
     )
+    return <PageBoundary key={attempt} onRetry={retry} actions={pendingActions?.(props)}><Loaded {...props} /></PageBoundary>
   })
+
+  return Object.assign(Page, { preload: () => preload() })
 }

@@ -25,7 +25,7 @@ const records: DataRecord[] = Array.from({ length: 55 }, (_, index) => {
   }
 })
 
-function detailFor(record: DataRecord, includeSpectra: boolean): DataDetail {
+function detailFor(record: DataRecord, includeSpectra: boolean, current?: number): DataDetail {
   const index = records.findIndex((item) => item.id === record.id)
   const profile = profiles[index % profiles.length]
   const points: DataPoint[] = Array.from({ length: 10 }, (_, step) => {
@@ -51,7 +51,7 @@ function detailFor(record: DataRecord, includeSpectra: boolean): DataDetail {
     columnLabels: Object.fromEntries(DATA_METRICS.map((item) => [item.key, item.label])),
     warnings: ["当前为虚拟测试数据，仅用于展示界面，不会写入真实测试数据库。"],
   }
-  if (includeSpectra) result.spectra = points.map((point): SpectrumSeries => {
+  if (includeSpectra) result.spectra = points.filter(p => current == null || p.currentA?.toFixed(6) === current.toFixed(6)).map((point): SpectrumSeries => {
     const wavelengthNm = Array.from({ length: 501 }, (_, i) => 970 + i * 0.024)
     const sigma = point.fwhmNm! / 2.35482
     const intensity = wavelengthNm.map((wavelength) => 50 + point.powerW! * 1100 * Math.exp(-0.5 * ((wavelength - point.peakWavelengthNm!) / sigma) ** 2))
@@ -64,7 +64,7 @@ export function demoDataRequest(method: string, params: Record<string, unknown>)
   if (method === "dataBrowser.inspect") {
     const record = records.find((item) => item.id === params.recordId || item.sourcePath === params.path)
     if (!record) throw new Error("未找到虚拟测试记录")
-    return detailFor(record, params.includeSpectra === true)
+    return detailFor(record, params.includeSpectra === true, typeof params.spectrumCurrent === "number" ? params.spectrumCurrent : undefined)
   }
   if (method === "dataBrowser.list") {
     const query = String(params.sn ?? "").trim().toLowerCase()

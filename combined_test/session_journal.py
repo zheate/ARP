@@ -38,6 +38,10 @@ def _json_value(value: Any) -> Any:
 class SessionJournal:
     """Append complete session facts and fsync every accepted event."""
 
+    # Invalidate the browser's last successful scan without making a
+    # journal writer wait on a reader or sharing a database connection.
+    sync_failure_token = object()
+
     def __init__(self, root: Path) -> None:
         self.root = Path(root)
         self.path: Path | None = None
@@ -65,6 +69,7 @@ class SessionJournal:
                     from .data_library import DataLibrary
                     DataLibrary(self.root.parent / "library.sqlite3").ingest_journal(self.path)
                 except Exception:
+                    SessionJournal.sync_failure_token = object()
                     logging.getLogger(__name__).exception("测试数据库同步失败，已保留本地日志，数据浏览将重试")
 
     def _append_locked(self, event: Mapping[str, Any]) -> None:

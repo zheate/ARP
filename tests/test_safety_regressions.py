@@ -106,6 +106,24 @@ class SafetyRegressions(unittest.TestCase):
         self.assertFalse(errors)
         self.assertFalse(self.controller.is_connected)
 
+    def test_dependency_failure_or_stop_prevents_automatic_start(self):
+        def stop():
+            with self.station.command_safety.stopping():
+                pass
+        for effect, message in [(ImportError("missing"), "光谱分析初始化失败"), (stop, "安全停止")]:
+            with self.subTest(message=message), \
+                 patch.object(self.station, "_require_automatic_ready",
+                              return_value=AutomaticTestSettings(use_spectrometer=True)), \
+                 patch("tauri_bridge.station_automatic.prepare_spectrum_analysis", side_effect=effect), \
+                 patch.object(self.station, "reset_charts") as reset, \
+                 patch.object(self.station, "start_power_meter") as meter:
+                with self.assertRaisesRegex(RuntimeError, message):
+                    self.station.start_automatic({"sn": "SN", "outputDir": self.temp.name})
+                reset.assert_not_called()
+                meter.assert_not_called()
+                self.assertIsNone(self.station._automatic_thread)
+                self.assertEqual(self.controller.writes, [])
+
     def test_stop_during_automatic_start_cannot_clear_stop_or_launch_worker(self):
         def start_meter(**kwargs):
             self.station.request_emergency_stop()

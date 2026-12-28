@@ -43,7 +43,7 @@ from .spectrum import (
     detect_spectrum_saturation,
     find_spectrum_peak_annotations,
 )
-from .spectrum_math import calculate_pib_and_smsr, calculate_smsr
+from .spectrum_math import calculate_pib_and_smsr, calculate_smsr, prepare_spectrum_analysis
 
 
 POWER_METER_RECONNECT_ATTEMPTS = 3
@@ -1208,6 +1208,9 @@ class SpectrometerReaderThread(WorkerThread):
         spectrometer = None
         try:
             try:
+                prepare_spectrum_analysis()
+                if self._stop_requested.is_set():
+                    return
                 OceanSpectrometer, calculate_stats = load_spectrometer_components(None)
             except ModuleNotFoundError as exc:
                 raise RuntimeError(
@@ -1218,7 +1221,11 @@ class SpectrometerReaderThread(WorkerThread):
             startup_error: Exception | None = None
             for attempt in range(2):
                 try:
+                    if self._stop_requested.is_set():
+                        return
                     spectrometer = OceanSpectrometer()
+                    if self._stop_requested.is_set():
+                        return
                     device_id = open_spectrometer_device(
                         spectrometer,
                         self.settings.device_id,

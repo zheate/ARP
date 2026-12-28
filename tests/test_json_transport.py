@@ -179,7 +179,8 @@ class JsonTransportTests(unittest.TestCase):
                 self.flushes = 0
 
             def write(self, payload):
-                self.parts.append(payload)
+                self.parts.append(bytes(payload))
+                return len(payload)
 
             def flush(self):
                 self.flushes += 1

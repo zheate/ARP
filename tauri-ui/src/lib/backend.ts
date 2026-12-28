@@ -14,7 +14,7 @@ export type ControlOwner = "automatic" | "manual" | "none"
 export type AutomaticPauseKind = "operator" | "spectrum_saturated" | "power_meter_disconnected" | "spectrometer_disconnected" | "record_persistence_failed" | "measurement_timeout" | "device_error"
 export type AutomaticPauseAction = "resume" | "adjust_spectrum" | "recover_power_meter" | "recover_spectrometer" | "retry_persist" | "retry_point" | "safe_end"
 export type SnapshotView = "automatic" | "manual" | "pd" | "shipping" | "data"
-export type SeriesRevisions = { power: number; stable: number; aging: number; spectrum: number; pd: number }
+export type SeriesRevisions = { power: number; stable: number; aging: number; spectrum: number; spectrumGrid?: number; pd: number }
 export type SeriesCursors = { power?: number; pd?: number }
 export type { SpectrumColumns } from "@/lib/spectrum-columns"
 
@@ -473,7 +473,8 @@ export function mergeBackendSnapshot(previous: BackendSnapshot | null, patch: Ba
   const seriesRevisions = patch.seriesRevisions ? { ...patch.seriesRevisions } : previous?.seriesRevisions
   if (seriesRevisions && previous?.seriesRevisions) {
     for (const name of Object.keys(seriesRevisions) as Array<keyof SeriesRevisions>) {
-      if (!acceptsSeries(name)) seriesRevisions[name] = previous.seriesRevisions[name]
+      const prior = previous.seriesRevisions[name]
+      if (prior !== undefined && !acceptsSeries(name)) seriesRevisions[name] = prior
     }
   }
   // PD is an independent acquisition chain; changing the power/spectrum

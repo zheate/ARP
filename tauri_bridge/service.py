@@ -125,7 +125,11 @@ class BridgeService:
             if not isinstance(params, dict):
                 return error_response(request_id, "invalid_params", "params 必须是 JSON 对象")
             if self.backend is not None:
-                return success_response(request_id, self.backend.snapshot(params))
+                transport = params.pop("spectrumTransport", None)
+                response = success_response(request_id, self.backend.snapshot(params))
+                if transport == "f64le":
+                    response["_spectrumTransport"] = "f64le"
+                return response
             return success_response(request_id, self.build_snapshot())
 
         # Read-only mode owns no hardware, so there is nothing that needs an

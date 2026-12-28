@@ -31,7 +31,10 @@ export function useSnHistory(sn: string, active: boolean, refresh: number, sourc
   }>({ key: "", records: [], busy: false, error: "" })
   useEffect(() => {
     let cancelled = false
-    if (!active || !sn) return
+    if (!active || !sn) {
+      setState(previous => previous.key ? { key: "", records: [], busy: false, error: "" } : previous)
+      return
+    }
     const cached = cache.get(sn)
     if (cached) {
       setState({ key, records: cached, busy: false, error: "" })

@@ -1,4 +1,4 @@
-"""Run the local bridge as a newline-delimited JSON process."""
+"""JSON lines with an optional negotiated binary tail for live spectra."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ _ENTRY_IMPORT_STARTED = time.perf_counter()
 
 from .service import BACKGROUND_FILE_TASK_METHODS, SAFETY_TASK_METHODS, BridgeService
 from .json_codec import encode_response
+from .spectrum_transport import spectrum_frame
 
 
 _ENTRY_IMPORT_MS = (time.perf_counter() - _ENTRY_IMPORT_STARTED) * 1000.0
@@ -46,14 +47,25 @@ def _read_request_lines() -> Iterator[str]:
 
 
 def _write_response(response: dict[str, object]) -> None:
-    payload = encode_response(response)
+    header, samples = spectrum_frame(response)
+    payload = encode_response(header)
     with _protocol_stdout_lock:
         protocol_stdout = _protocol_stdout or sys.stdout
         output = getattr(protocol_stdout, "buffer", None)
         if output is not None:
-            output.write(payload)
+            # The desktop launches Python with -u. A raw pipe may accept
+            # only part of a write. Finish both parts under the same lock.
+            for part in (payload, samples):
+                remaining = memoryview(part)
+                while remaining:
+                    written = output.write(remaining)
+                    if not written:
+                        raise BrokenPipeError("后端响应写入中断")
+                    remaining = remaining[written:]
             output.flush()
             return
+        if samples:
+            payload = encode_response({k: v for k, v in response.items() if k != "_spectrumTransport"})
         protocol_stdout.write(payload.decode("utf-8"))
         protocol_stdout.flush()
 

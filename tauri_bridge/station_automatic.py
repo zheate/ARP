@@ -11,6 +11,7 @@ from pathlib import Path
 from time import perf_counter_ns
 from typing import Any, Callable
 
+from combined_test.spectrum_math import prepare_spectrum_analysis
 from combined_test.power_plateau import ALGORITHM, CONFIRM_S, EARLIEST_S
 from combined_test.aging_archive import AgingArchive
 from combined_test.automation import (
@@ -803,6 +804,14 @@ class StationAutomaticMixin:
         if not aging_test:
             self._select_latest_test_reference(params)
         settings = self._require_automatic_ready()
+        # CH341 can enable output before the reader reports ready. Resolve
+        # lazy dependencies before starting the session or any device worker.
+        if not aging_test and settings.use_spectrometer:
+            try:
+                prepare_spectrum_analysis()
+            except Exception as exc:
+                raise RuntimeError(f"光谱分析初始化失败：{exc}") from exc
+            self.command_safety.check()
         self.reset_charts()
         self.automatic.start(
             settings,

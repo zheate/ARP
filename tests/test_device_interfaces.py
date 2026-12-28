@@ -258,12 +258,14 @@ class DeviceInterfaceTests(unittest.TestCase):
             centroid_nm=976.0,
             fwhm_nm=0.2,
         )
+        # The default band is 974.5–977.5 nm. Never report a partial band.
+        reader._publish_analyzed_spectrum([975.0, 976.0, 977.0], [10.0, 100.0, 20.0], stats)
+        self.assertTrue(math.isnan(reader.take_latest_spectrum().pib))
         reader._publish_analyzed_spectrum(
-            [975.0, 976.0, 977.0],
-            [10.0, 100.0, 20.0],
+            [973.0, 974.0, 975.0, 976.0, 977.0, 978.0, 979.0],
+            [0.0, 0.0, 60.0, 100.0, 60.0, 0.0, 0.0],
             stats,
         )
-
         frame = reader.take_latest_spectrum()
         self.assertIsNotNone(frame)
         self.assertTrue(math.isfinite(frame.pib))
@@ -610,6 +612,25 @@ class DeviceInterfaceTests(unittest.TestCase):
         self.assertEqual(len(failures), 1)
         self.assertEqual(failures[0]["adjustment_count"], 10)
         self.assertEqual(failures[0]["peak_counts"], 64_000.0)
+
+    def test_stop_during_analysis_import_never_opens_spectrometer(self):
+        reader = SpectrometerReaderThread(SpectrometerSettings(10_000, 50), headless=True)
+        with patch("combined_test.devices.prepare_spectrum_analysis", side_effect=reader.stop), \
+             patch("combined_test.devices.load_spectrometer_components") as load:
+            reader.run()
+        load.assert_not_called()
+        self.assertFalse(reader.is_ready)
+
+    def test_stop_during_driver_load_never_opens_spectrometer(self):
+        reader = SpectrometerReaderThread(SpectrometerSettings(10_000, 50), headless=True)
+        def load(_):
+            reader.stop()
+            return object, None
+        with patch("combined_test.devices.load_spectrometer_components", side_effect=load), \
+             patch("combined_test.devices.open_spectrometer_device") as opened:
+            reader.run()
+        opened.assert_not_called()
+        self.assertFalse(reader.is_ready)
 
     def test_spectrometer_startup_retries_once_after_transient_failure(self) -> None:
         attempts: list[object] = []

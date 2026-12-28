@@ -111,6 +111,89 @@ class DataLibraryTests(unittest.TestCase):
         detail = backend.dispatcher.dispatch_file_task("dataBrowser.inspect", {"recordId": listing["records"][0]["id"]})
         self.assertEqual(detail["record"]["sn"], "SN-001")
 
+    def test_paging_reuses_successful_scan_but_not_results_or_failed_sync(self):
+        backend = HeadlessBackend(JsonSettings(self.root / "settings.json"))
+        self.addCleanup(backend.export_worker.graceful_stop)
+        self.store()
+
+        def page(refresh=False):
+            return backend.dispatcher.dispatch_file_task("dataBrowser.list", {"source": "database", "refresh": refresh})
+
+        with patch.object(backend.dispatcher, "_data_library", return_value=self.library), \
+             patch.object(self.library, "recover", wraps=self.library.recover) as scan:
+            self.assertEqual(page()["total"], 1)
+            self.store(sn="NEXT")
+            self.assertEqual(page()["total"], 2)
+            self.assertEqual(scan.call_count, 1)
+            with patch.object(DataLibrary, "ingest_journal", side_effect=sqlite3.OperationalError("disk full")):
+                with self.assertLogs("combined_test.session_journal", level="ERROR"):
+                    self.store(sn="RETRY")
+            self.assertEqual(page()["total"], 3)
+            self.assertEqual(scan.call_count, 2)
+            bad = self.journals / "new" / "bad.jsonl"
+            bad.parent.mkdir()
+            bad.write_text("broken", encoding="utf-8")
+            self.assertTrue(page(True)["warnings"])
+            self.assertTrue(page()["warnings"])
+            bad.write_text("", encoding="utf-8")
+            self.assertEqual(page()["warnings"], [])
+            self.assertEqual(scan.call_count, 5)
+            with patch("tauri_bridge.backend_dispatch.time.monotonic", return_value=1e20):
+                self.assertEqual(page()["total"], 3)
+            self.assertEqual(scan.call_count, 6)
+
+    @unittest.skipUnless(hasattr(sqlite3.Connection, "blobopen"), "SQLite incremental blob API unavailable")
+    def test_large_projection_preserves_ordinal_utf8_bytes_and_invalidates_on_update(self):
+        values = [-0.0, 5e-324, 1.2345678901234567, 1e305] * 512
+        curves = [{"currentA": a, "label": f"曲线 {i}", "wavelengthNm": values, "intensity": values[::-1]}
+                  for i, a in enumerate([2, 2.0000004, 2.0000006, 2])]
+        record = {"id": "indexed", "sn": "中文", "station": "工位", "timeMs": 1,
+                  "flowStatus": "completed", "validPointCount": 4}
+        detail = {"record": record, "metadata": {"测试": "🎯"}, "points": [{"powerW": -0.0}],
+                  "spectra": curves, "attempts": [{"reason": "重测"}], "session": {"sn": "中文"},
+                  "extra": {"spectra": ["中文", 2**80]}}
+        self.assertTrue(self.library.save(detail, source=b"original"))
+        self.assertFalse(self.library.save({**detail, "spectra": curves[::-1]}, source=b"duplicate"))
+        with sqlite3.connect(self.library.path) as db:
+            archive, source = db.execute("SELECT detail, source FROM records").fetchone()
+            self.assertEqual(archive, json.dumps(detail, ensure_ascii=False))
+            self.assertEqual(source, b"original")
+            offsets = json.loads(db.execute("SELECT ranges FROM record_views").fetchone()[0])
+            self.assertEqual(len(offsets), len(curves))
+            for (_, start, length), curve in zip(offsets, curves):
+                self.assertEqual(archive.encode()[start:start+length], json.dumps(curve, ensure_ascii=False).encode())
+        scalar = {k: v for k, v in detail.items() if k not in {"attempts", "session", "spectra"}}
+        self.assertEqual(json.dumps(self.library.inspect("indexed")), json.dumps(scalar))
+        for current, expected in [(2, [curves[0], curves[1], curves[3]]), (3, []), (None, curves)]:
+            result = self.library.inspect("indexed", include_spectra=True, current=current)
+            self.assertEqual(json.dumps(result["spectra"]), json.dumps(expected))
+            self.assertEqual({k: v for k, v in result.items() if k != "spectra"}, scalar)
+        with sqlite3.connect(self.library.path) as db:
+            db.execute("UPDATE records SET detail=?", (json.dumps({**detail, "spectra": curves[2:]}),))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM record_views").fetchone()[0], 0)
+        self.assertEqual(self.library.inspect("indexed", include_spectra=True, current=2)["spectra"], [curves[3]])
+
+    def test_large_spectra_preserve_every_number_and_nested_metadata(self):
+        record = {"id": "big", "sn": "SN", "station": "", "timeMs": 1,
+                  "flowStatus": "completed", "validPointCount": 2}
+        values = [-0.0, 1.2345678901234567, 5e-324, 1e305] * 8000
+        detail = {"record": record, "extension": {"spectra": ["中文", "], ["]},
+                  "spectra": [{"currentA": i, "wavelengthNm": values, "intensity": values[::-1]}
+                              for i in (1, 2)], "points": [], "counter": 2**80}
+        self.assertTrue(self.library.save(detail))
+        expected = json.dumps(detail, ensure_ascii=False)
+        self.assertGreater(len(expected), 1_000_000)
+        for separator in (", ", ",", ",   "):
+            with sqlite3.connect(self.library.path) as db:
+                db.execute("UPDATE records SET detail=? WHERE id='big'",
+                           (json.dumps(detail, ensure_ascii=False, separators=(separator, ": ")),))
+            actual = self.library.inspect("big", include_spectra=True)
+            self.assertEqual(json.dumps(actual, ensure_ascii=False), expected)
+        with sqlite3.connect(self.library.path) as db:
+            db.execute("UPDATE records SET detail=? WHERE id='big'", (expected[:-1],))
+        with self.assertRaises(json.JSONDecodeError):
+            self.library.inspect("big", include_spectra=True)
+
     def test_inspect_projects_before_python_decode_and_preserves_stored_detail(self):
         self.store()
         record_id = self.library.list({})["records"][0]["id"]

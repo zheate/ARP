@@ -150,22 +150,29 @@ function displayState(state: StationState, snap: AgingSnapshot | null, draft?: D
   return inputError || (voltage && !voltage.ready) ? state : { ...state, text: "就绪", tone: "ready" }
 }
 
-function Station({ lane, snap, state, shown, draft, setDraft, active, demo, lineStyle, panel, show, onResult, refresh, stopAll, beginStart }: {
+function Station({ lane, snap, state, visible, shown, draft, setDraft, active, demo, lineStyle, panel, show, onResult, refresh, stopAll, beginStart }: {
   lane: AgingLane; snap: AgingSnapshot; active: boolean; demo: boolean; lineStyle: CurveLineStyle
   beginStart: Props["beginStart"]
-  state: StationState; shown: boolean; draft: Draft; setDraft: (change: (prev: Draft) => Draft) => void
+  state: StationState; visible: boolean; shown: boolean; draft: Draft; setDraft: (change: (prev: Draft) => Draft) => void
   panel: Panel | null; show: (p: Panel | null) => void; onResult: (result: AgingSnapshot) => void
   refresh: () => void
   stopAll: Props["stopAll"]
 }) {
+  const [checkedOff, setCheckedOff] = useState(false)
+  useEffect(() => { setCheckedOff(false) }, [panel, snap.backend.runtimeId])
+  const [error, setError] = useState("")
+  const [pendingAction, setPendingAction] = useState("")
+  const busy = !!pendingAction
+  const inFlight = useRef(false)
+  // Preserve locks and command results while away, but release charts and observers.
+  if (!visible) return null
+
   const { configuration, devices, automaticTest: auto, safety: { shutdown } } = snap
   const psu = devices.powerSupply, meter = devices.powerMeter
   const { completed, elapsed, remaining, power, changePercent, fault } = agingMetrics(snap)
   const idle = auto.state === "idle"
   const recovery = snap.recovery
   const locked = Boolean(recovery?.locked)
-  const [checkedOff, setCheckedOff] = useState(false)
-  useEffect(() => { setCheckedOff(false) }, [panel, snap.backend.runtimeId])
   const hasRecovery = locked || Boolean(recovery?.records.length || recovery?.report)
   const staleFeedback = !completed && !idle && ((snap.feedbackAgeS ?? 0) > 10 || !!snap.communicationFault)
   const config = { ...configuration, ...draft }
@@ -175,10 +182,6 @@ function Station({ lane, snap, state, shown, draft, setDraft, active, demo, line
   const supply = serialPowerSupply(config.powerSupplyKind)
   const azAddress = config.powerSupplyKind === "az" ? " · 地址 " + config.azAddress.toString(16).toUpperCase() : ""
   const voltageReady = !voltage || voltage.ready
-  const [error, setError] = useState("")
-  const [pendingAction, setPendingAction] = useState("")
-  const busy = !!pendingAction
-  const inFlight = useRef(false)
   const disabled = !active || demo || busy || lane.pending || !!lane.fault
   const name = label(lane.number)
   const needsStop = Boolean(psu.outputEnabled || voltage?.locked || (shutdown.requested && !shutdown.confirmed) || lane.fault)
@@ -592,7 +595,7 @@ export function AgingPage({ host, active, visible, demo, stopAll: stopAllStation
       {error && !lanes.length && <div className="aging-error" role="alert">{error} · 实时状态不可用，请核查设备</div>}
       {!error && !lanes.length && <p>{active ? "正在准备老化工位…" : "等待后端连接"}</p>}
       {layout.map(({ lane, state, shown }) => lane.snapshot
-        ? <Station key={lane.number} snap={lane.snapshot} lane={lane} state={state} shown={shown}
+        ? <Station key={lane.number} snap={lane.snapshot} lane={lane} state={state} visible={visible} shown={shown}
           draft={drafts[lane.number] ?? {}} setDraft={change => setDrafts(old => ({ ...old, [lane.number]: change(old[lane.number] ?? {}) }))}
           active={active} demo={demo} lineStyle={lineStyle} stopAll={stopAll} beginStart={beginStart}
           panel={visible && panel?.lane === lane.number ? panel.panel : null} show={next => setPanel(next ? { lane: lane.number, panel: next } : null)}

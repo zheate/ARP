@@ -260,6 +260,10 @@ class HeadlessBackendContractTests(unittest.TestCase):
 
         self.backend.latest_spectrum.wavelength = [975.0, 975.5, 976.0]
         self.backend.runtime.series_revisions["spectrum"] += 1
+        # An independent full request sees the new axis before the stream.
+        other = self.backend.snapshot({"view": "automatic"})
+        self.assertNotEqual(other["seriesRevisions"]["spectrumGrid"],
+                            incremental["seriesRevisions"]["spectrumGrid"])
         changed_grid = self.backend.snapshot(
             {"view": "automatic", "since": incremental["seriesRevisions"]}
         )
@@ -267,6 +271,32 @@ class HeadlessBackendContractTests(unittest.TestCase):
             changed_grid["measurements"]["spectrum"]["wavelengthNm"],
             [975.0, 975.5, 976.0],
         )
+
+        # Switching workflows invalidates the UI cache even with the same axis.
+        self.backend.runtime.workflow_access.owner = "manual"
+        self.backend.runtime.series_revisions["spectrum"] += 1
+        manual = self.backend.snapshot({"view": "manual", "since": changed_grid["seriesRevisions"]})
+        self.assertEqual(manual["measurements"]["spectrum"]["wavelengthNm"], [975.0, 975.5, 976.0])
+
+        # A short read must remain detectable by the consumer's shape check.
+        self.backend.latest_spectrum.intensity = [1.0]
+        self.backend.runtime.series_revisions["spectrum"] += 1
+        short = self.backend.snapshot({"view": "manual", "since": manual["seriesRevisions"]})
+        self.assertEqual(short["measurements"]["spectrum"]["wavelengthNm"], [975.0, 975.5, 976.0])
+
+    def test_pd_cursor_near_match_and_evicted_history(self) -> None:
+        points = [{"elapsedS": i / 100, "value": -i} for i in range(200, 13200)]
+        self.backend.pd_state["points"] = points
+        self.backend.series_revisions["pd"] = 2
+
+        def read(cursor):
+            return self.backend.snapshot({"view": "pd", "since": {"pd": 1}, "cursors": {"pd": cursor}})
+
+        for offset in (-5e-10, 0, 5e-10):
+            patch = read(points[-4]["elapsedS"] + offset)["seriesPatches"]["pd"]
+            self.assertEqual(patch, {"startX": 2.0, "points": points[-3:]})
+        for cursor in (1.99, 5.005, points[-1]["elapsedS"]):
+            self.assertEqual(read(cursor)["pd"]["points"], points)
 
     def test_pd_snapshot_only_sends_new_points(self) -> None:
         self.backend.pd_state["points"] = [

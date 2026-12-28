@@ -9,18 +9,13 @@
   font-family: var(--font-interface);
   font-variant-numeric: tabular-nums;
 }
-.aging-toolbar, .aging-card header, .aging-card footer, .aging-connections, .aging-field,
+.aging-card header, .aging-card footer, .aging-connections, .aging-field,
 .aging-detail-row, .aging-state, .aging-device, .aging-time, .aging-safe, .aging-layout-info, .aging-indicator {
   display: flex;
   align-items: center;
   gap: .75rem;
 }
-.aging-toolbar { flex: 1; min-width: 0; white-space: nowrap; }
 .aging-count { border-left: 1px solid var(--app-border-strong); padding-left: .875rem; font-size: .9375rem; color: var(--app-text-secondary); }
-.aging-toolbar button { -webkit-app-region: no-drag; height: 2.5rem; font-size: 1rem; padding-inline: 1rem; }
-.aging-toolbar button:first-of-type { margin-left: auto; }
-button.aging-emergency { background: var(--app-danger-soft); color: var(--app-danger); border-color: color-mix(in srgb, var(--app-danger) 35%, transparent); }
-button.aging-emergency:hover { color: white; background: var(--app-danger); }
 :is(.aging-toolbar, .aging-card, .aging-dialog) button:active { translate: none !important; }
 
 /* The preview and the work area always use the same station order and columns. */
