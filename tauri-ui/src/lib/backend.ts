@@ -325,9 +325,18 @@ export interface BackendSnapshot {
       /** Continuous qualifying sample coverage, computed by the backend. */
       elapsedS: number
       requiredS: number
-      /** Continuous hold after stability acceptance; unavailable on older backends. */
+      /** Qualified hold time after acceptance; unavailable on older backends. */
       holdElapsedS?: number
       holdRequiredS?: number
+      swingHold?: boolean
+      holdPaused?: boolean
+      advanceReview?: {
+        fromA: number
+        toA: number
+        phase: "interval" | "swing" | "drift" | "jump" | "noise" | "interrupted" | "ready"
+        elapsedS: number
+        requiredS: number | null
+      }
       quality: MeasurementQuality
       hasReading: boolean
       wavelengthRequired: boolean

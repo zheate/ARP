@@ -1187,7 +1187,7 @@ class OphirPowerMeter:
             self.handle = int(_com_first_value(opened))
             if self.handle <= 0:
                 raise RuntimeError(f"Ophir USB 设备打开失败：句柄 {self.handle}")
-            self.probe_serial_number, _sensor_type, _sensor_name = self._sensor_info(
+            self.probe_serial_number, _sensor_type, self.sensor_name = self._sensor_info(
                 self.controller,
                 self.handle,
                 self.channel,
@@ -1195,6 +1195,10 @@ class OphirPowerMeter:
         except Exception:
             self.close()
             raise
+
+    @property
+    def is_1500w_probe(self) -> bool:
+        return re.fullmatch(r"L?1500W(?:-[A-Z0-9]+)*", self.sensor_name.upper()) is not None
 
     @staticmethod
     def _scan_serial_numbers(controller: Any) -> list[str]:

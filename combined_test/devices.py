@@ -545,6 +545,7 @@ class PowerMeterReaderThread(WorkerThread):
         self._stability_state_lock = threading.Lock()
         self._stability_generation = 0
         self._response_reference = None
+        self.ophir_1500w = False
         self.is_ready = False
 
     def stop(self) -> None:
@@ -699,12 +700,20 @@ class PowerMeterReaderThread(WorkerThread):
             self.status.emit(
                 f"功率计已连接：{meter_name} | {normalize_resource(active_resource)}"
             )
-            self.is_ready = True
-            self.ready.emit()
-
             ophir = self.settings.driver_kind == "ophir"
             gap = maximum_gap(ophir, self.settings.interval_ms)
-            detector = PowerStabilityDetector(gap_s=gap, min_per_second=5 if ophir else 2)
+
+            def new_detector():
+                self.ophir_1500w = ophir and getattr(meter, "is_1500w_probe", False) is True
+                return PowerStabilityDetector(
+                    gap_s=gap, min_per_second=5 if ophir else 2,
+                    ophir_1500w=self.ophir_1500w,
+                    software_gain=self.settings.software_gain,
+                )
+
+            detector = new_detector()
+            self.is_ready = True
+            self.ready.emit()
             last_host = None
             start = time.monotonic()
             connection_generation = 0
@@ -761,6 +770,7 @@ class PowerMeterReaderThread(WorkerThread):
                             continue
                         self.status.emit("功率计自动重连成功，继续采集")
                         connection_generation += 1
+                        detector = new_detector()
                         # A reconnect discards detector history but keeps the active
                         # setpoint token. The next loop rebuilds from current settings.
                         self._stability_reset_requested.set()
@@ -806,6 +816,8 @@ class PowerMeterReaderThread(WorkerThread):
                         stable_span_w=stability.span_w,
                         stable_window_s=stability.window_s,
                         stable_median_w=stability.median_w,
+                        ophir_1500w=detector.ophir_1500w,
+                        review_reason=stability.review_reason,
                         stability_generation=generation,
                         stability_percent=stability.stability_percent,
                         stability_limit_percent=LIMIT_PERCENT,

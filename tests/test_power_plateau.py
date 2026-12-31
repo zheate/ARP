@@ -13,6 +13,164 @@ def replay(signal, seconds=10, hz=20, **params):
 
 
 class PowerPlateauTests(unittest.TestCase):
+    def test_meter_specific_confirmation_and_median(self):
+        for ophir, seconds in ((True, 5), (False, 8)):
+            d = PowerStabilityDetector(ophir_1500w=ophir, min_per_second=5)
+            end = (2+seconds)*15
+            values = [82. + .01*(i%2) for i in range(end+1)]
+            rows = [d.add_sample(i/15, p) for i, p in enumerate(values)]
+            self.assertFalse(any(r.stable for r in rows[:-1]))
+            self.assertTrue(rows[-1].stable)
+            self.assertEqual(rows[-1].window_s, seconds)
+            self.assertEqual(rows[-1].stable_duration_s, seconds)
+            self.assertEqual(rows[-1].sample_count, seconds*15+1)
+            self.assertEqual(rows[-1].median_w, statistics.median(values[-seconds*15-1:]))
+
+    def test_ophir_1500w_floor_and_drift(self):
+        def run(signal):
+            detector = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+            return [detector.add_sample(i/10, signal(i)) for i in range(601)]
+
+        for watts, limit in ((14.308, .275), (25., .275), (48.6, .5346), (50., .55),
+                             (82., .902), (110., 1.21), (125., 1.375), (148., 1.628),
+                             (300., 3.3), (500., 3.3)):
+            result = run(lambda i: watts)[-1]
+            self.assertTrue(result.stable)
+            self.assertAlmostEqual(result.effective_limit_w, limit)
+        alternating = run(lambda i: 14.2058+.1022*((i//20)%2))
+        self.assertTrue(alternating[100].stable)
+        for signal in (lambda i: 14+i*.0005, lambda i: 15-i*.0005,
+                       lambda i: 14+.1022*(i//50), lambda i: 14+.3*(i%2),
+                       lambda i: 14+.1022*(i%2)+i*.002):
+            self.assertFalse(any(r.stable for r in run(signal)))
+
+    def test_1500w_wider_spread_keeps_half_watt_jump_guard(self):
+        d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+        for i in range(451):
+            p = round(80.2+.59*math.sin(2*math.pi*i/75), 1)*1.022
+            r = d.add_sample(i/15, p)
+            if i >= 180:
+                self.assertTrue(r.stable, i)
+        self.assertEqual(d.add_sample(451/15, p+.51).review_reason, "jump")
+        d.reset()
+        for i in range(151):
+            d.add_sample(i/15, 14.)
+        self.assertEqual(d.add_sample(151/15, 14.51).review_reason, "jump")
+
+    def test_ophir_1500w_reversing_codes_across_power_ranges(self):
+        for ophir, watts, expected in ((True, 48.6472, True), (True, 14.308, False),
+                                       (True, 130., True), (False, 48.6472, False)):
+            with self.subTest(ophir=ophir, watts=watts):
+                d = PowerStabilityDetector(ophir_1500w=ophir, min_per_second=5)
+                powers = [watts + (.2044 if (i//30)%2 else -.2044) for i in range(301)]
+                results = [d.add_sample(i/15, p) for i, p in enumerate(powers)]
+                self.assertEqual(any(r.stable for r in results), expected)
+                if expected:
+                    self.assertFalse(any(r.stable for r in results[:105]))
+                    self.assertTrue(all(r.stable for r in results[150:]))
+                    self.assertEqual(results[-1].median_w, statistics.median(powers[-76:]))
+                    self.assertEqual(results[-1].sample_count, 76)
+
+    def test_ophir_1500w_rejects_ramps_noisy_drift_and_outliers(self):
+        for sign in (-1, 1):
+            for oscillation in (0., .18):
+                d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+                for i in range(601):
+                    t = i/15
+                    p = 48.6 + sign*.03*t + oscillation*math.sin(2*math.pi*t/5)
+                    result = d.add_sample(t, p)
+                    self.assertFalse(result.stable, (sign, oscillation, t))
+            d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+            for i in range(201):
+                result = d.add_sample(i/15, 48.6)
+            self.assertTrue(result.stable)
+            self.assertFalse(d.add_sample(201/15, 48.6 + sign*.6).stable)
+
+    def test_ophir_1500w_gap_or_new_range_discards_both_windows(self):
+        for gap, token in ((.5, "range1"), (0., "range2")):
+            d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+            for i in range(240):
+                d.add_sample(i/15, 48.2, token="range1")
+            results = [d.add_sample(16+gap+i/15, 48.6, token=token) for i in range(106)]
+            self.assertFalse(any(r.stable for r in results[:-1]))
+            self.assertTrue(results[-1].stable)
+            self.assertEqual(results[-1].median_w, 48.6)
+
+    def test_ophir_1500w_six_amp_oscillation_and_slow_moving_center(self):
+        from combined_test.automation import StableHoldTimer
+
+        for period in (3., 4.5, 5., 6.5, 8.):
+            for slope in (0., -.015, .015):
+                with self.subTest(period=period, slope=slope):
+                    d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+                    hold = StableHoldTimer(5., .25)
+                    passes = []
+                    for i in range(451):
+                        t = i/15
+                        w = 82. + slope*t + .3*math.sin(2*math.pi*t/period)
+                        r = d.add_sample(t, round(w/.1022)*.1022)
+                        self.assertLessEqual(r.stable_duration_s, 5.)
+                        if slope:
+                            self.assertFalse(r.stable, (period, slope, t))
+                        if hold.observe(t, t, t, stable=r.stable) >= 5.:
+                            passes.append(t)
+                    self.assertEqual(bool(passes), slope == 0.)
+                    if passes:
+                        self.assertGreaterEqual(passes[0], 12.)
+
+    def test_ophir_1500w_six_amp_spike_requires_fresh_window(self):
+        d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+        results = [d.add_sample(i/15, 82.6 if i == 240 else 82.) for i in range(380)]
+        self.assertTrue(results[239].stable)
+        self.assertFalse(any(r.stable for r in results[240:315]))
+        self.assertTrue(results[-1].stable)
+
+    def test_ophir_1500w_no_cutoff_at_ten_amps_or_higher(self):
+        for center in (114.77, 124.9, 125.1, 147.88, 180., 210., 240., 270., 300.):
+            with self.subTest(center=center):
+                d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+                for i in range(331):
+                    p = center * (1 + .003 * math.sin(2*math.pi*i/75))
+                    r = d.add_sample(i/15, round(p/.1022)*.1022)
+                    if i >= 180:
+                        self.assertTrue(r.stable)
+                self.assertFalse(d.add_sample(331/15, p+1.).stable)
+
+    def test_ophir_whole_watt_ticks_require_an_established_pair(self):
+        for gain in (1., 1.022, .963):
+            with self.subTest(gain=gain):
+                for next_raw in (304., 305., 302.3):
+                    d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5, software_gain=gain)
+                    results = [d.add_sample(i/15, (302+(i//15)%2)*gain) for i in range(300)]
+                    self.assertEqual(results[30].review_reason, "jump")
+                    self.assertTrue(results[-1].stable)
+                    self.assertEqual(results[-1].median_w, 303*gain)
+                    self.assertEqual(d.add_sample(20., next_raw*gain).review_reason, "jump")
+
+    def test_ophir_tick_history_expires_and_resets_at_breaks(self):
+        for gap, token in ((.5, "a"), (0., "b"), (0., "a")):
+            d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+            for i in range(300):
+                d.add_sample(i/15, 302+(i//15)%2, token="a")
+            # With no interruption, wait for the previous transitions to age out.
+            count = 300 if token == "a" and not gap else 45
+            for i in range(count):
+                d.add_sample(20+gap+i/15, 303., token=token)
+            self.assertEqual(d.add_sample(20+gap+count/15, 302., token=token).review_reason, "jump")
+
+    def test_whole_watt_grid_does_not_excuse_drift_or_unrelated_jumps(self):
+        for raw in (lambda i: 301+i//60, lambda i: 320-i//60,
+                    lambda i: 302+2*((i//15)%2), lambda i: 302.2+(i//15)%2,
+                    lambda i: 298+(i//15)%2):
+            d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+            self.assertFalse(any(d.add_sample(i/15, raw(i)).stable for i in range(450)))
+        for sign in (-1, 1):
+            # Same two codes, but the share of time at one level grows steadily.
+            d = PowerStabilityDetector(ophir_1500w=True, min_per_second=5)
+            results = [d.add_sample(i/15, 302+sign*int(i%15 < i//15+1)) for i in range(210)]
+            self.assertTrue(any(r.review_reason == "drift" for r in results))
+            self.assertFalse(any(r.stable for r in results))
+
     def test_two_seconds_never_credited_as_confirmation(self):
         for hz in (5, 10, 15, 20, 100):
             results = replay(lambda i: 100., hz=hz)

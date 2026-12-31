@@ -12,7 +12,7 @@ from time import perf_counter_ns
 from typing import Any, Callable
 
 from combined_test.spectrum_math import prepare_spectrum_analysis
-from combined_test.power_plateau import ALGORITHM, CONFIRM_S, EARLIEST_S
+from combined_test.power_plateau import ALGORITHM, ENTRY_S, power_confirmation_s
 from combined_test.aging_archive import AgingArchive
 from combined_test.automation import (
     AgingSchedule,
@@ -23,7 +23,7 @@ from combined_test.automation import (
     SERIAL_RAMP_INTERVAL_S,
     SERIAL_RAMP_STEP_A,
     StableHoldTimer,
-    FINAL_AUTO_POST_STABLE_DELAY_S,
+    ORDINARY_AUTO_POST_STABLE_DELAY_S,
     MIN_POWER_SUPPLY_COMMAND_INTERVAL_S,
     automatic_post_stable_delay_s,
     build_custom_hold_ramp_currents,
@@ -79,9 +79,12 @@ class _AutomaticPointBudget:
     deadline: float
 
 
-def automatic_voltage_read_delay_s(power_supply_kind: str, index: int, point_count: int) -> float:
+def automatic_voltage_read_delay_s(power_supply_kind: str, index: int, point_count: int, *, ophir_1500w=False) -> float:
     """Serial supplies read immediately after stability."""
-    return 0.0 if power_supply_kind in SERIAL_SUPPLY_KINDS else automatic_post_stable_delay_s(index, point_count)
+    if power_supply_kind in SERIAL_SUPPLY_KINDS:
+        return 0.0
+    delay = automatic_post_stable_delay_s(index, point_count)
+    return ORDINARY_AUTO_POST_STABLE_DELAY_S if ophir_1500w else delay
 
 
 def automatic_wavelength_stability_tolerance_nm(current_a: float | None) -> float:
@@ -112,9 +115,10 @@ def automatic_power_stability_window_s(
     selected_script_id: Any,
     configured_window_s: Any,
     current_a: float | None,
+    *, ophir_1500w: bool = False,
 ) -> float:
-    """Use one script/configuration window for every meter and current."""
-    return CONFIRM_S
+    """Use the live probe's confirmation regardless of the current setpoint."""
+    return power_confirmation_s(ophir_1500w)
 
 
 class AgingWriteUncertain(RuntimeError):
@@ -627,6 +631,19 @@ class StationAutomaticMixin:
         return (self.configuration.get("selectedScriptId") == TIMED_AGING_SCRIPT_ID
                 and self.power_supply_kind in SERIAL_SUPPLY_KINDS)
 
+    def _uses_ophir_1500w(self) -> bool:
+        reader = self.power_meter_reader
+        return (
+            self.configuration.get("powerMeterDriverKind") == "ophir"
+            and reader is not None and reader.is_ready
+            and getattr(reader, "ophir_1500w", False) is True
+        )
+
+    def _automatic_hold_required_s(self, index: int, point_count: int) -> float:
+        return automatic_voltage_read_delay_s(
+            self.power_supply_kind, index, point_count, ophir_1500w=self._uses_ophir_1500w(),
+        )
+
     def _automatic_settings(self) -> AutomaticTestSettings:
         points = tuple(
             AutomaticCurrentPoint(float(item["currentA"]), float(item["dwellS"]))
@@ -667,20 +684,23 @@ class StationAutomaticMixin:
             if settings.current_plan_mode == "custom":
                 for point in points:
                     validate_plan_current(point.current_a)
+        # A single-point plan uses the final point's (longest) hold.
+        max_hold_s = self._automatic_hold_required_s(0, 1)
+        observation_s = ENTRY_S + power_confirmation_s(self._uses_ophir_1500w())
         validated = validate_automatic_test_settings(
             settings,
             stable_window_s=automatic_stability_window_s(
                 self.configuration.get("selectedScriptId", "standard"), self.configuration["stableWindowS"],
             ),
-            power_observation_s=0 if self._aging_test_selected() else EARLIEST_S,
-            post_stable_delay_s=(0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else FINAL_AUTO_POST_STABLE_DELAY_S),
+            power_observation_s=0 if self._aging_test_selected() else observation_s,
+            post_stable_delay_s=max_hold_s,
             minimum_ramp_down_interval_s=(
                 0.0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else MIN_POWER_SUPPLY_COMMAND_INTERVAL_S
             ),
             auto_integration=bool(self.configuration["autoIntegration"]),
         )
         if not self._aging_test_selected():
-            if validated.point_timeout_s <= EARLIEST_S + (0 if self.power_supply_kind in SERIAL_SUPPLY_KINDS else FINAL_AUTO_POST_STABLE_DELAY_S):
+            if validated.point_timeout_s <= observation_s + max_hold_s:
                 raise ValueError("单点超时必须为判稳后的读压复核留出时间")
             max_interval_ms = 200 if self.configuration["powerMeterDriverKind"] == "ophir" else 400
             if float(self.configuration["powerMeterIntervalMs"]) > max_interval_ms:
@@ -947,8 +967,10 @@ class StationAutomaticMixin:
         use_spectrometer: bool,
         minimum_received_monotonic_s: float | None = None,
         require_live: bool = False,
+        hold_epoch: int | None = None,
     ) -> tuple[PowerMeterReading, Any] | None:
-        """Return a stable sample only when every input is from this setpoint."""
+        """Only the hold loop may request a swing, solely to freeze its timer."""
+        holding_swing = False
         with self._lock:
             reading = self.latest_power
             frame = self.latest_spectrum
@@ -963,7 +985,11 @@ class StationAutomaticMixin:
                 if self._power_point is not None and not self._power_point.live(
                     reading, self.power_meter_reader, self._automatic_pause_generation, now,
                 ):
-                    return None
+                    holding_swing = self._power_point.holding_swing(
+                        hold_epoch, reading, self.power_meter_reader, self._automatic_pause_generation, now,
+                    )
+                    if not holding_swing:
+                        return None
                 power_gap_s = max(1.0, float(self.configuration["powerMeterIntervalMs"]) * 3.0 / 1000.0)
                 spectrum_gap_s = max(1.0, float(self.configuration["spectrometerIntervalMs"]) * 3.0 / 1000.0)
                 if (
@@ -981,7 +1007,7 @@ class StationAutomaticMixin:
         if (
             reading is None
             or reading.stability_generation != stability_generation
-            or not reading.stable
+            or (not reading.stable and not holding_swing)
         ):
             return None
         if (
@@ -1102,9 +1128,11 @@ class StationAutomaticMixin:
         budget: _AutomaticPointBudget | None = None,
     ) -> tuple[PowerMeterReading, Any]:
         """Respect explicit dwell and controller-specific confirmation before reading."""
-        required_s = automatic_voltage_read_delay_s(self.power_supply_kind, index, len(self.automatic.currents))
+        required_s = self._automatic_hold_required_s(index, len(self.automatic.currents))
         dwell_s = self.automatic.current_dwell_s
         timer = StableHoldTimer(required_s, max(1.0, float(self.configuration["powerMeterIntervalMs"]) * 3.0 / 1000.0))
+        hold_epoch = None
+        swing_hold = False
         started_at = time.monotonic()
         self.automatic_hold_started_at = started_at
         deadline = (budget.deadline if budget is not None else started_at + settings.point_timeout_s) + dwell_s
@@ -1115,6 +1143,7 @@ class StationAutomaticMixin:
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
             if paused_s > 0.0:
                 timer.reset()
+                hold_epoch = None
                 started_at += paused_s
                 deadline += paused_s
                 if budget is not None:
@@ -1133,17 +1162,33 @@ class StationAutomaticMixin:
                     spectrum_revision=spectrum_revision,
                     use_spectrometer=settings.use_spectrometer,
                     require_live=True,
+                    hold_epoch=hold_epoch if swing_hold and timer.elapsed_s > 0 else None,
                 )
                 if measurement is None:
                     timer.reset()
+                    hold_epoch = None
                     self.automatic_stable_hold_elapsed_s = 0.0
                     self.automatic.set_state(AutomaticTestState.WAITING_STABLE)
                     self.automatic_detail = (
                         f"{current_a:g} A 稳定中断，重新判稳后保持 {required_s:g} 秒"
                         if required_s else f"{current_a:g} A 稳定中断，重新等待稳定"
                     )
+                elif not measurement[0].stable:
+                    # A live Ophir 1500 W swing with all other inputs valid.
+                    # Never credit the pause, read voltage or save from here.
+                    timer.freeze()
+                    self.automatic_stability_reading = measurement[0]
+                    self.automatic.set_state(AutomaticTestState.WAITING_VOLTAGE)
+                    self.automatic_detail = f"{current_a:g} A 功率波动，暂停计时，已保持 {timer.elapsed_s:.1f} 秒"
                 else:
                     reading, frame = measurement
+                    swing_hold = required_s > 0 and reading.ophir_1500w is True
+                    if reading.ophir_1500w and reading.plateau_epoch != hold_epoch:
+                        if swing_hold and self._power_point and self._power_point.only_swings_since(hold_epoch):
+                            timer.freeze()
+                        else:
+                            timer.reset()
+                        hold_epoch = reading.plateau_epoch
                     elapsed_s = timer.observe(reading.elapsed_s, self.latest_power_received_monotonic_s, now, stable=True)
                     self.automatic_stable_hold_elapsed_s = elapsed_s
                     self.automatic_stability_reading = reading
@@ -1171,6 +1216,8 @@ class StationAutomaticMixin:
                 break
             if self._automatic_stop.wait(min(0.05, remaining_s)):
                 raise RuntimeError(self.automatic_terminal_reason or "自动测试已停止")
+        if swing_hold:
+            raise TimeoutError(f"{current_a:g} A 测试点超时，未能累计稳定 {required_s:g} 秒")
         raise TimeoutError(
             f"{current_a:g} A 测试点未能连续保持稳定 {required_s:g} 秒"
             if required_s else f"{current_a:g} A 测试点等待稳定超时"
@@ -1460,6 +1507,8 @@ class StationAutomaticMixin:
         with self._lock:
             if point is not None:
                 point.recorded_epoch = stable_reading.plateau_epoch
+                if point.ophir and stable_reading.ophir_1500w:
+                    point.reconfirm_deadline = budget.deadline + dwell_s
             self.stable_power_points[current_a] = stable_power_w
             self.efficiency_points[current_a] = efficiency
             self.series_revisions["stable"] += 1

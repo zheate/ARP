@@ -66,6 +66,57 @@ const stability: NonNullable<Automatic["stability"]> = {
   wavelengthRequired: false, wavelengthStable: false,
 }
 
+test("Ophir 1500 W final point has distinct five-second confirmation and hold clocks", () => {
+  const target = { ...stability, requiredS: 5, elapsedS: 4, holdRequiredS: 5 }
+  const waiting = automaticStabilityPresentation(auto({ state: "waiting_stable", currentIndex: 2, stability: target }))
+  assert.equal(waiting.label, "判稳中")
+  assert.equal(waiting.time, "4.0 / 5.0 秒")
+  const holding = automaticStabilityPresentation(auto({ state: "waiting_voltage", currentIndex: 2,
+    stability: { ...target, elapsedS: 5, powerStable: true, swingHold: true, holdElapsedS: 0.2 } }))
+  assert.equal(holding.label, "保持中")
+  assert.equal(holding.time, "0.2 / 5.0 秒")
+})
+
+test("advance review replaces the next hold only while changing current", () => {
+  const review = { fromA: 4, toA: 6, phase: "drift" as const, elapsedS: 3.2, requiredS: 8 }
+  const setting = auto({ state: "setting_current", stability: { ...stability, advanceReview: review } })
+  assert.equal(automaticRunProgress(setting).stage, "升流前复核")
+  assert.equal(automaticStabilityPresentation(setting).time, "3.2 / 8.0 秒")
+  assert.match(automaticStabilityPresentation(setting).label, /漂移复核.*4 → 6 A/)
+  const swing = { ...stability, advanceReview: { ...review, phase: "swing" as const, requiredS: null } }
+  assert.equal(automaticStabilityPresentation({ ...setting, stability: swing }).time, "已等 3.2 秒")
+  assert.equal(automaticStabilityPresentation({ ...setting, state: "waiting_stable" }).label, "判稳中")
+  assert.equal(automaticRunProgress({ ...setting, stability }).stage, "施加电流")
+  for (const phase of ["jump", "noise", "interrupted", "ready", "interval"] as const) {
+    const progress = automaticStabilityPresentation({ ...setting, stability: {
+      ...stability, advanceReview: { ...review, phase },
+    } })
+    assert.doesNotMatch(progress.time, /5\.0 秒/)
+    assert.match(progress.label, /4 → 6 A/)
+  }
+})
+
+test("ordinary and final holds display credited seconds during a qualified swing", () => {
+  const frozen = auto({ state: "waiting_voltage", stability: {
+    ...stability, swingHold: true, holdPaused: true, holdElapsedS: 3.2,
+  } })
+  assert.equal(automaticRunProgress(frozen).stage, "保持计时暂停")
+  const paused = automaticStabilityPresentation(frozen)
+  assert.equal(paused.label, "波动中，计时暂停")
+  assert.equal(paused.time, "3.2 / 5.0 秒")
+  const resumed = automaticStabilityPresentation(auto({ state: "waiting_voltage", stability: {
+    ...stability, swingHold: true, powerStable: true, holdElapsedS: 3.2,
+  } }))
+  assert.equal(resumed.label, "保持中")
+  assert.equal(resumed.time, paused.time)
+  const final = automaticStabilityPresentation(auto({ state: "waiting_voltage", currentIndex: 2, stability: {
+    ...stability, swingHold: true, holdPaused: true, holdRequiredS: 5, holdElapsedS: 4.3,
+  } }))
+  assert.equal(final.time, "4.3 / 5.0 秒")
+  assert.equal(final.label, paused.label)
+  assert.equal(automaticStabilityPresentation({ ...frozen, state: "waiting_stable" }).label, "判稳中")
+})
+
 test("confirmation starts only after stability and completes after five seconds", () => {
   const pending = automaticStabilityPresentation(auto({ state: "waiting_stable", stability }))
   assert.equal(pending.label, "判稳中")

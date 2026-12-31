@@ -31,7 +31,10 @@ export function automaticPhase(auto: Automatic | undefined, shutdown: SafetyShut
   let activeIndex = 0
   let tone: "normal" | "success" | "warning" | "danger" = "normal"
   let complete = false
-  if (state === "setting_current") activeIndex = 1
+  if (state === "setting_current") {
+    activeIndex = 1
+    if (auto?.stability?.advanceReview) labels[1] = "复核"
+  }
   if (state === "waiting_stable") activeIndex = 2
   if (["waiting_voltage", "saving_point"].includes(state)) activeIndex = 3
   if (state === "waiting_voltage" && (auto?.stability?.holdRequiredS ?? 0) > 0) labels[3] = "保持"
@@ -80,9 +83,12 @@ export function automaticRunProgress(auto: Automatic | undefined, shutdown?: Saf
     paused: "已暂停", ramping_down: "安全下电中",
   }
   let stage = stages[state] ?? "等待状态"
+  const review = state === "setting_current" ? auto?.stability?.advanceReview : undefined
+  if (review) stage = "升流前复核"
   if (state === "waiting_stable" && auto?.stability?.powerStable && auto.stability.wavelengthRequired && !auto.stability.wavelengthStable) stage = "等待波长稳定"
   if (state === "waiting_stable" && ["adjusting", "waiting_center"].includes(auto?.integration?.stage ?? "")) stage = "自动积分中"
   if (state === "waiting_voltage" && phase.dwell !== null) stage = "停留中"
+  if (state === "waiting_voltage" && auto?.stability?.holdPaused) stage = "保持计时暂停"
   if (state === "waiting_voltage" && isAgingScript(auto?.runContext?.selectedScriptId)) stage = "老化中"
   if (state === "completed") stage = phase.labels[phase.activeIndex]
   const recorded = Math.max(0, auto?.savedPointCount ?? 0)
@@ -94,7 +100,7 @@ export function automaticRunProgress(auto: Automatic | undefined, shutdown?: Saf
     stage,
     recorded: `已记录 ${recorded} 点`,
     elapsed: formatTestDuration(auto?.elapsedS),
-    detail: auto?.detail || stage,
+    detail: review ? automaticStabilityPresentation(auto).detail : auto?.detail || stage,
     tone: phase.tone,
   }
 }
@@ -132,6 +138,23 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
     return result(live ? meter.stable ? "已稳定" : "未稳定" : "等待采样", live ? meter.stable ? "success" : "warning" : "normal", "—", "当前后端未提供判稳累计时间。")
   }
 
+  const review = state === "setting_current" ? stability.advanceReview : undefined
+  if (review) {
+    const { phase, fromA, toA, elapsedS, requiredS } = review
+    const labels = {
+      interval: "等待指令间隔", swing: "波动复核", drift: "漂移复核", jump: "突跳复核",
+      noise: "功率复核", interrupted: "复核中断", ready: "复核通过",
+    }
+    const route = `${fromA} → ${toA} A`
+    const status = phase === "interrupted" ? "采样中断，禁止升流"
+      : phase === "ready" ? "复核通过，等待升流"
+      : phase === "swing" ? "等待最新功率窗口合格，正常往返波动无需额外计时"
+      : phase === "interval" ? "等待电源指令间隔结束" : "等待功率重新稳定后升流"
+    const time = requiredS != null ? `${elapsedS.toFixed(1)} / ${requiredS.toFixed(1)} 秒`
+      : phase === "swing" ? `已等 ${elapsedS.toFixed(1)} 秒` : ""
+    const tone = phase === "ready" ? "success" : phase === "interval" ? "normal" : "warning"
+    return result(`${labels[phase]} · ${route}`, tone, time, `${route}，${status}`)
+  }
   const preparing = ["starting", "setting_current"].includes(state)
   const sampling = ["waiting_stable", "waiting_voltage"].includes(state)
   const usable = stability.hasReading && (!sampling || stability.quality === "live") && !preparing
@@ -145,10 +168,13 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
   if (typeof required !== "number" || !Number.isFinite(required) || required < 0 || typeof holdElapsed !== "number" || !Number.isFinite(holdElapsed)) {
     return result(stability.powerStable ? "已稳定" : "判稳中", stability.powerStable ? "success" : "warning", waitingForPower ? windowTime : "—", "当前后端未提供稳定后的保持计时。")
   }
-  const elapsed = usable && stability.powerStable ? Math.min(required, Math.max(0, holdElapsed)) : 0
+  const frozen = usable && state === "waiting_voltage" && stability.holdPaused
+  const elapsed = usable && (stability.powerStable || frozen) ? Math.min(required, Math.max(0, holdElapsed)) : 0
   const holdTime = required === 0 ? "—" : `${elapsed.toFixed(1)} / ${required.toFixed(1)} 秒`
   const time = waitingForPower ? windowTime : holdTime
-  const detail = required === 0
+  const detail = stability.swingHold
+    ? `累计稳定 ${required} 秒后读压。正常往返波动时保留进度，漂移、突跳、采样中断或光谱失稳时重新计时。`
+    : required === 0
     ? "完成连续确认后直接读取最终电压，并复核功率。"
     : `判稳后连续保持 ${required} 秒才继续，采样或稳定中断后重新计时。`
   if (preparing) return result("等待判稳", "normal", time, detail)
@@ -157,6 +183,7 @@ export function automaticStabilityPresentation(auto: Automatic | undefined, mete
     return result(usable && stability.powerStable ? "末点已稳定" : "判稳已结束", usable && stability.powerStable ? "success" : "normal", usable ? time : "—", detail)
   }
   if (!usable) return result("等待采样", "warning", time, detail)
+  if (frozen) return result("波动中，计时暂停", "warning", holdTime, detail)
   if (stability.powerStable) {
     if (["adjusting", "waiting_center"].includes(auto?.integration?.stage ?? "")) {
       return result("自动积分中", "warning", time, `${detail}正在调整积分时间，达标后固定采集光谱。`)

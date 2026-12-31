@@ -986,17 +986,39 @@ class StationRuntime(StationAutomaticMixin):
                 with self._lock:
                     self.manual_power_stopping = False
 
+    def _advance_ready(self, point: PowerPoint, *, automatic: bool) -> bool:
+        """Called under the state and supply locks immediately before a write."""
+        now = time.monotonic()
+        args = (self.latest_power, self.power_meter_reader, self._automatic_pause_generation, now)
+        if (point.recorded_epoch is not None and self.active_current_a == point.current_a
+                and self.automatic.state == AutomaticTestState.SETTING_CURRENT):
+            if point.live(*args, point.recorded_epoch):
+                return True
+            if automatic and not self._automatic_stop.is_set() and point.can_reconfirm(*args):
+                if now >= point.reconfirm_deadline:
+                    raise PowerAdvanceBlocked(f"{point.current_a:g} A 升流前重新判稳超时，取消升流")
+                if point.review_progress(*args)[0] == "ready":
+                    return True
+                self.automatic_detail = f"保持 {point.current_a:g} A，升流前复核功率"
+                return False
+        raise PowerAdvanceBlocked("升流前功率失稳或采样中断，取消升流")
+
     def set_current(self, params: dict[str, Any], *, wait_for_slot: bool = False) -> None:
         with self.command_safety.command():
             current_a = finite_number(params.get("currentA"), "电流")
             if current_a < 0.0:
                 raise ValueError("电流设定值不能为负数")
+            waiting_point = None
             while True:
                 # Preserve the shared state -> I/O lock order. Do not retain
                 # either lock during the interval: snapshots and acquisitions
                 # need state, while emergency shutdown needs the I/O lock.
                 with self._lock:
                     self.command_safety.check()
+                    if waiting_point is not None and (
+                        self._power_point is not waiting_point or self._automatic_stop.is_set()
+                    ):
+                        raise PowerAdvanceBlocked("重新判稳中断，取消升流")
                     if current_a > 0:
                         self._require_output_safety()
                     if self._lpower_switching:
@@ -1016,13 +1038,11 @@ class StationRuntime(StationAutomaticMixin):
                             # The frame callback and the actual write share this state lock.
                             point = self._power_point
                             if point is not None and current_a > point.current_a:
-                                if (point.recorded_epoch is None
-                                        or self.active_current_a != point.current_a
-                                        or self.automatic.state != AutomaticTestState.SETTING_CURRENT
-                                        or not point.live(self.latest_power, self.power_meter_reader,
-                                                          self._automatic_pause_generation, time.monotonic(),
-                                                          point.recorded_epoch)):
-                                    raise PowerAdvanceBlocked("升流前功率失稳或采样中断，取消升流")
+                                ready = self._advance_ready(point, automatic=wait_for_slot)
+                                if not ready:
+                                    waiting_point = point
+                                    remaining = .05
+                        if ready:
                             self._reserve_power_supply_command(wait=False)
                             self.command_safety.check()
                             if not (self.power_supply_kind in VERIFIED_SHUTDOWN_SUPPLY_KINDS and self.shutdown_requested
@@ -1082,7 +1102,11 @@ class StationRuntime(StationAutomaticMixin):
                         if self.power_supply_kind in SERIAL_SUPPLY_KINDS and not transition and not timed_ramp:
                             self._start_tdk_voltage_read_burst()
                         return
-                self._wait_power_supply_command_interval(remaining)
+                if waiting_point is not None:
+                    if self._automatic_stop.wait(remaining):
+                        raise PowerAdvanceBlocked("重新判稳中断，取消升流")
+                else:
+                    self._wait_power_supply_command_interval(remaining)
                 # Another command or a disconnect may have won the slot while
                 # we waited. Recheck the gate, controller and interval together.
 

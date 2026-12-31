@@ -112,6 +112,8 @@ class PowerMeterReading:
     meter_time_s: float | None = None
     plateau_epoch: int | None = None
     transaction_started_perf_ns: int | None = None
+    ophir_1500w: bool = False
+    review_reason: str = ""
 
 
 @dataclass(frozen=True)

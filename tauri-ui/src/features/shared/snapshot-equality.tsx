@@ -164,6 +164,13 @@ export function sameAutomaticStability(
     && left.requiredS === right.requiredS
     && left.holdElapsedS === right.holdElapsedS
     && left.holdRequiredS === right.holdRequiredS
+    && left.swingHold === right.swingHold
+    && left.holdPaused === right.holdPaused
+    && left.advanceReview?.phase === right.advanceReview?.phase
+    && left.advanceReview?.fromA === right.advanceReview?.fromA
+    && left.advanceReview?.toA === right.advanceReview?.toA
+    && left.advanceReview?.elapsedS === right.advanceReview?.elapsedS
+    && left.advanceReview?.requiredS === right.advanceReview?.requiredS
     && left.powerStable === right.powerStable
     && left.quality === right.quality
     && left.hasReading === right.hasReading

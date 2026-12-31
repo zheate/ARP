@@ -10,12 +10,12 @@ from datetime import datetime, timezone
 from itertools import islice
 from typing import Any
 
-from combined_test.automation import AutomaticTestState, ORDINARY_AUTO_POST_STABLE_DELAY_S
+from combined_test.automation import AutomaticTestState, MIN_POWER_SUPPLY_COMMAND_INTERVAL_S, ORDINARY_AUTO_POST_STABLE_DELAY_S
 from combined_test.devices import AUTO_INTEGRATION_LOW_FRACTION, AUTO_INTEGRATION_HIGH_FRACTION
 from combined_test.runtime_logging import runtime_log_path
 from combined_test.spectrum import SPECTRUM_CENTER_LOCK_HALF_RANGE_NM
 
-from .station_automatic import automatic_power_stability_window_s, automatic_voltage_read_delay_s
+from .station_automatic import automatic_power_stability_window_s
 from .station_support import (
     BUILTIN_TEST_SCRIPTS,
     SERIAL_SUPPLY_KINDS,
@@ -148,6 +148,7 @@ class SnapshotBuilder:
             active_st.configuration.get("selectedScriptId", "standard"),
             active_st.configuration["stableWindowS"],
             active_st.automatic.current_a,
+            ophir_1500w=active_st._uses_ophir_1500w(),
         )
         stability_quality = (
             power_freshness["quality"]
@@ -156,10 +157,15 @@ class SnapshotBuilder:
         if auto_state in {AutomaticTestState.WAITING_STABLE, AutomaticTestState.WAITING_VOLTAGE} and stability_quality != "live":
             stability_reading = None
         hold_required_s = (
-            automatic_voltage_read_delay_s(active_st.power_supply_kind, active_st.automatic.current_index, len(active_st.automatic.currents))
+            active_st._automatic_hold_required_s(active_st.automatic.current_index, len(active_st.automatic.currents))
             if 0 <= active_st.automatic.current_index < len(active_st.automatic.currents)
             else 0.0 if active_st.power_supply_kind in SERIAL_SUPPLY_KINDS else ORDINARY_AUTO_POST_STABLE_DELAY_S
         )
+        swing_hold = (auto_state == AutomaticTestState.WAITING_VOLTAGE
+                      and hold_required_s > 0
+                      and stability_reading is not None and stability_reading.ophir_1500w is True)
+        hold_paused = (swing_hold and stability_reading.review_reason == "swing"
+                       and active_st.automatic_stable_hold_elapsed_s > 0.)
         automatic_stability = {
             "powerStable": bool(stability_reading and stability_reading.stable),
             "elapsedS": (
@@ -170,7 +176,7 @@ class SnapshotBuilder:
             "requiredS": stability_window_s,
             "holdElapsedS": (
                 math.floor(min(hold_required_s, max(0.0, active_st.automatic_stable_hold_elapsed_s)) * 10 + 1e-9) / 10
-                if stability_reading and stability_reading.stable else 0.0
+                if stability_reading and (stability_reading.stable or hold_paused) else 0.0
             ),
             "holdRequiredS": hold_required_s,
             "quality": stability_quality,
@@ -178,6 +184,29 @@ class SnapshotBuilder:
             "wavelengthRequired": bool(active_st.automatic.settings and active_st.automatic.settings.use_spectrometer),
             "wavelengthStable": bool(active_st.latest_wavelength_stable and spectrum_freshness["quality"] == "live"),
         }
+
+        if swing_hold:
+            automatic_stability["swingHold"] = True
+            automatic_stability["holdPaused"] = hold_paused
+
+        point = active_st._power_point
+        target = active_st.automatic.current_a
+        if (auto_state == AutomaticTestState.SETTING_CURRENT and point is not None
+                and point.reconfirm_deadline is not None and point.recorded_epoch is not None
+                and target is not None and target > point.current_a
+                and active_st.active_current_a == point.current_a):
+            now = time.monotonic()
+            phase, elapsed, required = point.review_progress(
+                active_st.latest_power, active_st.power_meter_reader, active_st._automatic_pause_generation, now,
+            )
+            last_command = active_st._last_power_supply_command_at
+            if phase == "ready" and active_st.power_supply_kind == "ch341" and last_command is not None:
+                if now - last_command < MIN_POWER_SUPPLY_COMMAND_INTERVAL_S:
+                    phase, elapsed, required = "interval", now-last_command, MIN_POWER_SUPPLY_COMMAND_INTERVAL_S
+            automatic_stability["advanceReview"] = {
+                "fromA": point.current_a, "toA": target, "phase": phase,
+                "elapsedS": math.floor(max(0., elapsed)*10 + 1e-9)/10, "requiredS": required,
+            }
 
         automatic_integration = None
         if active_st.configuration["autoIntegration"] and (

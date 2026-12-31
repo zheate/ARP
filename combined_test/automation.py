@@ -32,28 +32,36 @@ class StableHoldTimer:
 
     def reset(self) -> None:
         self.elapsed_s = 0.0
+        self._credited_s = 0.0
         self._first_sample: float | None = None
         self._started_at: float | None = None
         self._last_sample: float | None = None
         self._last_received: float | None = None
 
+    def freeze(self) -> None:
+        """Keep only completed intervals. Resume from a new pair of clocks."""
+        self._credited_s = self.elapsed_s
+        self._first_sample = self._started_at = None
+        self._last_sample = self._last_received = None
+
     def observe(self, sample_s: float, received_at: float, now: float, *, stable: bool) -> float:
         if not stable or not all(math.isfinite(value) for value in (sample_s, received_at, now)) or not 0 <= now - received_at <= self.gap_limit_s:
             self.reset()
             return 0.0
-        if (
-            self._last_sample is None or self._last_received is None
-            or not 0 <= sample_s - self._last_sample <= self.gap_limit_s
+        if self._last_sample is not None and self._last_received is not None and (
+            not 0 <= sample_s - self._last_sample <= self.gap_limit_s
             or not 0 <= received_at - self._last_received <= self.gap_limit_s
         ):
             self.reset()
+        if self._first_sample is None or self._started_at is None:
             self._first_sample = sample_s
             self._started_at = now
         elif sample_s == self._last_sample:
             return self.elapsed_s
         self._last_sample = sample_s
         self._last_received = received_at
-        self.elapsed_s = min(self.required_s, max(0.0, sample_s - self._first_sample), max(0.0, now - self._started_at))
+        segment_s = max(0., min(sample_s - self._first_sample, now - self._started_at))
+        self.elapsed_s = min(self.required_s, self._credited_s + segment_s)
         return self.elapsed_s
 
 
